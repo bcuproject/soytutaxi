@@ -303,6 +303,55 @@ export class MemoryStore implements Store {
     return this.events.filter((e) => e.bookingId === bookingId);
   }
 
+  // --- demo payments (test checkout, no money) ---------------------------------------------------
+  private demoAttempts = new Map<string, { bookingId: string; amountMinor: number; currency: string; state: "created" | "approved" | "failed" }>();
+  /** Demo of instant dispatch: the nearest free driver of the right class reserves a new prepaid booking. */
+  demoReserve(reference: string): boolean {
+    const b = [...this.bookings.values()].find((x) => x.reference === reference);
+    if (!b || b.state !== "needs_driver") return false;
+    const veh = this.vehicles.find((v) => v.vehicleClass === b.vehicleClass) ?? this.vehicles[0];
+    const driver = this.drivers.find((d) => d.vehicleId === veh.id) ?? this.drivers[0];
+    const now = this.clock();
+    const start = new Date(b.journey.pickupAt);
+    const prepaid = b.paymentMode === "prepaid" && b.collectionState !== "collected";
+    this.assignments.push({ id: uuid(), bookingId: b.id, driverId: driver.id, vehicleId: driver.vehicleId ?? veh.id,
+      state: prepaid ? "reserving" : "confirmed", tripStage: "scheduled",
+      holdExpiresAt: prepaid ? addMinutes(now, this.cfg.policy.config.hold_minutes ?? 15).toISOString() : null,
+      occupiedFrom: start.toISOString(), occupiedTo: addMinutes(start, (b.estDurationMin ?? 60) + this.cfg.policy.config.turnaround_minutes).toISOString() });
+    const to = prepaid ? "held" : "confirmed";
+    b.state = to; b.version++;
+    this.events.push({ bookingId: b.id, kind: "booking.state_changed", fromValue: "needs_driver", toValue: to, actor: "system", at: now.toISOString(), payload: { driver: driver.fullName, reason: "offer_accepted" } });
+    return true;
+  }
+  async demoCheckout(reference: string, tokenHash: string) {
+    const b = this.byToken(reference.toUpperCase(), tokenHash);
+    if (b.paymentMode !== "prepaid") throw new ApiError(409, "not_prepaid");
+    if (b.collectionState === "collected") throw new ApiError(409, "already_paid");
+    if (!["held", "confirmed", "needs_driver"].includes(b.state)) throw new ApiError(409, "not_payable");
+    const rate = b.currency === "ARS" ? 1 : 1450;              // demo USD→ARS test rate
+    const amountMinor = Math.ceil((b.amountMinor ?? 0) * rate);
+    const live = [...this.demoAttempts.entries()].find(([, a]) => a.bookingId === b.id && a.state === "created");
+    const attemptId = live?.[0] ?? uuid();
+    if (!live) this.demoAttempts.set(attemptId, { bookingId: b.id, amountMinor, currency: "ARS", state: "created" });
+    return { reference: b.reference, attemptId, amountMinor, currency: "ARS" };
+  }
+  async demoPay(reference: string, tokenHash: string, attemptId: string, approve: boolean) {
+    const b = this.byToken(reference.toUpperCase(), tokenHash);
+    const a = this.demoAttempts.get(attemptId);
+    if (!a || a.bookingId !== b.id || a.state !== "created") throw new ApiError(409, "attempt_expired");
+    if (b.collectionState === "collected") throw new ApiError(409, "already_paid");
+    const now = this.clock().toISOString();
+    if (!approve) { a.state = "failed"; return { outcome: "rejected" }; }
+    a.state = "approved"; b.collectionState = "collected"; b.version++;
+    this.events.push({ bookingId: b.id, kind: "payment.approved", fromValue: null, toValue: `${a.amountMinor / 100} ${a.currency}`, actor: "system", at: now, payload: { test: true } });
+    if (b.state !== "held") return { outcome: "paid" };
+    const s = this.assignments.find((x) => x.bookingId === b.id && x.state === "reserving");
+    if (s) { s.state = "confirmed"; s.holdExpiresAt = null; }
+    b.state = "confirmed";
+    this.events.push({ bookingId: b.id, kind: "booking.state_changed", fromValue: "held", toValue: "confirmed", actor: "system", at: now, payload: { reason: "payment_approved" } });
+    return { outcome: "confirmed" };
+  }
+
   /** Load DEMO_BOOKINGS relative to today in Buenos Aires (bypasses lead-time checks, like the SQL seed). */
   seedDemoBookings(): void {
     const now = this.clock();

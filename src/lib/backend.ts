@@ -6,6 +6,7 @@ import { handle } from "@shared/api/handler.ts";
 import { MemoryStore, type DispatchRow, type MemEvent } from "@shared/api/memoryStore.ts";
 import { DEMO_DRIVERS, DEMO_VEHICLES } from "@shared/domain/fixtures.ts";
 import { addDaysLocal } from "@shared/domain/time.ts";
+import { sha256Hex } from "@shared/domain/crypto.ts";
 import type { BookingStatusView } from "@shared/api/store.ts";
 import type { Driver, TripStage } from "@shared/domain/types.ts";
 
@@ -158,6 +159,8 @@ export interface Backend {
   setPaymentSettings(currency: string, fx: Record<string, number>): Promise<void>;
   /** Passenger status page: Mercado Pago checkout URL for this booking. */
   payCheckout(reference: string, token: string): Promise<string>;
+  /** Test mode only: approve or reject a test checkout (no money moves). */
+  paySimulate(reference: string, token: string, attemptId: string, approve: boolean): Promise<{ outcome: string }>;
   myFlights(): Promise<{ flights: MyFlight[]; configured: boolean }>;
 
   // --- Drivers: documents, pay, reports ----------------------------------------------------------
@@ -324,9 +327,13 @@ class DemoBackend implements Backend {
     });
     // Small artificial latency so loading states are visible in demo.
     await new Promise((r) => setTimeout(r, 250));
-    return parse<T>(await handle(req, {
+    const out = await parse<T>(await handle(req, {
       store: this.store, statusTokenSecret: "demo-only-secret", operatorSlug: "soytutaxi", publicAppUrl: location.origin,
     }));
+    // Demo of instant dispatch: a few seconds after a booking, a driver takes it (held until paid if prepaid).
+    const ref = (out as { reference?: string } | null)?.reference;
+    if (method === "POST" && path === "/bookings" && ref) setTimeout(() => { if (this.store.demoReserve(ref)) this.notify("bookings"); }, 5000);
+    return out;
   }
   async dispatchRows(fromIso: string, toIso: string) {
     return this.store.dispatchRows().filter((r) => r.agreedPickupAt >= fromIso && r.agreedPickupAt < toIso).map(demoFlight);
@@ -525,7 +532,17 @@ class DemoBackend implements Backend {
   async refund(): Promise<void> { throw LIVE_ONLY(); }
   async paymentSettings() { return { currency: "ARS", fx: { USD: 1200 } }; }
   async setPaymentSettings(): Promise<void> { throw LIVE_ONLY(); }
-  async payCheckout(): Promise<string> { throw new CommandError("payments_not_configured"); }
+  // Demo: the same test checkout as live test mode, against the in-memory store.
+  async payCheckout(reference: string, token: string): Promise<string> {
+    const c = await this.store.demoCheckout(reference, await sha256Hex(token));
+    // Router paths, not full URLs: a page reload would lose the in-memory demo.
+    const back = `/reserva/${c.reference}?t=${encodeURIComponent(token)}&pago=1`;
+    const qs = new URLSearchParams({ a: c.attemptId, r: c.reference, t: token, amt: String(c.amountMinor), cur: c.currency, back });
+    return `/pago-prueba?${qs}`;
+  }
+  async paySimulate(reference: string, token: string, attemptId: string, approve: boolean) {
+    return this.store.demoPay(reference, await sha256Hex(token), attemptId, approve);
+  }
   private demoOps = demoOps();
   async compliance() { return this.demoOps.compliance; }
   async setDocument(d: Parameters<Backend["setDocument"]>[0]) {
@@ -1057,6 +1074,14 @@ class SupabaseBackend implements Backend {
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw new CommandError(body?.error?.code ?? "payment_error");
     return String(body.url);
+  }
+  async paySimulate(reference: string, token: string, attemptId: string, approve: boolean) {
+    const res = await fetch(`${this.url}/functions/v1/payments/simulate`, {
+      method: "POST", headers: { apikey: this.anonKey, "content-type": "application/json" }, body: JSON.stringify({ reference, token, attemptId, approve }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new CommandError(body?.error?.code ?? "payment_error");
+    return { outcome: String(body.outcome) };
   }
   async myFlights() { return this.flightsGet<{ flights: MyFlight[]; configured: boolean }>("/mine"); }
   async radioToken() {

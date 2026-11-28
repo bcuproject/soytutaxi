@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, useParams, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import type { BookingStatusView, CancelTerms } from "@shared/api/store.ts";
 import type { NormalizedJourney } from "@shared/domain/types.ts";
 import { Badge, Button } from "../components/ui";
@@ -31,6 +31,14 @@ export default function StatusPage() {
     const i = setInterval(() => { n++; setTick((x) => x + 1); if (n >= 12) clearInterval(i); }, 5000);
     return () => clearInterval(i);
   }, [returned]);
+
+  // While waiting for a driver or a payment, look again every 15 s so the page moves on by itself.
+  const waiting = view && view !== "missing" && ["needs_driver", "held"].includes(view.bookingState);
+  useEffect(() => {
+    if (!waiting) return;
+    const i = setInterval(() => setTick((x) => x + 1), 15_000);
+    return () => clearInterval(i);
+  }, [waiting]);
 
   if (view === null) return <div className="py-24 text-center text-ink-400">…</div>;
   if (view === "missing") {
@@ -105,6 +113,7 @@ export default function StatusPage() {
 function PayNow({ view, token, returned, locale }: { view: BookingStatusView; token: string; returned: boolean; locale: string }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const navigate = useNavigate();
   const en = locale === "en";
   if (view.paymentMode !== "prepaid") return null;
   if (view.collectionState === "collected") {
@@ -125,7 +134,10 @@ function PayNow({ view, token, returned, locale }: { view: BookingStatusView; to
       )}
       <button disabled={busy} onClick={async () => {
         setBusy(true); setErr(null);
-        try { window.location.assign(await backend.payCheckout(view.reference, token)); }
+        try {
+          const url = await backend.payCheckout(view.reference, token);
+          if (url.startsWith("/")) navigate(url); else window.location.assign(url);   // demo: stay in the app
+        }
         catch (e) { const c = (e as { code?: string }).code ?? "error"; setErr((ERR[c] ?? ["No pudimos abrir el pago. Probá de nuevo.", "We couldn't open the payment. Please try again."])[en ? 1 : 0]); setBusy(false); }
       }} className="mt-3 w-full rounded-xl bg-sky-500 px-4 py-3 font-semibold text-white hover:bg-sky-400 disabled:opacity-50">
         {busy ? "…" : en ? "Pay with Mercado Pago" : "Pagar con Mercado Pago"}

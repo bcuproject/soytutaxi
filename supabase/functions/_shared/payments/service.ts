@@ -2,6 +2,7 @@
 import { sha256Hex } from "../domain/crypto.ts";
 import { ApiError } from "../api/store.ts";
 import type { MercadoPago } from "./mercadopago.ts";
+import { SIM_PREFIX } from "./simulator.ts";
 
 export interface PayDb {
   checkoutContext(reference: string, tokenHash: string): Promise<{
@@ -45,6 +46,25 @@ export async function checkout(deps: PayDeps, reference: string, token: string):
     deps.log?.({ level: "error", where: "mp-preference", error: String((e as Error).message).slice(0, 200) });
     throw new ApiError(502, "payment_provider_error", "Mercado Pago did not answer");
   }
+}
+
+/**
+ * Test mode only (no Mercado Pago credentials, policy payments_test_mode on): the passenger's test checkout page
+ * approves or rejects the live attempt. The status-link token must match and the attempt must be the booking's
+ * current one, so a page can only pay its own booking. Recorded through the same pay_record as a real payment.
+ */
+export async function simulatePay(deps: PayDeps & { simulated: boolean }, reference: string, token: string, attemptId: string,
+  approve: boolean, rand: () => string = () => crypto.randomUUID()): Promise<{ outcome: string }> {
+  if (!deps.simulated) throw new ApiError(404, "not_found", "test mode is off");
+  if (!/^STT-[A-Z0-9]{6}$/i.test(reference) || token.length < 20 || !/^[0-9a-f-]{36}$/.test(attemptId)) {
+    throw new ApiError(404, "booking_not_found", "not found");
+  }
+  const c = await deps.db.checkoutContext(reference, await sha256Hex(token));
+  if (!c.reuse || c.reuse.attemptId !== attemptId) throw new ApiError(409, "attempt_expired", "this test checkout is no longer valid");
+  const r = await deps.db.record(attemptId, `${SIM_PREFIX}${rand()}`, approve ? "approved" : "rejected", c.amountMinor, c.currency,
+    approve ? new Date().toISOString() : null);
+  deps.log?.({ level: "info", where: "simulate", reference: c.reference, approve, outcome: r.outcome });
+  return { outcome: r.outcome };
 }
 
 /** Verified notification → authoritative payment from Mercado Pago → recorded. The return page never marks paid. */

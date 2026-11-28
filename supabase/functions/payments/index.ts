@@ -1,13 +1,15 @@
 // Supabase Edge Function `payments` (deploy with --no-verify-jwt; every route authenticates itself).
 //   POST /payments/checkout  {reference, token}   passenger's status-link token → Mercado Pago checkout URL
 //   POST /payments/webhook                         Mercado Pago notification (x-signature, MP_WEBHOOK_SECRET)
+//   POST /payments/simulate {reference, token, attemptId, approve}   test mode only (no MP token + payments_test_mode)
 //   POST /payments/outbox                          refund worker, called by pg_cron (x-outbox-key)
 // Secrets: MP_ACCESS_TOKEN (TEST-… for sandbox), MP_WEBHOOK_SECRET, optional MP_COLLECTOR_ID, PUBLIC_APP_URL.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { secretSource } from "../_shared/secrets.ts";
 import { ApiError } from "../_shared/api/store.ts";
 import { mercadoPago, verifyMpSignature } from "../_shared/payments/mercadopago.ts";
-import { checkout, notification, processPaymentJobs, type PayDb } from "../_shared/payments/service.ts";
+import { checkout, notification, processPaymentJobs, simulatePay, type PayDb } from "../_shared/payments/service.ts";
+import { simulatedMp } from "../_shared/payments/simulator.ts";
 
 function serviceKey(): string {
   const legacy = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -59,16 +61,30 @@ const payDb: PayDb = {
   refundSet: async (id, state, pid, error) => { await rpc("pay_refund_set", { p_refund: id, p_state: state, p_provider_refund_id: pid, p_error: error }); },
 };
 
+const PUBLIC_APP_URL = env("PUBLIC_APP_URL") || "https://bcuproject.github.io/soytutaxi";
+// Test mode: read from the live policy at most once a minute.
+let testMode = { on: false, at: 0 };
+async function refreshTestMode() {
+  if (Date.now() - testMode.at < 60_000) return;
+  const on = await rpc<boolean>("pay_test_mode", {}).catch(() => false);
+  testMode = { on: !!on, at: Date.now() };
+}
 const deps = {
   db: payDb, log,
-  get mp() { const t = SEC.get("MP_ACCESS_TOKEN"); return t ? mercadoPago(t) : null; },
-  publicAppUrl: env("PUBLIC_APP_URL") || "https://bcuproject.github.io/soytutaxi",
+  get simulated() { return !SEC.get("MP_ACCESS_TOKEN") && testMode.on; },
+  get mp() {
+    const t = SEC.get("MP_ACCESS_TOKEN");
+    if (t) return mercadoPago(t);
+    return testMode.on ? simulatedMp(PUBLIC_APP_URL) : null;
+  },
+  publicAppUrl: PUBLIC_APP_URL,
   notificationUrl: `${SUPABASE_URL.replace(/\/$/, "")}/functions/v1/payments/webhook`,
   get collectorId() { return SEC.get("MP_COLLECTOR_ID") || null; },
 };
 
 Deno.serve(async (req) => {
   await SEC.refresh();
+  await refreshTestMode();
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
   if (req.method !== "POST") return json(405, { error: { code: "method_not_allowed" } });
   const url = new URL(req.url);
@@ -81,6 +97,17 @@ Deno.serve(async (req) => {
     } catch (e) {
       if (e instanceof ApiError) return json(e.status, { error: { code: e.code } });
       log({ level: "error", where: "checkout", error: String((e as Error).message).slice(0, 200) });
+      return json(500, { error: { code: "internal" } });
+    }
+  }
+
+  if (path.endsWith("/simulate")) {
+    const body = await req.json().catch(() => ({}));
+    try {
+      return json(200, await simulatePay(deps, String(body?.reference ?? ""), String(body?.token ?? ""), String(body?.attemptId ?? ""), body?.approve === true));
+    } catch (e) {
+      if (e instanceof ApiError) return json(e.status, { error: { code: e.code } });
+      log({ level: "error", where: "simulate", error: String((e as Error).message).slice(0, 200) });
       return json(500, { error: { code: "internal" } });
     }
   }

@@ -63,6 +63,20 @@ assert(await page.$eval('[data-testid="cancel-box"]', (e) => /no charge/i.test(e
 await clickText("button", "Keep it");
 await page.waitForSelector('[data-testid="cancel-open"]');
 
+// Prepaid: a driver reserves it (demo instant dispatch), the passenger pays on the test checkout, the trip confirms.
+await page.waitForSelector('[data-testid="pay-now"]', { timeout: 40000 });
+await page.screenshot({ path: `${SHOTS}/4b-pay-now.png`, fullPage: true });
+await page.click('[data-testid="pay-now"] button');
+await page.waitForSelector('[data-testid="test-checkout"]');
+assert((await page.$eval('[data-testid="test-amount"]', (e) => e.textContent)).replace(/\D/g, "").startsWith("65250"), "test checkout shows the peso amount (USD 45 × 1450)");
+await page.screenshot({ path: `${SHOTS}/4c-test-checkout.png`, fullPage: true });
+await page.click('[data-testid="test-approve"]');
+await page.waitForSelector('[data-testid="test-result"]');
+await page.screenshot({ path: `${SHOTS}/4d-test-approved.png`, fullPage: true });
+await page.waitForSelector('[data-testid="paid"]', { timeout: 15000 });
+assert(await page.$eval("body", (b) => /confirmed/i.test(b.innerText)), "paid test payment confirms the trip");
+await page.screenshot({ path: `${SHOTS}/4e-paid.png`, fullPage: true });
+
 // Dispatch (client-side navigation keeps the in-memory demo store)
 await page.evaluate(() => { history.pushState({}, "", "/despacho"); dispatchEvent(new PopStateEvent("popstate")); });
 await page.waitForSelector('[data-testid="demo-signin"]');
