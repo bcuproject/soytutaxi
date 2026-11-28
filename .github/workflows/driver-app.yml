@@ -1,6 +1,7 @@
 name: driver-app
 # Builds the SoyTuTaxi Chofer Android app and publishes it as a GitHub release.
-# Fixed download link: https://github.com/bcuproject/soytutaxi/releases/latest/download/soytutaxi-chofer.apk
+# Fixed download links: https://github.com/bcuproject/soytutaxi/releases/latest/download/soytutaxi-chofer.apk
+# and (once bcuproject/soytutaxi-downloads + the DOWNLOADS_TOKEN secret exist) https://github.com/bcuproject/soytutaxi-downloads/raw/main/soytutaxi-chofer.apk
 on:
   push:
     branches: [main]
@@ -89,3 +90,23 @@ jobs:
             soytutaxi-chofer-arm64.apk
             soytutaxi-chofer-arm32.apk
           body_path: apk-check.md
+      - name: Copy to the public download link
+        # Needs the DOWNLOADS_TOKEN secret (write access to bcuproject/soytutaxi-downloads only). Without it, this is skipped.
+        if: github.ref == 'refs/heads/main'
+        working-directory: .
+        env:
+          DOWNLOADS_TOKEN: ${{ secrets.DOWNLOADS_TOKEN }}
+        run: |
+          if [ -z "$DOWNLOADS_TOKEN" ]; then echo "DOWNLOADS_TOKEN not set: skipping the public download link."; exit 0; fi
+          git clone --depth 1 "https://x-access-token:${DOWNLOADS_TOKEN}@github.com/bcuproject/soytutaxi-downloads.git" dl
+          cp soytutaxi-chofer-arm64.apk dl/soytutaxi-chofer.apk
+          cp soytutaxi-chofer-arm32.apk dl/soytutaxi-chofer-arm32.apk
+          cd dl
+          git config user.name "soytutaxi build"
+          git config user.email "actions@users.noreply.github.com"
+          # Replace the old APKs instead of piling them up, so the repo stays small.
+          git checkout --orphan latest
+          git add -A
+          git commit -m "SoyTuTaxi Chofer 1.0.${{ github.run_number }}"
+          git push --force origin latest:main
+          echo "Download link: https://github.com/bcuproject/soytutaxi-downloads/raw/main/soytutaxi-chofer.apk"
