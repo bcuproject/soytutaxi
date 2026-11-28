@@ -68,7 +68,7 @@ export default function App() {
         <Route path="/" element={<PassengerShell><BookingPage /></PassengerShell>} />
         <Route path="/reserva/:ref" element={<PassengerShell><StatusPage /></PassengerShell>} />
         <Route path="/despacho" element={<StaffLangProvider><DispatchPage /></StaffLangProvider>} />
-        <Route path="/chofer" element={<DriverApp />} />
+        <Route path="/chofer" element={<StaffLangProvider storageKey="stt_driver_lang"><DriverApp /></StaffLangProvider>} />
         <Route path="/central" element={<StaffLangProvider><CentralPage /></StaffLangProvider>} />
         <Route path="/conexion" element={<StaffLangProvider><ConexionPage /></StaffLangProvider>} />
         <Route path="/despacho/nueva" element={<StaffLangProvider><StaffOnly><div className="min-h-screen"><BookingPage staff /></div></StaffOnly></StaffLangProvider>} />

@@ -6,6 +6,7 @@ import { Radio } from "../components/Radio";
 import { FlightsPanel } from "../components/FlightsPanel";
 import { backend, CommandError, type DriverJob, type DriverMe, type DriverOffer, type DriverStatement, type JobBoard, type StaffSession } from "../lib/backend";
 import { inNativeApp, onNativeLocation, postNative } from "../lib/native";
+import { StaffLangSwitch } from "../lib/staffLang";
 import { cx, fmtDateShort, fmtLocalDate, fmtTime, formatMoney } from "../lib/format";
 
 const SEND_EVERY_MS = 15_000;
@@ -42,7 +43,7 @@ function Login({ onDone, onSignup }: { onDone: (s: StaffSession) => void; onSign
   }
   return (
     <div className="mx-auto max-w-sm px-5 py-16">
-      <Logo />
+      <div className="flex items-center justify-between"><Logo /><StaffLangSwitch /></div>
       <h1 className="mt-6 text-2xl font-semibold">App de choferes</h1>
       {backend.mode === "demo" ? (
         <p className="mt-3 text-sm text-ink-300">La app de choferes necesita el modo en vivo (Supabase). En la demo podés ver el mapa en Despacho → Mapa.</p>
@@ -163,6 +164,7 @@ function Driver({ onSignOut }: { onSignOut: () => void }) {
             <div className="truncate font-semibold">{me.fullName}</div>
             <div className="text-xs text-ink-400">{me.vehicle ? `${me.vehicle.plate} · ${me.vehicle.description}` : "Sin vehículo asignado"}</div>
           </div>
+          <StaffLangSwitch />
           <button onClick={() => act(() => backend.setShift(!me.onShift), me.onShift ? "Turno terminado." : "Turno iniciado. Compartiendo ubicación.")}
             disabled={busy} data-testid="shift-toggle"
             className={cx("rounded-full px-4 py-2 text-sm font-bold", me.onShift ? "bg-emerald-500 text-ink-950" : "bg-ink-700 text-white")}>
@@ -551,7 +553,7 @@ function InviteClaim({ token, onDone, onCancel }: { token: string; onDone: (s: S
   }
   return (
     <div className="mx-auto max-w-sm px-5 py-16" data-testid="invite-claim">
-      <Logo />
+      <div className="flex items-center justify-between"><Logo /><StaffLangSwitch /></div>
       {bad ? <>
         <p className="mt-6 text-ink-200">{bad}</p>
         <Button variant="ghost" className="mt-4" onClick={onCancel}>Ir al inicio</Button>
@@ -584,7 +586,7 @@ function Signup({ onDone, onCancel }: { onDone: (s: StaffSession) => void; onCan
   }
   return (
     <div className="mx-auto max-w-sm px-5 py-12" data-testid="driver-signup">
-      <Logo />
+      <div className="flex items-center justify-between"><Logo /><StaffLangSwitch /></div>
       <h1 className="mt-6 text-2xl font-semibold">Quiero ser chofer</h1>
       <p className="mt-2 text-sm text-ink-300">Completá tus datos y los de tu vehículo. La central revisa la solicitud y te avisa por WhatsApp.</p>
       <form onSubmit={submit} className="mt-6 grid gap-4">
@@ -615,7 +617,7 @@ function Application({ a, onRefresh, onSignOut }: { a: NonNullable<Awaited<Retur
     : { t: "Tu solicitud no fue aprobada", d: "Si creés que es un error, escribile a la central." };
   return (
     <div className="mx-auto max-w-sm px-5 py-16" data-testid="driver-application">
-      <Logo />
+      <div className="flex items-center justify-between"><Logo /><StaffLangSwitch /></div>
       <h1 className="mt-6 text-2xl font-semibold">{msg.t}</h1>
       <p className="mt-2 text-sm text-ink-300">Hola {a.fullName.split(" ")[0]}. {msg.d}</p>
       {a.note && a.status !== "pending" && <p className="mt-3 rounded-xl bg-ink-900 p-3 text-sm text-ink-200">Motivo: {a.note}</p>}

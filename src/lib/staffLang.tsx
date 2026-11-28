@@ -9,8 +9,8 @@ import { setDefaultLocale } from "./format";
 export type StaffLang = "es" | "en";
 const KEY = "stt_staff_lang";
 
-function readLang(): StaffLang {
-  try { return localStorage.getItem(KEY) === "en" ? "en" : "es"; } catch { return "es"; }
+function readLang(key: string = KEY): StaffLang {
+  try { return localStorage.getItem(key) === "en" ? "en" : "es"; } catch { return "es"; }
 }
 
 const Ctx = createContext<{ lang: StaffLang; setLang: (l: StaffLang) => void }>({ lang: "es", setLang: () => {} });
@@ -118,9 +118,9 @@ function useTranslator(root: React.RefObject<HTMLElement | null>, lang: StaffLan
 }
 
 /** Wraps a staff screen: provides the language, translates the screen, and sets the booking form's language. */
-export function StaffLangProvider({ children }: { children: ReactNode }) {
-  const [lang, setLangState] = useState<StaffLang>(readLang);
-  const setLang = (l: StaffLang) => { setLangState(l); try { localStorage.setItem(KEY, l); } catch { /* ignore */ } };
+export function StaffLangProvider({ children, storageKey = KEY }: { children: ReactNode; storageKey?: string }) {
+  const [lang, setLangState] = useState<StaffLang>(() => readLang(storageKey));
+  const setLang = (l: StaffLang) => { setLangState(l); try { localStorage.setItem(storageKey, l); } catch { /* ignore */ } };
   // The whole <body>, so dialogs and toasts rendered outside the page are covered too.
   const body = useRef<HTMLElement | null>(typeof document !== "undefined" ? document.body : null);
   useTranslator(body, lang);
