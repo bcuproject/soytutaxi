@@ -1,0 +1,129 @@
+import { describe, expect, it } from "vitest";
+import { googleGeocoder, isPrecise, looksLikePlace, placeLabel, quoteWithPlace, type Geocoder } from "@shared/geo/google.ts";
+import { localWallToUtc, parseBoardAs, parseFlightAs } from "@shared/flights/aviationstack.ts";
+import { demoOperatorConfig } from "@shared/domain/fixtures.ts";
+import { MemoryStore } from "@shared/api/memoryStore.ts";
+import { handleMessage, type ConversationState, type EngineDeps } from "@shared/whatsapp/engine.ts";
+import { previewOf, type InboundMessage } from "@shared/whatsapp/meta.ts";
+
+const NOW = new Date("2026-11-27T12:00:00Z");
+const cfg = demoOperatorConfig();
+const fake = (hits: Record<string, { label: string; lat: number; lng: number } | null>): Geocoder & { asked: string[] } => {
+  const asked: string[] = [];
+  return { asked, async find(q) { asked.push(q); return Object.entries(hits).find(([k]) => q.toLowerCase().includes(k))?.[1] ?? null; } };
+};
+const trip = (over: Record<string, unknown> = {}) => ({
+  direction: "to_airport" as const, airport: "EZE", zoneCode: "palermo", place: { text: "Honduras 5600" }, date: "2026-11-28", time: "08:00",
+  passengers: 2, largeBags: 1, carryOn: 0, locale: "es-AR" as const, ...over,
+});
+
+describe("Google address check", () => {
+  it("tells precise hits (door number, named place) from vague ones", () => {
+    const door = { types: ["street_address"], address_components: [{ types: ["street_number"], long_name: "5600" }] };
+    expect(isPrecise("Honduras 5600", door)).toBe(true);
+    expect(isPrecise("Honduras 5700", door)).toBe(false);                               // wrong door → not the place
+    expect(isPrecise("Honduras 5600", { types: ["route"], address_components: [] })).toBe(false);
+    expect(isPrecise("Palermo", { types: ["sublocality"], partial_match: true, address_components: [] })).toBe(false);
+    expect(looksLikePlace("Hotel Alvear Palace")).toBe(true);
+    expect(looksLikePlace("Av. Alvear 1891")).toBe(false);
+    expect(placeLabel("Alvear Palace Hotel", "Av. Alvear 1891, C1129 CABA, Argentina")).toBe("Alvear Palace Hotel, Av. Alvear 1891, C1129 CABA");
+  });
+
+  it("uses Places for named places and Geocoding for addresses, with the key in a header or the query", async () => {
+    const calls: string[] = [];
+    const fetchImpl = (async (u: string | URL, init?: RequestInit) => {
+      calls.push(String(u));
+      if (String(u).includes("places.googleapis.com")) {
+        expect((init?.headers as Record<string, string>)["x-goog-api-key"]).toBe("K");
+        return new Response(JSON.stringify({ places: [{ displayName: { text: "Alvear Palace Hotel" }, formattedAddress: "Av. Alvear 1891, CABA, Argentina", location: { latitude: -34.588, longitude: -58.389 }, types: ["lodging"] }] }));
+      }
+      return new Response(JSON.stringify({ results: [{ formatted_address: "Honduras 5600, C1414 CABA, Argentina", types: ["street_address"], geometry: { location: { lat: -34.579, lng: -58.433 } }, address_components: [{ types: ["street_number"], long_name: "5600" }] }] }));
+    }) as typeof fetch;
+    const g = googleGeocoder("K", fetchImpl);
+    expect(await g.find("Alvear Palace")).toMatchObject({ label: "Alvear Palace Hotel, Av. Alvear 1891, CABA", lat: -34.588 });
+    expect(await g.find("Honduras 5600")).toMatchObject({ label: "Honduras 5600, C1414 CABA", lng: -58.433 });
+    expect(calls[1]).toContain("geocode/json");
+    expect(calls[1]).toContain("key=K");
+  });
+
+  it("saves the exact point; moves to the right zone; never blocks when outside our zones", async () => {
+    const inPalermo = await quoteWithPlace(trip(), cfg, { now: NOW }, fake({ honduras: { label: "Honduras 5600, CABA", lat: -34.579, lng: -58.433 } }), "Palermo");
+    expect(inPalermo.result.kind).toBe("priced");
+    if (inPalermo.result.kind === "invalid") throw new Error();
+    expect(inPalermo.result.journey.pickup).toMatchObject({ label: "Honduras 5600, CABA", lat: -34.579, lng: -58.433, verified: true });
+
+    // Typed Palermo, but the address is in Recoleta → the quote uses Recoleta.
+    const moved = await quoteWithPlace(trip(), cfg, { now: NOW }, fake({ honduras: { label: "Posadas 1350, CABA", lat: -34.59, lng: -58.39 } }), "Palermo");
+    expect(moved.zoneChangedTo).toBe("recoleta");
+    if (moved.result.kind === "invalid") throw new Error();
+    expect(moved.result.journey.zoneCode).toBe("recoleta");
+
+    // Website keeps the zone the passenger chose and only saves the point.
+    const web = await quoteWithPlace(trip(), cfg, { now: NOW }, fake({ honduras: { label: "Posadas 1350, CABA", lat: -34.59, lng: -58.39 } }), "Palermo", true);
+    if (web.result.kind === "invalid") throw new Error();
+    expect(web.result.journey.zoneCode).toBe("palermo");
+    expect(web.result.journey.pickup).toMatchObject({ lat: -34.59, verified: false });
+
+    // Far outside every zone: still quoted with the chosen zone, point kept unverified for the driver.
+    const far = await quoteWithPlace(trip(), cfg, { now: NOW }, fake({ honduras: { label: "Córdoba", lat: -31.4, lng: -64.18 } }), "Palermo");
+    expect(far.outsideZones).toBe(true);
+    if (far.result.kind === "invalid") throw new Error();
+    expect(far.result.journey.pickup).toMatchObject({ lat: -31.4, verified: false });
+
+    // No key / not found: exactly as before.
+    const none = await quoteWithPlace(trip(), cfg, { now: NOW }, null);
+    if (none.result.kind === "invalid") throw new Error();
+    expect(none.result.journey.pickup).toMatchObject({ label: "Honduras 5600", lat: null });
+  });
+
+  it("WhatsApp bot: asks once for street and number when the address isn't on the map", async () => {
+    const store = new MemoryStore(() => NOW);
+    const geo = fake({ "honduras 5600": { label: "Honduras 5600, CABA", lat: -34.579, lng: -58.433 } });
+    const deps: EngineDeps = { cfg, now: NOW, store, ai: null, statusTokenSecret: "s", publicAppUrl: "https://x.test", bookingsForPhone: async () => [], geocoder: geo };
+    let conv: ConversationState = { id: "c1", operatorId: cfg.operatorId, waId: "447700900123", profileName: "Emma", kind: "passenger", locale: "es-AR", step: "carry",
+      draft: { direction: "to_airport", airport: "EZE", zoneCode: "palermo", placeText: "la casa de mi tía", date: "2026-11-28", time: "08:00", passengers: 2, largeBags: 1 } };
+    let n = 0;
+    const send = async (m: Partial<InboundMessage>) => {
+      const r = await handleMessage(conv, { id: `w${++n}`, from: conv.waId, timestamp: 0, rawType: "text", type: "text", ...m } as InboundMessage, deps);
+      conv = { ...conv, step: r.step, draft: r.draft, locale: r.locale };
+      return r.replies.map(previewOf).join("\n");
+    };
+    const first = await send({ type: "reply", replyId: "carry:0", replyTitle: "0" });
+    expect(first).toContain("No encontré esa dirección en el mapa");
+    expect(conv.draft.placeText).toBeUndefined();
+    const review = await send({ type: "text", text: "Honduras 5600" });
+    expect(review).toContain("Honduras 5600, CABA");
+    expect(conv.step).toBe("review");
+  });
+});
+
+describe("AviationStack format", () => {
+  it("reads local wall-clock times in the airport's time zone", () => {
+    expect(localWallToUtc("2026-11-29T07:25:00+00:00", "America/Argentina/Buenos_Aires")).toBe("2026-11-29T10:25:00.000Z");
+    expect(localWallToUtc("2026-11-29T07:25:00+00:00", "Europe/Madrid")).toBe("2026-11-29T06:25:00.000Z");
+    expect(localWallToUtc(null, "UTC")).toBeNull();
+  });
+
+  const BODY = { data: [
+    { flight_date: "2026-11-29", flight_status: "active", airline: { name: "Aerolineas Argentinas", iata: "AR" }, flight: { number: "1303", iata: "AR1303", codeshared: null },
+      departure: { airport: "Mendoza", iata: "MDZ", timezone: "America/Argentina/Mendoza", scheduled: "2026-11-29T05:00:00+00:00" },
+      arrival: { airport: "Ministro Pistarini", iata: "EZE", timezone: "America/Argentina/Buenos_Aires", terminal: "A", baggage: "5",
+        scheduled: "2026-11-29T07:00:00+00:00", estimated: "2026-11-29T07:25:00+00:00", delay: 25 } },
+    { flight_date: "2026-11-29", flight_status: "scheduled", airline: { name: "LATAM" }, flight: { iata: "LA8020", codeshared: { flight_iata: "ar1303" } },
+      departure: { iata: "MDZ", timezone: "America/Argentina/Mendoza", scheduled: "2026-11-29T05:00:00+00:00" },
+      arrival: { iata: "EZE", timezone: "America/Argentina/Buenos_Aires", scheduled: "2026-11-29T07:00:00+00:00" } },
+  ] };
+
+  it("normalises a flight like AeroDataBox (UTC times, status, terminal, belt)", () => {
+    const [f] = parseFlightAs(BODY, "2026-11-29");
+    expect(f).toMatchObject({ number: "AR 1303", airline: "Aerolineas Argentinas", airport: "EZE", date: "2026-11-29", status: "en_route",
+      scheduled: "2026-11-29T10:00:00.000Z", estimated: "2026-11-29T10:25:00.000Z", terminal: "A", belt: "5", other: { iata: "MDZ", city: "Mendoza" } });
+    expect(parseFlightAs(BODY, "2026-11-30")).toEqual([]);
+  });
+
+  it("builds an arrivals board without codeshares, inside the time window", () => {
+    const b = parseBoardAs(BODY, "arr", Date.parse("2026-11-29T09:00:00Z"), Date.parse("2026-11-29T17:00:00Z"));
+    expect(b.map((x) => x.number)).toEqual(["AR 1303"]);
+    expect(parseBoardAs(BODY, "arr", Date.parse("2026-11-29T12:00:00Z"), Date.parse("2026-11-29T13:00:00Z"))).toEqual([]);
+  });
+});

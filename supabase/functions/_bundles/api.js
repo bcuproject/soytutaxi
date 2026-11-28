@@ -1,0 +1,943 @@
+// supabase/functions/_shared/domain/capacity.ts
+var LARGE_BAG_UNITS = 2;
+var CARRY_ON_UNITS = 1;
+function eligibilityReasons(vc, load) {
+  const reasons = [];
+  if (!vc.active) reasons.push("class_inactive");
+  if (load.passengers > vc.maxPassengers) reasons.push("too_many_passengers");
+  if (load.largeBags > vc.maxLargeBags) reasons.push("too_many_large_bags");
+  if (load.carryOn > vc.maxCarryOn) reasons.push("too_many_carry_on");
+  if (vc.maxBagUnits !== null) {
+    const units = load.largeBags * LARGE_BAG_UNITS + load.carryOn * CARRY_ON_UNITS;
+    if (units > vc.maxBagUnits) reasons.push("combined_baggage_exceeded");
+  }
+  return reasons;
+}
+function orderedClasses(classes) {
+  return [...classes].filter((c) => c.active).sort((a, b) => a.sortOrder - b.sortOrder || a.code.localeCompare(b.code));
+}
+
+// supabase/functions/_shared/domain/fare.ts
+function effectiveOn(rule, date) {
+  return rule.effectiveFrom <= date && (rule.effectiveTo === null || date < rule.effectiveTo);
+}
+function matchFare(rules, q) {
+  const candidates = rules.filter(
+    (r) => r.active && r.direction === q.direction && r.airportId === q.airportId && r.vehicleClass === q.vehicleClass && (r.zoneId === null || r.zoneId === q.zoneId) && effectiveOn(r, q.pickupLocalDate)
+  );
+  if (candidates.length === 0) return { ok: false, reason: "no_fare_rule", candidates: [] };
+  const specificity = (r) => r.zoneId === null ? 1 : 0;
+  candidates.sort((a, b) => a.rank - b.rank || specificity(a) - specificity(b) || a.id.localeCompare(b.id));
+  const [best, second] = candidates;
+  if (second && second.rank === best.rank && specificity(second) === specificity(best)) {
+    return { ok: false, reason: "ambiguous_fare_rules", candidates: candidates.map((c) => c.id) };
+  }
+  return {
+    ok: true,
+    rule: best,
+    fare: {
+      baseMinor: best.amountMinor,
+      taxesMinor: best.taxesMinor,
+      totalMinor: best.amountMinor + best.taxesMinor,
+      currency: best.currency,
+      fareRuleId: best.id,
+      fareRuleVersion: best.version,
+      estDurationMin: best.estDurationMin,
+      isDemo: best.isDemo
+    }
+  };
+}
+
+// supabase/functions/_shared/domain/geo.ts
+function pointInRing(lng, lat, ring) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i];
+    const [xj, yj] = ring[j];
+    const intersects = yi > lat !== yj > lat && lng < (xj - xi) * (lat - yi) / (yj - yi) + xi;
+    if (intersects) inside = !inside;
+  }
+  return inside;
+}
+function pointInZone(lng, lat, zone) {
+  return zone.polygon.length > 0 && pointInRing(lng, lat, zone.polygon[0]);
+}
+function zonesContaining(lng, lat, zones) {
+  return zones.filter((z) => z.active && pointInZone(lng, lat, z));
+}
+function isValidLatLng(lat, lng) {
+  return typeof lat === "number" && typeof lng === "number" && Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
+}
+
+// supabase/functions/_shared/domain/time.ts
+var OPERATOR_TZ = "America/Argentina/Buenos_Aires";
+var DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+var TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+function isValidLocalDate(s) {
+  const m = DATE_RE.exec(s);
+  if (!m) return false;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
+function isValidLocalTime(s) {
+  return TIME_RE.test(s);
+}
+var fmtCache = /* @__PURE__ */ new Map();
+function fmt(tz) {
+  let f = fmtCache.get(tz);
+  if (!f) {
+    f = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      weekday: "short"
+    });
+    fmtCache.set(tz, f);
+  }
+  return f;
+}
+var WD = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+function zonedParts(instant, tz = OPERATOR_TZ) {
+  const out = {};
+  for (const p of fmt(tz).formatToParts(instant)) out[p.type] = p.value;
+  return {
+    year: Number(out.year),
+    month: Number(out.month),
+    day: Number(out.day),
+    hour: Number(out.hour),
+    minute: Number(out.minute),
+    second: Number(out.second),
+    weekday: WD[out.weekday]
+  };
+}
+function offsetMs(instant, tz) {
+  const p = zonedParts(instant, tz);
+  const asUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+  return asUtc - Math.floor(instant.getTime() / 1e3) * 1e3;
+}
+function localToUtc(date, time, tz = OPERATOR_TZ) {
+  if (!isValidLocalDate(date) || !isValidLocalTime(time)) throw new Error(`invalid local date/time ${date} ${time}`);
+  const [y, mo, d] = date.split("-").map(Number);
+  const [h, mi] = time.split(":").map(Number);
+  const wall = Date.UTC(y, mo - 1, d, h, mi);
+  let guess = wall - offsetMs(new Date(wall), tz);
+  guess = wall - offsetMs(new Date(guess), tz);
+  return new Date(guess);
+}
+function utcToLocalDate(instant, tz = OPERATOR_TZ) {
+  const p = zonedParts(instant, tz);
+  return `${p.year}-${String(p.month).padStart(2, "0")}-${String(p.day).padStart(2, "0")}`;
+}
+function utcToLocalTime(instant, tz = OPERATOR_TZ) {
+  const p = zonedParts(instant, tz);
+  return `${String(p.hour).padStart(2, "0")}:${String(p.minute).padStart(2, "0")}`;
+}
+function addMinutes(d, minutes) {
+  return new Date(d.getTime() + minutes * 6e4);
+}
+function addDaysLocal(date, days) {
+  const [y, m, d] = date.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  return dt.toISOString().slice(0, 10);
+}
+
+// supabase/functions/_shared/domain/quote.ts
+var FLIGHT_RE = /^[A-Z0-9]{2}[A-Z]?[0-9]{1,4}[A-Z]?$/;
+function normalizeFlight(raw) {
+  return raw.toUpperCase().replace(/[\s-]+/g, "");
+}
+var int = (v) => typeof v === "number" && Number.isInteger(v);
+function computeQuote(input, cfg, opts) {
+  const errors = [];
+  const pol = cfg.policy.config;
+  const tz = cfg.timezone;
+  if (input.direction !== "from_airport" && input.direction !== "to_airport") errors.push({ field: "direction", code: "invalid" });
+  const airport = cfg.airports.find((a) => a.active && a.iata === String(input.airport ?? "").toUpperCase());
+  if (!airport) errors.push({ field: "airport", code: "unsupported_airport" });
+  const zone = cfg.zones.find((z) => z.active && z.code === input.zoneCode);
+  if (!zone) errors.push({ field: "zoneCode", code: "outside_service_area" });
+  const text = String(input.place?.text ?? "").trim();
+  if (text.length < 3) errors.push({ field: "place.text", code: "required" });
+  if (text.length > 300) errors.push({ field: "place.text", code: "too_long" });
+  for (const [f, max] of [["passengers", 60], ["largeBags", 60], ["carryOn", 60]]) {
+    const v = input[f];
+    if (!int(v) || v < (f === "passengers" ? 1 : 0) || v > max) errors.push({ field: f, code: "invalid_count" });
+  }
+  if (!isValidLocalDate(input.date)) errors.push({ field: "date", code: "invalid_date" });
+  if (!isValidLocalTime(input.time)) errors.push({ field: "time", code: "invalid_time" });
+  let flight = null;
+  if (input.flightDesignator) {
+    flight = normalizeFlight(input.flightDesignator);
+    if (!FLIGHT_RE.test(flight)) errors.push({ field: "flightDesignator", code: "invalid_flight" });
+  } else if (input.direction === "from_airport" && !opts.allowMissingFlight) {
+    errors.push({ field: "flightDesignator", code: "required" });
+  }
+  let verified = false;
+  const lat = input.place?.lat ?? null;
+  const lng = input.place?.lng ?? null;
+  if (lat !== null || lng !== null) {
+    if (!isValidLatLng(lat, lng)) {
+      errors.push({ field: "place.coordinates", code: "invalid_coordinates" });
+    } else if (zone) {
+      if (pointInZone(lng, lat, zone)) {
+        verified = true;
+      } else {
+        const actual = zonesContaining(lng, lat, cfg.zones);
+        errors.push({ field: "place.coordinates", code: actual.length ? "location_zone_mismatch" : "outside_service_area" });
+      }
+    }
+  }
+  if (errors.length || !airport || !zone) return { kind: "invalid", errors };
+  let pickupAt;
+  let flightInfo = null;
+  if (input.direction === "from_airport") {
+    const arrival = localToUtc(input.date, input.time, tz);
+    const buffer = pol.arrival_buffer_minutes[airport.iata] ?? 45;
+    pickupAt = addMinutes(arrival, buffer);
+    if (flight) {
+      flightInfo = {
+        designator: flight,
+        localArrivalDate: input.date,
+        scheduledArrivalAt: arrival.toISOString(),
+        scheduledArrivalLocal: input.time,
+        bufferMinutes: buffer
+      };
+    }
+  } else {
+    pickupAt = localToUtc(input.date, input.time, tz);
+  }
+  const earliest = addMinutes(opts.now, pol.lead_time_minutes);
+  if (pickupAt < earliest) errors.push({ field: "time", code: pickupAt < opts.now ? "in_past" : "inside_lead_time" });
+  const latestDate = addDaysLocal(utcToLocalDate(opts.now, tz), pol.max_advance_days);
+  if (input.date > latestDate) errors.push({ field: "date", code: "too_far_ahead" });
+  if (errors.length) return { kind: "invalid", errors };
+  const cityPlace = {
+    label: text,
+    originalText: String(input.place.text),
+    lat,
+    lng,
+    verified,
+    zoneCode: zone.code,
+    kind: "address"
+  };
+  const airportPlace = {
+    label: `${airport.name} (${airport.iata})`,
+    originalText: airport.iata,
+    lat: airport.lat,
+    lng: airport.lng,
+    verified: true,
+    zoneCode: null,
+    kind: "airport"
+  };
+  const journey = {
+    direction: input.direction,
+    airportIata: airport.iata,
+    airportId: airport.id,
+    zoneId: zone.id,
+    zoneCode: zone.code,
+    pickup: input.direction === "from_airport" ? airportPlace : cityPlace,
+    dropoff: input.direction === "from_airport" ? cityPlace : airportPlace,
+    pickupAt: pickupAt.toISOString(),
+    pickupLocalDate: utcToLocalDate(pickupAt, tz),
+    pickupLocalTime: utcToLocalTime(pickupAt, tz),
+    flight: flightInfo,
+    passengers: input.passengers,
+    largeBags: input.largeBags,
+    carryOn: input.carryOn,
+    locale: input.locale === "en" ? "en" : "es-AR"
+  };
+  const load = { passengers: input.passengers, largeBags: input.largeBags, carryOn: input.carryOn };
+  const options = orderedClasses(cfg.vehicleClasses).map((vc) => {
+    const reasons = eligibilityReasons(vc, load);
+    const match2 = matchFare(cfg.fareRules, {
+      direction: input.direction,
+      airportId: airport.id,
+      zoneId: zone.id,
+      vehicleClass: vc.code,
+      pickupLocalDate: journey.pickupLocalDate
+    });
+    return {
+      code: vc.code,
+      eligible: reasons.length === 0,
+      reasons,
+      amountMinor: match2.ok ? match2.fare.totalMinor : null,
+      currency: match2.ok ? match2.fare.currency : null
+    };
+  });
+  let chosen = null;
+  if (input.vehicleClass) {
+    const opt = options.find((o) => o.code === input.vehicleClass);
+    if (!opt) return { kind: "invalid", errors: [{ field: "vehicleClass", code: "unknown_vehicle_class" }], options };
+    if (!opt.eligible) return { kind: "invalid", errors: [{ field: "vehicleClass", code: "vehicle_not_eligible" }], options };
+    chosen = opt.code;
+  } else {
+    chosen = options.find((o) => o.eligible && o.amountMinor !== null)?.code ?? options.find((o) => o.eligible)?.code ?? null;
+  }
+  if (!chosen) return { kind: "manual", journey, vehicleClass: null, reasons: ["no_vehicle_fits"], options };
+  const match = matchFare(cfg.fareRules, {
+    direction: input.direction,
+    airportId: airport.id,
+    zoneId: zone.id,
+    vehicleClass: chosen,
+    pickupLocalDate: journey.pickupLocalDate
+  });
+  if (!match.ok) return { kind: "manual", journey, vehicleClass: chosen, reasons: [match.reason], options };
+  return { kind: "priced", journey, vehicleClass: chosen, fare: match.fare, options };
+}
+
+// supabase/functions/_shared/geo/google.ts
+var BA = { latitude: -34.6037, longitude: -58.3816 };
+var POI_TYPES = ["establishment", "point_of_interest", "airport", "premise", "subpremise", "transit_station", "train_station", "intersection", "lodging"];
+var PLACE_TYPES = [
+  "airport",
+  "train_station",
+  "transit_station",
+  "bus_station",
+  "subway_station",
+  "ferry_terminal",
+  "establishment",
+  "point_of_interest",
+  "hospital",
+  "university",
+  "stadium",
+  "lodging",
+  "shopping_mall",
+  "tourist_attraction"
+];
+function looksLikePlace(q) {
+  const s = q.trim();
+  return !!s && !/\d/.test(s) && !/\b(y|esquina)\b|\s&\s/i.test(s) && !/^\s*(av\.?|avenida|calle|pasaje|boulevard|bv\.?)\s/i.test(s);
+}
+function isPrecise(q, top) {
+  const types = top?.types ?? [];
+  const comps = top?.address_components ?? [];
+  const hasDoor = comps.some((c) => (c.types ?? []).includes("street_number"));
+  const isPoi = types.some((t) => POI_TYPES.includes(t));
+  if (/\d/.test(q) && !/\by\b|\besquina\b|\s&\s/i.test(q)) {
+    if (!hasDoor && !isPoi) return false;
+    const want = (q.match(/\b(\d{1,5})\b/) ?? [])[1];
+    const got = comps.find((c) => (c.types ?? []).includes("street_number"))?.long_name;
+    if (hasDoor && want && got && !String(got).split(/\D+/).includes(want) && !isPoi) return false;
+    return true;
+  }
+  if (/\by\b|\besquina\b|\s&\s/i.test(q)) return types.includes("intersection") || hasDoor || isPoi;
+  if (top?.partial_match && !isPoi) return false;
+  return isPoi || hasDoor;
+}
+function placeLabel(name, addr) {
+  const tidy = (x) => String(x ?? "").replace(/\s+/g, " ").replace(/\s*,\s*/g, ", ").trim().replace(/^,+|,+$/g, "").trim();
+  const n = tidy(name), a = tidy(addr).replace(/, Argentina$/i, "");
+  if (!n) return a;
+  if (!a || a.toLowerCase().startsWith(n.toLowerCase())) return a || n;
+  return `${n}, ${a}`;
+}
+function googleGeocoder(key2, fetchImpl = fetch) {
+  async function places(q) {
+    const r = await fetchImpl("https://places.googleapis.com/v1/places:searchText", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-goog-api-key": key2, "x-goog-fieldmask": "places.displayName,places.formattedAddress,places.location,places.types" },
+      body: JSON.stringify({ textQuery: q, regionCode: "ar", languageCode: "es", maxResultCount: 5, locationBias: { circle: { center: BA, radius: 5e4 } } }),
+      signal: AbortSignal.timeout(6e3)
+    }).catch(() => null);
+    const j = r?.ok ? await r.json().catch(() => null) : null;
+    const p = (j?.places ?? []).find((x) => (x.types ?? []).some((t) => PLACE_TYPES.includes(t)) && x.location);
+    return p ? { label: placeLabel(p.displayName?.text ?? "", p.formattedAddress ?? ""), lat: p.location.latitude, lng: p.location.longitude } : null;
+  }
+  async function geocode(q) {
+    const u = new URL("https://maps.googleapis.com/maps/api/geocode/json");
+    u.searchParams.set("address", /buenos aires|argentina|caba|tigre/i.test(q) ? q : `${q}, Buenos Aires, Argentina`);
+    u.searchParams.set("region", "ar");
+    u.searchParams.set("components", "country:AR");
+    u.searchParams.set("language", "es");
+    u.searchParams.set("key", key2);
+    const r = await fetchImpl(u, { signal: AbortSignal.timeout(6e3) }).catch(() => null);
+    const j = r?.ok ? await r.json().catch(() => null) : null;
+    const top = j?.results?.[0];
+    if (!top || !isPrecise(q, top)) return null;
+    return { label: placeLabel("", top.formatted_address), lat: top.geometry.location.lat, lng: top.geometry.location.lng };
+  }
+  return {
+    async find(text) {
+      const q = String(text ?? "").trim().slice(0, 200);
+      if (q.length < 3) return null;
+      if (looksLikePlace(q)) {
+        const p = await places(q);
+        if (p) return p;
+      }
+      return await geocode(q) ?? (looksLikePlace(q) ? null : await places(q));
+    }
+  };
+}
+async function quoteWithPlace(input, cfg, opts, geo2, zoneName, keepZone = false) {
+  const plain = () => computeQuote(input, cfg, opts);
+  if (!geo2 || !input.place?.text) return { result: plain(), found: null, zoneChangedTo: null, outsideZones: false };
+  const query = zoneName && !new RegExp(zoneName.split(/[ /(]/)[0], "i").test(input.place.text) ? `${input.place.text}, ${zoneName}` : input.place.text;
+  const found = await geo2.find(query).catch(() => null) ?? (query !== input.place.text ? await geo2.find(input.place.text).catch(() => null) : null);
+  if (!found) return { result: plain(), found: null, zoneChangedTo: null, outsideZones: false };
+  const at = { ...input, place: { text: found.label, lat: found.lat, lng: found.lng } };
+  let result = computeQuote(at, cfg, opts);
+  let zoneChangedTo = null, outsideZones = false;
+  if (result.kind === "invalid" && result.errors.some((e) => e.field === "place.coordinates")) {
+    const inside = keepZone ? [] : zonesContaining(found.lng, found.lat, cfg.zones);
+    if (inside.length) {
+      zoneChangedTo = inside[0].code;
+      result = computeQuote({ ...at, zoneCode: inside[0].code }, cfg, opts);
+    } else {
+      outsideZones = !keepZone;
+      result = computeQuote({ ...input, place: { text: found.label } }, cfg, opts);
+      if (result.kind !== "invalid") {
+        const city = result.journey.direction === "from_airport" ? result.journey.dropoff : result.journey.pickup;
+        city.lat = found.lat;
+        city.lng = found.lng;
+        city.verified = false;
+      }
+    }
+  }
+  return { result, found, zoneChangedTo, outsideZones };
+}
+
+// supabase/functions/_shared/domain/crypto.ts
+var enc = new TextEncoder();
+function toHex(buf) {
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+function toBase64Url(buf) {
+  let s = "";
+  for (const b of new Uint8Array(buf)) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+async function sha256Hex(input) {
+  return toHex(await crypto.subtle.digest("SHA-256", enc.encode(input)));
+}
+async function hmacBase64Url(secret, message) {
+  const key2 = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return toBase64Url(await crypto.subtle.sign("HMAC", key2, enc.encode(message)));
+}
+function canonicalJson(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value ?? null);
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  const obj = value;
+  const keys = Object.keys(obj).filter((k) => obj[k] !== void 0).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(",")}}`;
+}
+async function deriveStatusToken(secret, operatorId, idempotencyKey) {
+  return hmacBase64Url(secret, `status:${operatorId}:${idempotencyKey}`);
+}
+async function sessionHash(sessionId) {
+  return sha256Hex(`session:${sessionId}`);
+}
+function randomId() {
+  return crypto.randomUUID();
+}
+
+// supabase/functions/_shared/api/store.ts
+var ApiError = class extends Error {
+  constructor(status, code, message, fields, extra) {
+    super(message ?? code);
+    this.status = status;
+    this.code = code;
+    this.fields = fields;
+    this.extra = extra;
+  }
+};
+
+// supabase/functions/_shared/api/handler.ts
+var RateLimiter = class {
+  constructor(limit, windowMs) {
+    this.limit = limit;
+    this.windowMs = windowMs;
+  }
+  hits = /* @__PURE__ */ new Map();
+  allow(key2, nowMs) {
+    const h = this.hits.get(key2);
+    if (!h || h.resetAt <= nowMs) {
+      this.hits.set(key2, { count: 1, resetAt: nowMs + this.windowMs });
+      if (this.hits.size > 1e4) this.hits.clear();
+      return true;
+    }
+    h.count++;
+    return h.count <= this.limit;
+  }
+};
+var SESSION_RE = /^[A-Za-z0-9_-]{16,128}$/;
+var PHONE_RE = /^\+[1-9][0-9]{7,14}$/;
+var EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+var REF_RE = /^STT-[A-Z0-9]{6}$/;
+var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+function cors(req, ctx) {
+  const origin = req.headers.get("origin") ?? "";
+  const allowed = ctx.allowedOrigins ?? ["*"];
+  const allow = allowed.includes("*") ? "*" : allowed.includes(origin) ? origin : "";
+  return {
+    ...allow ? { "access-control-allow-origin": allow } : {},
+    "access-control-allow-headers": "authorization, content-type, idempotency-key, x-session-id, x-status-token, x-request-id, apikey, x-client-info",
+    "access-control-allow-methods": "GET, POST, OPTIONS",
+    vary: "origin"
+  };
+}
+function json(status, body, headers) {
+  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", ...headers } });
+}
+async function readJson(req) {
+  const ct = req.headers.get("content-type") ?? "";
+  if (!ct.includes("application/json")) throw new ApiError(400, "content_type_must_be_json");
+  const text = await req.text();
+  if (text.length > 2e4) throw new ApiError(400, "body_too_large");
+  try {
+    const v = JSON.parse(text);
+    if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error();
+    return v;
+  } catch {
+    throw new ApiError(400, "malformed_json");
+  }
+}
+function requireSession(req) {
+  const s = req.headers.get("x-session-id") ?? "";
+  if (!SESSION_RE.test(s)) throw new ApiError(400, "session_id_required", "X-Session-Id header (16\u2013128 url-safe chars) is required.");
+  return s;
+}
+async function optionalActor(req, ctx, cfg) {
+  const auth = req.headers.get("authorization") ?? "";
+  const m = /^Bearer\s+(.+)$/i.exec(auth);
+  if (!m) return null;
+  const actor = await ctx.store.resolveActor(m[1], cfg.operatorId);
+  return actor;
+}
+function isDispatcher(actor) {
+  return !!actor && actor.roles.some((r) => r === "admin" || r === "dispatcher" || r === "agent");
+}
+async function loadCfg(ctx) {
+  const cfg = await ctx.store.loadConfig(ctx.operatorSlug);
+  if (!cfg) throw new ApiError(503, "operator_not_configured");
+  return cfg;
+}
+function num(v) {
+  return typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" ? Number(v) : NaN;
+}
+function parseJourney(body) {
+  const place = body.place ?? {};
+  return {
+    direction: body.direction,
+    airport: String(body.airport ?? ""),
+    zoneCode: String(body.zoneCode ?? ""),
+    place: {
+      text: String(place.text ?? ""),
+      lat: place.lat === void 0 || place.lat === null ? null : num(place.lat),
+      lng: place.lng === void 0 || place.lng === null ? null : num(place.lng)
+    },
+    date: String(body.date ?? ""),
+    time: String(body.time ?? ""),
+    flightDesignator: body.flightDesignator ? String(body.flightDesignator) : null,
+    passengers: num(body.passengers),
+    largeBags: num(body.largeBags ?? 0),
+    carryOn: num(body.carryOn ?? 0),
+    vehicleClass: body.vehicleClass ? String(body.vehicleClass) : null,
+    locale: body.locale === "en" ? "en" : "es-AR"
+  };
+}
+async function getConfig(ctx) {
+  const cfg = await loadCfg(ctx);
+  const p = cfg.policy.config;
+  return {
+    operator: { slug: cfg.slug, name: cfg.name, timezone: cfg.timezone, demoMode: cfg.demoMode },
+    vehicleClasses: cfg.vehicleClasses.filter((v) => v.active).sort((a, b) => a.sortOrder - b.sortOrder),
+    airports: cfg.airports.filter((a) => a.active).map(({ id: _id, ...a }) => a),
+    zones: cfg.zones.filter((z) => z.active).map((z) => ({ code: z.code, name: z.name })),
+    policy: {
+      version: cfg.policy.version,
+      isDemo: cfg.policy.isDemo,
+      leadTimeMinutes: p.lead_time_minutes,
+      maxAdvanceDays: p.max_advance_days,
+      quoteExpiryMinutes: p.quote_expiry_minutes,
+      allowedPaymentModes: p.allowed_payment_modes,
+      arrivalBufferMinutes: p.arrival_buffer_minutes,
+      cancellation: p.cancellation,
+      waiting: p.waiting,
+      turnaroundMinutes: p.turnaround_minutes,
+      escalation: p.escalation
+    }
+  };
+}
+async function postQuote(req, ctx, now) {
+  const session = requireSession(req);
+  const body = await readJson(req);
+  const cfg = await loadCfg(ctx);
+  const actor = await optionalActor(req, ctx, cfg);
+  const source = isDispatcher(actor) ? body.source === "phone" ? "phone" : "staff" : "web";
+  const input = parseJourney(body);
+  const zoneName = cfg.zones.find((z) => z.code === input.zoneCode)?.name;
+  const result = (await quoteWithPlace(input, cfg, { now, allowMissingFlight: isDispatcher(actor) }, ctx.geocoder ?? null, zoneName, true)).result;
+  if (result.kind === "invalid") {
+    throw new ApiError(422, "invalid_journey", "The journey could not be quoted.", result.errors, { vehicleOptions: result.options ?? [] });
+  }
+  const expiresAt = addMinutes(now, cfg.policy.config.quote_expiry_minutes).toISOString();
+  const { id } = await ctx.store.insertQuote({
+    operatorId: cfg.operatorId,
+    sessionHash: await sessionHash(actor ? `actor:${actor.userId}:${session}` : session),
+    source,
+    kind: result.kind,
+    journey: result.journey,
+    vehicleClass: result.vehicleClass,
+    fare: result.kind === "priced" ? result.fare : null,
+    policyId: cfg.policy.id,
+    manualReasons: result.kind === "manual" ? result.reasons : [],
+    expiresAt
+  });
+  return {
+    quoteId: id,
+    kind: result.kind,
+    expiresAt,
+    vehicleClass: result.vehicleClass,
+    vehicleOptions: result.options,
+    fare: result.kind === "priced" ? result.fare : null,
+    chargeCurrency: result.kind === "priced" ? result.fare.currency : null,
+    manualReasons: result.kind === "manual" ? result.reasons : [],
+    review: result.journey,
+    policyVersion: cfg.policy.version,
+    isDemo: cfg.demoMode || cfg.policy.isDemo
+  };
+}
+async function postBooking(req, ctx, requestId) {
+  const session = requireSession(req);
+  const idempotencyKey = req.headers.get("idempotency-key") ?? "";
+  if (idempotencyKey.length < 8 || idempotencyKey.length > 200) throw new ApiError(400, "idempotency_key_required");
+  const body = await readJson(req);
+  const cfg = await loadCfg(ctx);
+  const actor = await optionalActor(req, ctx, cfg);
+  const quoteId = String(body.quoteId ?? "");
+  if (!UUID_RE.test(quoteId)) throw new ApiError(400, "invalid_quote_id");
+  const c = body.contact ?? {};
+  const contact = {
+    name: String(c.name ?? "").trim(),
+    phone: c.phone ? String(c.phone).replace(/[\s()-]/g, "") : null,
+    email: c.email ? String(c.email).trim().toLowerCase() : null,
+    locale: c.locale === "en" ? "en" : "es-AR"
+  };
+  const fields = [];
+  if (contact.name.length < 2 || contact.name.length > 120) fields.push({ field: "contact.name", code: "required" });
+  if (contact.phone && !PHONE_RE.test(contact.phone)) fields.push({ field: "contact.phone", code: "invalid_phone" });
+  if (contact.email && !EMAIL_RE.test(contact.email)) fields.push({ field: "contact.email", code: "invalid_email" });
+  if (!contact.phone && !contact.email) fields.push({ field: "contact.phone", code: "contact_unreachable" });
+  const paymentMode = String(body.paymentMode ?? "");
+  if (!["prepaid", "pay_on_pickup_cash", "pay_on_pickup_card"].includes(paymentMode)) fields.push({ field: "paymentMode", code: "invalid" });
+  else if (!cfg.policy.config.allowed_payment_modes.includes(paymentMode)) fields.push({ field: "paymentMode", code: "payment_mode_not_allowed" });
+  const notes = body.notes ? String(body.notes).slice(0, 1e3) : null;
+  const flightExceptionReason = body.flightExceptionReason ? String(body.flightExceptionReason).slice(0, 300) : null;
+  if (flightExceptionReason && !isDispatcher(actor)) throw new ApiError(403, "flight_exception_not_permitted");
+  if (fields.length) throw new ApiError(422, "invalid_booking", "Please correct the highlighted fields.", fields);
+  const requestHash = await sha256Hex(canonicalJson({ quoteId, contact, paymentMode, notes, flightExceptionReason }));
+  const token = await deriveStatusToken(ctx.statusTokenSecret, cfg.operatorId, idempotencyKey);
+  const result = await ctx.store.createBooking({
+    operatorId: cfg.operatorId,
+    quoteId,
+    sessionHash: await sessionHash(actor ? `actor:${actor.userId}:${session}` : session),
+    idempotencyKey,
+    requestHash,
+    contact,
+    paymentMode,
+    notes,
+    statusTokenHash: await sha256Hex(token),
+    actorId: actor?.userId ?? null,
+    flightExceptionReason,
+    requestId
+  });
+  const statusUrl = `${ctx.publicAppUrl.replace(/\/$/, "")}/reserva/${result.reference}?t=${token}`;
+  return {
+    status: result.replay ? 200 : 201,
+    body: { reference: result.reference, statusUrl, statusToken: token, bookingState: result.state, replay: result.replay }
+  };
+}
+async function getBooking(req, ctx, reference, url2) {
+  const token = req.headers.get("x-status-token") ?? url2.searchParams.get("t") ?? "";
+  if (!REF_RE.test(reference) || token.length < 20) throw new ApiError(404, "booking_not_found");
+  const view = await ctx.store.getBookingStatus(reference, await sha256Hex(token));
+  if (!view) throw new ApiError(404, "booking_not_found");
+  return view;
+}
+async function handle(req, ctx) {
+  const requestId = req.headers.get("x-request-id") ?? randomId();
+  const headers = { ...cors(req, ctx), "x-request-id": requestId };
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers });
+  const now = (ctx.now ?? (() => /* @__PURE__ */ new Date()))();
+  const url2 = new URL(req.url);
+  const idx = url2.pathname.lastIndexOf("/api/");
+  const path = idx >= 0 ? url2.pathname.slice(idx + 4) : url2.pathname;
+  try {
+    if (ctx.rateLimiter) {
+      const ip = req.headers.get("x-forwarded-for")?.split(",")[0].trim() || "local";
+      const key2 = `${ip}:${req.headers.get("x-session-id") ?? ""}`;
+      if (!ctx.rateLimiter.allow(key2, now.getTime())) throw new ApiError(429, "rate_limited");
+    }
+    if (req.method === "GET" && path === "/config") return json(200, await getConfig(ctx), headers);
+    if (req.method === "POST" && path === "/quotes") return json(201, await postQuote(req, ctx, now), headers);
+    if (req.method === "POST" && path === "/bookings") {
+      const r = await postBooking(req, ctx, requestId);
+      return json(r.status, r.body, headers);
+    }
+    const m = /^\/bookings\/([A-Za-z0-9-]+)$/.exec(path);
+    if (req.method === "GET" && m) return json(200, await getBooking(req, ctx, m[1].toUpperCase(), url2), headers);
+    const sm = /^\/bookings\/([A-Za-z0-9-]+)\/(cancel|rating)$/.exec(path);
+    if (sm) {
+      const reference = sm[1].toUpperCase();
+      const token = req.headers.get("x-status-token") ?? "";
+      if (!REF_RE.test(reference) || token.length < 20) throw new ApiError(404, "booking_not_found");
+      const hash = await sha256Hex(token);
+      if (sm[2] === "cancel" && req.method === "GET") return json(200, await ctx.store.cancelTerms(reference, hash), headers);
+      if (sm[2] === "cancel" && req.method === "POST") {
+        const body = await readJson(req);
+        const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 300) || null : null;
+        return json(200, await ctx.store.cancelBooking(reference, hash, reason), headers);
+      }
+      if (sm[2] === "rating" && req.method === "POST") {
+        const body = await readJson(req);
+        const comment = typeof body.comment === "string" ? body.comment.trim().slice(0, 1e3) || null : null;
+        return json(200, await ctx.store.rateBooking(reference, hash, Number(body.score), comment), headers);
+      }
+    }
+    throw new ApiError(404, "not_found");
+  } catch (e) {
+    if (e instanceof ApiError) {
+      return json(e.status, { error: { code: e.code, message: e.message, requestId, fields: e.fields, ...e.extra } }, headers);
+    }
+    console.error(JSON.stringify({ level: "error", requestId, path, error: String(e?.message ?? e).slice(0, 300) }));
+    return json(500, { error: { code: "internal_error", message: "Unexpected error", requestId } }, headers);
+  }
+}
+
+// supabase/functions/_shared/api/supabaseStore.ts
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+// supabase/functions/_shared/api/configMapping.ts
+function parseDateRange(r) {
+  const m = /^[[(]([^,]*),([^)\]]*)[)\]]$/.exec(r.trim());
+  if (!m) throw new Error(`bad daterange ${r}`);
+  return { from: m[1] || "0001-01-01", to: m[2] ? m[2] : null };
+}
+function rowsToConfig(op, vc, ap, zn, fr, pol) {
+  return {
+    operatorId: op.id,
+    slug: op.slug,
+    name: op.name,
+    timezone: op.timezone,
+    demoMode: op.demo_mode,
+    vehicleClasses: vc.map((v) => ({
+      code: v.code,
+      labelEs: v.label_es,
+      labelEn: v.label_en,
+      maxPassengers: v.max_passengers,
+      maxLargeBags: v.max_large_bags,
+      maxCarryOn: v.max_carry_on,
+      maxBagUnits: v.max_bag_units,
+      sortOrder: v.sort_order,
+      active: v.active
+    })),
+    airports: ap.map((a) => ({
+      id: a.id,
+      iata: a.iata,
+      name: a.name,
+      meetingPointEs: a.meeting_point_es,
+      meetingPointEn: a.meeting_point_en,
+      lat: a.lat,
+      lng: a.lng,
+      active: a.active
+    })),
+    zones: zn.map((z) => ({ id: z.id, code: z.code, name: z.name, polygon: z.polygon, active: z.active })),
+    fareRules: fr.map((f) => {
+      const eff = parseDateRange(String(f.effective));
+      return {
+        id: f.id,
+        direction: f.direction,
+        airportId: f.airport_id,
+        zoneId: f.zone_id,
+        vehicleClass: f.vehicle_class,
+        rank: f.rank,
+        amountMinor: Number(f.amount_minor),
+        taxesMinor: Number(f.taxes_minor),
+        currency: f.currency,
+        estDurationMin: f.est_duration_min,
+        effectiveFrom: eff.from,
+        effectiveTo: eff.to,
+        version: f.version,
+        active: f.active,
+        isDemo: f.is_demo
+      };
+    }),
+    policy: { id: pol.id, version: pol.version, label: pol.label, isDemo: pol.is_demo, config: pol.config }
+  };
+}
+
+// supabase/functions/_shared/api/supabaseStore.ts
+var CONFIG_TTL_MS = 6e4;
+var SupabaseStore = class {
+  db;
+  cache = null;
+  constructor(url2, serviceRoleKey) {
+    this.db = createClient(url2, serviceRoleKey, { auth: { persistSession: false, autoRefreshToken: false } });
+  }
+  async loadConfig(slug) {
+    if (this.cache && this.cache.slug === slug && Date.now() - this.cache.at < CONFIG_TTL_MS) return this.cache.cfg;
+    const { data: op, error } = await this.db.from("operators").select("*").eq("slug", slug).maybeSingle();
+    if (error) throw error;
+    if (!op) return null;
+    const [vc, ap, zn, fr, pol] = await Promise.all([
+      this.db.from("vehicle_classes").select("*").eq("operator_id", op.id),
+      this.db.from("airports").select("*").eq("operator_id", op.id),
+      this.db.from("zones").select("*").eq("operator_id", op.id),
+      this.db.from("fare_rules").select("*").eq("operator_id", op.id).eq("active", true),
+      this.db.from("policies").select("*").eq("operator_id", op.id).lte("effective_from", (/* @__PURE__ */ new Date()).toISOString()).order("version", { ascending: false }).limit(1).maybeSingle()
+    ]);
+    for (const r of [vc, ap, zn, fr, pol]) if (r.error) throw r.error;
+    if (!pol.data) return null;
+    const cfg = rowsToConfig(op, vc.data, ap.data, zn.data, fr.data, pol.data);
+    this.cache = { at: Date.now(), slug, cfg };
+    return cfg;
+  }
+  async insertQuote(row) {
+    const j = row.journey;
+    const { data, error } = await this.db.from("quotes").insert({
+      operator_id: row.operatorId,
+      session_hash: row.sessionHash,
+      source: row.source,
+      kind: row.kind,
+      direction: j.direction,
+      airport_id: j.airportId,
+      zone_id: j.zoneId,
+      vehicle_class: row.vehicleClass,
+      passengers: j.passengers,
+      large_bags: j.largeBags,
+      carry_on: j.carryOn,
+      pickup_at: j.pickupAt,
+      journey: j,
+      fare: row.fare,
+      amount_minor: row.fare?.totalMinor ?? null,
+      currency: row.fare?.currency ?? null,
+      fare_rule_id: row.fare?.fareRuleId ?? null,
+      fare_rule_version: row.fare?.fareRuleVersion ?? null,
+      policy_id: row.policyId,
+      manual_reasons: row.manualReasons,
+      expires_at: row.expiresAt
+    }).select("id").single();
+    if (error) throw error;
+    return { id: data.id };
+  }
+  async createBooking(a) {
+    const { data, error } = await this.db.rpc("create_booking_from_quote", {
+      p_operator_id: a.operatorId,
+      p_quote_id: a.quoteId,
+      p_session_hash: a.sessionHash,
+      p_idempotency_key: a.idempotencyKey,
+      p_request_hash: a.requestHash,
+      p_contact: a.contact,
+      p_payment_mode: a.paymentMode,
+      p_notes: a.notes,
+      p_status_token_hash: a.statusTokenHash,
+      p_actor_id: a.actorId,
+      p_flight_exception_reason: a.flightExceptionReason,
+      p_request_id: a.requestId
+    });
+    if (error) throw mapPgError(error);
+    return { bookingId: data.booking_id, reference: data.reference, state: data.state, replay: data.replay };
+  }
+  async getBookingStatus(reference, tokenHash) {
+    const { data, error } = await this.db.rpc("get_booking_status", { p_reference: reference, p_status_token_hash: tokenHash });
+    if (error) throw mapPgError(error);
+    return data ?? null;
+  }
+  async cancelTerms(reference, tokenHash) {
+    const { data, error } = await this.db.rpc("passenger_cancel_preview", { p_reference: reference, p_token_hash: tokenHash });
+    if (error) throw mapPgError(error);
+    return data;
+  }
+  async cancelBooking(reference, tokenHash, reason) {
+    const { data, error } = await this.db.rpc("passenger_cancel", { p_reference: reference, p_token_hash: tokenHash, p_reason: reason });
+    if (error) throw mapPgError(error);
+    return data;
+  }
+  async rateBooking(reference, tokenHash, score, comment) {
+    const { data, error } = await this.db.rpc("passenger_rate", { p_reference: reference, p_token_hash: tokenHash, p_score: score, p_comment: comment });
+    if (error) throw mapPgError(error);
+    return data;
+  }
+  async resolveActor(bearer, operatorId) {
+    const { data, error } = await this.db.auth.getUser(bearer);
+    if (error || !data?.user) return null;
+    const { data: rows } = await this.db.from("memberships").select("role").eq("operator_id", operatorId).eq("user_id", data.user.id).eq("active", true);
+    const roles = (rows ?? []).map((r) => r.role);
+    return roles.length ? { userId: data.user.id, roles } : null;
+  }
+};
+function mapPgError(e) {
+  if (e.code === "P0001" && e.message) {
+    const status = Number(e.details) || 422;
+    return new ApiError(status, e.message, e.hint ?? e.message);
+  }
+  if (e.code === "23P01") return new ApiError(409, "schedule_conflict", "Driver or vehicle already has an overlapping job.");
+  return new Error(`db_error:${e.code ?? "unknown"}`);
+}
+
+// supabase/functions/api/index.ts
+import { createClient as createClient2 } from "npm:@supabase/supabase-js@2";
+
+// supabase/functions/_shared/secrets.ts
+function secretSource(db, env, ttlMs = 3e4) {
+  let vault = {};
+  let at = 0;
+  return {
+    async refresh(force = false) {
+      if (!force && Date.now() - at < ttlMs) return;
+      at = Date.now();
+      try {
+        const { data, error } = await db.rpc("secrets_for_functions");
+        if (!error && data && typeof data === "object") vault = data;
+      } catch {
+      }
+    },
+    get(name) {
+      return env(name) || vault[name] || "";
+    }
+  };
+}
+
+// supabase/functions/api/index.ts
+function serviceKey() {
+  const legacy = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (legacy) return legacy;
+  const keys = Deno.env.get("SUPABASE_SECRET_KEYS");
+  if (keys) {
+    const first = Object.values(JSON.parse(keys))[0];
+    if (first) return first;
+  }
+  throw new Error("missing service role / secret key");
+}
+var url = Deno.env.get("SUPABASE_URL");
+if (!url) throw new Error("missing SUPABASE_URL");
+var key = serviceKey();
+var store = new SupabaseStore(url, key);
+var rateLimiter = new RateLimiter(Number(Deno.env.get("RATE_LIMIT_PER_MINUTE") ?? 60), 6e4);
+var statusTokenSecret = Deno.env.get("STATUS_TOKEN_SECRET") ?? `status:${key}`;
+var SEC = secretSource(createClient2(url, key, { auth: { persistSession: false } }), (k) => Deno.env.get(k) ?? "");
+var geoKey = "";
+var geo = null;
+Deno.serve(async (req) => {
+  await SEC.refresh();
+  const gk = SEC.get("GOOGLE_MAPS_API_KEY");
+  if (gk !== geoKey) {
+    geoKey = gk;
+    geo = gk ? googleGeocoder(gk) : null;
+  }
+  return handle(req, {
+    geocoder: geo,
+    store,
+    statusTokenSecret,
+    operatorSlug: Deno.env.get("OPERATOR_SLUG") ?? "soytutaxi",
+    publicAppUrl: Deno.env.get("PUBLIC_APP_URL") ?? req.headers.get("origin") ?? "",
+    allowedOrigins: (Deno.env.get("ALLOWED_ORIGINS") ?? "*").split(",").map((s) => s.trim()),
+    rateLimiter
+  });
+});

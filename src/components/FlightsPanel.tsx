@@ -12,7 +12,7 @@ const STATUS: Record<FlightStatus, [string, string]> = {
   diverted: ["Desviado", "bg-red-500/20 text-red-300"], unknown: ["Sin datos", "bg-ink-800 text-ink-400"],
 };
 const ERR: Record<string, string> = {
-  flights_not_configured: "Falta conectar el proveedor de vuelos (FLIGHTS_API_KEY). Mientras tanto se muestran solo los horarios programados de tus viajes.",
+  flights_not_configured: "Falta conectar el proveedor de vuelos (AVIATIONSTACK_API_KEY). Mientras tanto se muestran solo los horarios programados de tus viajes.",
   provider_unavailable: "El proveedor de vuelos no responde; se muestran los últimos datos guardados.",
   flight_not_found: "El proveedor no encuentra este vuelo para esa fecha. Revisá el número con despacho.",
 };

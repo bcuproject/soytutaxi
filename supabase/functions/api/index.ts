@@ -4,6 +4,9 @@
 
 import { handle, RateLimiter } from "../_shared/api/handler.ts";
 import { SupabaseStore } from "../_shared/api/supabaseStore.ts";
+import { createClient } from "npm:@supabase/supabase-js@2";
+import { secretSource } from "../_shared/secrets.ts";
+import { googleGeocoder, type Geocoder } from "../_shared/geo/google.ts";
 
 function serviceKey(): string {
   const legacy = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -24,14 +27,21 @@ const store = new SupabaseStore(url, key);
 const rateLimiter = new RateLimiter(Number(Deno.env.get("RATE_LIMIT_PER_MINUTE") ?? 60), 60_000);
 // Dedicated secret recommended; falls back to the server-only key (rotating it invalidates status links).
 const statusTokenSecret = Deno.env.get("STATUS_TOKEN_SECRET") ?? `status:${key}`;
+// Google Maps key from the dashboard secrets or /conexion (Vault); the geocoder is rebuilt when it changes.
+const SEC = secretSource(createClient(url, key, { auth: { persistSession: false } }), (k) => Deno.env.get(k) ?? "");
+let geoKey = "", geo: Geocoder | null = null;
 
-Deno.serve((req) =>
-  handle(req, {
+Deno.serve(async (req) => {
+  await SEC.refresh();
+  const gk = SEC.get("GOOGLE_MAPS_API_KEY");
+  if (gk !== geoKey) { geoKey = gk; geo = gk ? googleGeocoder(gk) : null; }
+  return handle(req, {
+    geocoder: geo,
     store,
     statusTokenSecret,
     operatorSlug: Deno.env.get("OPERATOR_SLUG") ?? "soytutaxi",
     publicAppUrl: Deno.env.get("PUBLIC_APP_URL") ?? req.headers.get("origin") ?? "",
     allowedOrigins: (Deno.env.get("ALLOWED_ORIGINS") ?? "*").split(",").map((s) => s.trim()),
     rateLimiter,
-  })
-);
+  });
+});

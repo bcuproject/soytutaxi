@@ -5,13 +5,13 @@
 
 import { canonicalJson, deriveStatusToken, hmacBase64Url, sessionHash, sha256Hex } from "../domain/crypto.ts";
 import { formatMoney } from "../domain/fare.ts";
-import { computeQuote } from "../domain/quote.ts";
 import { addMinutes } from "../domain/time.ts";
 import type { Direction, Locale, OperatorConfig, PaymentMode } from "../domain/types.ts";
 import { ApiError, type CancelTerms, type Store } from "../api/store.ts";
 import type { BookingSummary } from "./engine.ts";
 import type { Outbound } from "./meta.ts";
 import { customerFacts, operatorFacts, type CustomerContext } from "./facts.ts";
+import { quoteWithPlace, type Geocoder } from "../geo/google.ts";
 
 // ------------------------------------------------------------------------------------------ tokens
 export const voiceToken = (secret: string, providerCallId: string) => hmacBase64Url(secret, `voice:${providerCallId}`);
@@ -93,6 +93,10 @@ export interface VoiceDeps {
   store: Store;
   now: Date;
   secret: string;                  // signs per-call tokens
+  /** Google Maps address check (null/absent: addresses taken as said). */
+  geocoder?: Geocoder | null;
+  /** Live flight status (AviationStack / AeroDataBox). Absent: Sofía asks the caller. */
+  flightStatus?(flight: string, localDate: string): Promise<Record<string, unknown> | null>;
   statusTokenSecret: string;
   publicAppUrl: string;
   call(providerCallId: string): Promise<VoiceCall | null>;
@@ -184,13 +188,21 @@ export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>)
       const direction = args.direction === "from_airport" || args.direction === "to_airport" ? (args.direction as Direction) : null;
       const zone = cfg.zones.find((z) => z.active && (z.code === str(args.zone) || z.name.toLowerCase() === str(args.zone).toLowerCase()));
       if (!direction) return { status: 200, body: { ok: false, problems: [L("falta saber si es desde o hacia el aeropuerto", "need to know if it's from or to the airport")] } };
-      const r = computeQuote({
+      const geo = deps.geocoder ?? null;
+      const placed = await quoteWithPlace({
         direction, airport: str(args.airport, 3).toUpperCase(), zoneCode: zone?.code ?? str(args.zone, 40),
         place: { text: str(args.address), lat: null, lng: null }, date: str(args.date, 10), time: str(args.time, 5),
         flightDesignator: direction === "from_airport" ? str(args.flight, 10) || null : null,
         passengers: int(args.passengers), largeBags: int(args.largeBags), carryOn: int(args.carryOn ?? 0),
         vehicleClass: str(args.vehicleClass, 30) || null, locale: lang,
-      }, cfg, { now: deps.now });
+      }, cfg, { now: deps.now }, geo, zone?.name);
+      // Not on the map: ask for street and number (or hotel name) once; if the caller insists, price it as said.
+      if (geo && !placed.found && !args.addressConfirmed) {
+        return { status: 200, body: { ok: false, addressNotFound: true, problems: [L(
+          "no encontré esa dirección en el mapa: pedí calle y altura (o el nombre del hotel) y el barrio. Si el pasajero insiste en esa dirección, volvé a llamar a get_quote con address_confirmed=true",
+          "couldn't find that address on the map: ask for the street and number (or the hotel's name) and the area. If the caller insists on it, call get_quote again with address_confirmed=true")] } };
+      }
+      const r = placed.result;
       if (r.kind === "invalid") {
         return { status: 200, body: { ok: false, problems: r.errors.map((e) => `${e.field}: ${(PROBLEM[e.code] ?? [e.code, e.code])[lang === "en" ? 1 : 0]}`),
           hint: L(`Recordá: mínimo ${Math.round(pc.lead_time_minutes / 60)} h de anticipación y hasta ${pc.max_advance_days} días.`,
@@ -209,6 +221,11 @@ export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>)
       const label = (code: string) => { const v = cfg.vehicleClasses.find((x) => x.code === code); return v ? (lang === "en" ? v.labelEn : v.labelEs) : code; };
       return { status: 200, body: {
         ok: true, quoteId: id, price: formatMoney(r.fare.totalMinor, r.fare.currency, lang), demoFare: r.fare.isDemo,
+        // What Google found: read it back so the caller confirms the exact place.
+        address: placed.found?.label ?? null,
+        zone: placed.zoneChangedTo ? cfg.zones.find((z) => z.code === placed.zoneChangedTo)?.name ?? null : undefined,
+        zoneNote: placed.zoneChangedTo ? L("La dirección queda en otra zona: el precio es el de esa zona; decíselo al pasajero.",
+          "The address is in another area: the price is for that area; tell the caller.") : undefined,
         vehicle: label(r.vehicleClass), pickup: when(r.journey.pickupAt, cfg.timezone, lang),
         pickupNote: r.journey.flight ? L(`El chofer espera ${r.journey.flight.bufferMinutes} minutos después del aterrizaje programado y sigue el vuelo.`,
           `The driver meets you ${r.journey.flight.bufferMinutes} minutes after the scheduled landing and tracks the flight.`) : null,
@@ -254,6 +271,17 @@ export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>)
         };
         return { status: 200, body: { ok: false, code: e.code, say: (msg[e.code] ?? ["No se pudo registrar; ofrecé que lo llame una persona.", "It couldn't be registered; offer a callback."])[lang === "en" ? 1 : 0] } };
       }
+    }
+
+    case "flight": {
+      const flight = str(args.flight, 10).toUpperCase().replace(/\s+/g, "");
+      if (!/^[A-Z0-9]{2}\d{1,4}[A-Z]?$/.test(flight)) return { status: 200, body: { ok: false, say: L("Número de vuelo inválido; pedí que lo repita (ej. AR1303).", "Invalid flight number; ask them to repeat it (e.g. AR1303).") } };
+      const date = /^\d{4}-\d\d-\d\d$/.test(str(args.date, 10)) ? str(args.date, 10) : new Intl.DateTimeFormat("en-CA", { timeZone: cfg.timezone }).format(deps.now);
+      const info = deps.flightStatus ? await deps.flightStatus(flight, date).catch(() => null) : null;
+      if (!info) return { status: 200, body: { ok: false, say: L("No tengo datos de ese vuelo; pedile al pasajero el aeropuerto y el horario programado de llegada. Nunca inventes datos de vuelos.",
+        "No data for that flight; ask the caller for the airport and the scheduled landing time. Never invent flight data.") } };
+      return { status: 200, body: { ok: true, ...info, note: L("Decí solo lo que devolvió la herramienta. Para reservar usá el horario PROGRAMADO de llegada.",
+        "Only say what the tool returned. For booking use the SCHEDULED landing time.") } };
     }
 
     case "bookings": {

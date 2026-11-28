@@ -269,6 +269,53 @@ function Central({ session, onSignOut }: { session: StaffSession; onSignOut: () 
   );
 }
 
+const FISH_ERR: Record<string, string> = {
+  fish_key_missing: "Falta FISH_AUDIO_API_KEY en Supabase (o en /conexion).",
+  fish_error: "Fish Audio no aceptó el pedido. Revisá que la clave sea de la cuenta que tiene el agente BA.",
+  forbidden: "Solo un administrador puede cambiar esto.",
+};
+
+/** Sofía's voice: the Fish agent with Clara's voice (copied from the BA agent), or the previous LiveKit Sofía. */
+function SofiaEngine() {
+  const [st, setSt] = useState<{ fish: { agentId: string; on: boolean } | null; key: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  useEffect(() => {
+    if (backend.mode === "demo") return;
+    backend.waSetup("status").then((r) => setSt({ fish: r.fish ?? null, key: !!r.secrets?.fish })).catch(() => setSt(null));
+  }, []);
+  if (!st) return null;
+  async function run(action: "fish_agent" | "fish_engine", args: Record<string, unknown> = {}) {
+    setBusy(true); setMsg(null);
+    try {
+      const r = await backend.waSetup(action, args);
+      setSt((s) => ({ key: s?.key ?? true, fish: r.fish ?? s?.fish ?? null }));
+      setMsg({ ok: true, text: action === "fish_agent"
+        ? `Listo: agente de Sofía con la voz ${r.voice?.voice_id ?? "del agente BA"} (versión ${r.version ?? "—"}).`
+        : r.fish?.on ? "Sofía atiende con la voz Clara." : "Sofía volvió a la voz anterior." });
+    } catch (e) {
+      setMsg({ ok: false, text: FISH_ERR[(e as CommandError).code ?? ""] ?? (e as Error).message });
+    } finally { setBusy(false); }
+  }
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-ink-800 pt-3" data-testid="sofia-engine">
+      <span className="text-xs text-ink-400">Voz de Sofía</span>
+      {st.fish ? (
+        <div className="flex rounded-lg border border-ink-700 p-0.5 text-xs font-semibold" role="group">
+          <button type="button" disabled={busy} onClick={() => run("fish_engine", { on: true })} aria-pressed={st.fish.on}
+            className={cx("rounded-md px-2.5 py-1", st.fish.on ? "bg-violet-600 text-white" : "text-ink-400")}>🎙️ Clara (agente Fish)</button>
+          <button type="button" disabled={busy} onClick={() => run("fish_engine", { on: false })} aria-pressed={!st.fish.on}
+            className={cx("rounded-md px-2.5 py-1", !st.fish.on ? "bg-ink-700 text-white" : "text-ink-400")}>Voz anterior</button>
+        </div>
+      ) : <span className="text-xs text-ink-300">Voz anterior</span>}
+      <Button variant="outline" className="py-1 text-xs" disabled={busy || !st.key} onClick={() => run("fish_agent")}
+        title={st.key ? "" : "Falta FISH_AUDIO_API_KEY"}>{busy ? "Creando…" : st.fish ? "Actualizar agente" : "Usar la voz Clara (crear agente)"}</Button>
+      {!st.key && <span className="text-[11px] text-amber-300">Falta FISH_AUDIO_API_KEY</span>}
+      {msg && <span className={cx("text-xs", msg.ok ? "text-emerald-300" : "text-red-300")}>{msg.text}</span>}
+    </div>
+  );
+}
+
 function CallsLog({ calls, onBook, callMode, onVoice, onDone, onChat }: {
   calls: WaCall[]; onBook: (c: WaCall) => void; callMode: CallSettings;
   onVoice: (voiceId: string) => void; onDone: (c: WaCall) => void; onChat: (c: WaCall) => void;
@@ -290,11 +337,12 @@ function CallsLog({ calls, onBook, callMode, onVoice, onDone, onChat }: {
             : "Elegí 👤→🤖 o 🤖 arriba a la derecha para que Sofía atienda cuando no puedan, o siempre."}</span>
         </div>
         <form className="mt-3 flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); if (voice.trim()) onVoice(voice.trim()); }}>
-          <label className="text-xs text-ink-400" htmlFor="fish-voice">Voz de Fish Audio (ID)</label>
+          <label className="text-xs text-ink-400" htmlFor="fish-voice">Voz anterior de Fish Audio (ID)</label>
           <input id="fish-voice" value={voice} onChange={(e) => setVoice(e.target.value)} placeholder="por defecto: voz estándar de Fish"
             className="w-80 rounded-lg border border-ink-700 bg-ink-950 px-2 py-1 font-mono text-xs text-white" pattern="[A-Za-z0-9_\-]{8,64}" />
           <Button variant="outline" className="py-1 text-xs" type="submit" disabled={!voice.trim() || voice.trim() === callMode.voiceId}>Guardar voz</Button>
         </form>
+        <SofiaEngine />
       </div>
 
       {pending.length > 0 && (

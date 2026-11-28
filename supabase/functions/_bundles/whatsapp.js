@@ -3,9 +3,9 @@ import { createClient as createClient2 } from "npm:@supabase/supabase-js@2";
 
 // supabase/functions/_shared/api/store.ts
 var ApiError = class extends Error {
-  constructor(status, code, message, fields, extra) {
+  constructor(status2, code, message, fields, extra) {
     super(message ?? code);
-    this.status = status;
+    this.status = status2;
     this.code = code;
     this.fields = fields;
     this.extra = extra;
@@ -176,8 +176,8 @@ var SupabaseStore = class {
 };
 function mapPgError(e) {
   if (e.code === "P0001" && e.message) {
-    const status = Number(e.details) || 422;
-    return new ApiError(status, e.message, e.hint ?? e.message);
+    const status2 = Number(e.details) || 422;
+    return new ApiError(status2, e.message, e.hint ?? e.message);
   }
   if (e.code === "23P01") return new ApiError(409, "schedule_conflict", "Driver or vehicle already has an overlapping job.");
   return new Error(`db_error:${e.code ?? "unknown"}`);
@@ -566,46 +566,6 @@ function formatMoney(amountMinor, currency, locale) {
   }).format(amountMinor / 100);
 }
 
-// supabase/functions/_shared/domain/capacity.ts
-var LARGE_BAG_UNITS = 2;
-var CARRY_ON_UNITS = 1;
-function eligibilityReasons(vc, load) {
-  const reasons = [];
-  if (!vc.active) reasons.push("class_inactive");
-  if (load.passengers > vc.maxPassengers) reasons.push("too_many_passengers");
-  if (load.largeBags > vc.maxLargeBags) reasons.push("too_many_large_bags");
-  if (load.carryOn > vc.maxCarryOn) reasons.push("too_many_carry_on");
-  if (vc.maxBagUnits !== null) {
-    const units = load.largeBags * LARGE_BAG_UNITS + load.carryOn * CARRY_ON_UNITS;
-    if (units > vc.maxBagUnits) reasons.push("combined_baggage_exceeded");
-  }
-  return reasons;
-}
-function orderedClasses(classes) {
-  return [...classes].filter((c) => c.active).sort((a, b) => a.sortOrder - b.sortOrder || a.code.localeCompare(b.code));
-}
-
-// supabase/functions/_shared/domain/geo.ts
-function pointInRing(lng, lat, ring) {
-  let inside = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const [xi, yi] = ring[i];
-    const [xj, yj] = ring[j];
-    const intersects = yi > lat !== yj > lat && lng < (xj - xi) * (lat - yi) / (yj - yi) + xi;
-    if (intersects) inside = !inside;
-  }
-  return inside;
-}
-function pointInZone(lng, lat, zone) {
-  return zone.polygon.length > 0 && pointInRing(lng, lat, zone.polygon[0]);
-}
-function zonesContaining(lng, lat, zones) {
-  return zones.filter((z) => z.active && pointInZone(lng, lat, z));
-}
-function isValidLatLng(lat, lng) {
-  return typeof lat === "number" && typeof lng === "number" && Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
-}
-
 // supabase/functions/_shared/domain/time.ts
 var OPERATOR_TZ = "America/Argentina/Buenos_Aires";
 var DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -682,6 +642,139 @@ function addDaysLocal(date, days) {
   const [y, m, d] = date.split("-").map(Number);
   const dt = new Date(Date.UTC(y, m - 1, d + days));
   return dt.toISOString().slice(0, 10);
+}
+
+// supabase/functions/_shared/whatsapp/facts.ts
+function localWhen(iso2, tz, lc) {
+  const l = lc === "en" ? "en-GB" : "es-AR";
+  const d = new Date(iso2);
+  return `${new Intl.DateTimeFormat(l, { timeZone: tz, weekday: "long", day: "numeric", month: "long" }).format(d)}, ${new Intl.DateTimeFormat(l, { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(d)}`;
+}
+var STATE = {
+  requested: ["recibida", "received"],
+  needs_driver: ["buscando chofer", "looking for a driver"],
+  held: ["chofer reservado, falta el pago", "driver reserved, waiting for payment"],
+  confirmed: ["confirmada", "confirmed"],
+  closed: ["viaje realizado", "trip completed"],
+  cancelled: ["cancelada", "cancelled"]
+};
+var STAGE = {
+  scheduled: ["todav\xEDa no sali\xF3", "not on the way yet"],
+  en_route: ["en camino", "on the way"],
+  at_pickup: ["ya lleg\xF3 al punto de encuentro", "has arrived at the pickup point"],
+  onboard: ["viaje en curso", "trip in progress"],
+  complete: ["viaje terminado", "trip finished"],
+  no_show: ["marcado como pasajero no presentado", "marked as no-show"]
+};
+var PAY = {
+  prepaid: ["prepago online", "prepaid online"],
+  pay_on_pickup_cash: ["efectivo al chofer", "cash to the driver"],
+  pay_on_pickup_card: ["tarjeta al chofer", "card to the driver"],
+  account: ["a cuenta de su hotel/agencia", "billed to their hotel/agency"]
+};
+function operatorFacts(cfg, now) {
+  const pc = cfg.policy.config;
+  return {
+    operator: cfg.name,
+    demo: cfg.demoMode || cfg.policy.isDemo,
+    now: localWhen(now.toISOString(), cfg.timezone, "es-AR"),
+    today: utcToLocalDate(now, cfg.timezone),
+    airports: cfg.airports.filter((a) => a.active).map((a) => ({ code: a.iata, name: a.name, meetingPointEs: a.meetingPointEs, meetingPointEn: a.meetingPointEn })),
+    zones: cfg.zones.filter((z) => z.active).map((z) => ({ code: z.code, name: z.name })),
+    vehicles: cfg.vehicleClasses.filter((v) => v.active).map((v) => ({
+      code: v.code,
+      es: v.labelEs,
+      en: v.labelEn,
+      maxPassengers: v.maxPassengers,
+      maxLargeBags: v.maxLargeBags,
+      maxCarryOn: v.maxCarryOn
+    })),
+    rules: {
+      leadTimeHours: Math.round(pc.lead_time_minutes / 60),
+      maxAdvanceDays: pc.max_advance_days,
+      freeCancellationHoursBefore: pc.cancellation.free_until_hours_before,
+      refundPercentAfter: pc.cancellation.refund_percent_after,
+      freeWaitAirportMinutes: pc.waiting.free_wait_minutes_airport,
+      freeWaitCityMinutes: pc.waiting.free_wait_minutes_city,
+      arrivalPickupBufferMinutes: pc.arrival_buffer_minutes,
+      paymentModes: pc.allowed_payment_modes,
+      flightTracked: true
+    }
+  };
+}
+function customerFacts(c, cfg, lc) {
+  if (!c) return null;
+  const en2 = lc === "en" ? 1 : 0;
+  const w = (iso2) => iso2 ? localWhen(iso2, cfg.timezone, lc) : null;
+  return {
+    name: c.name,
+    bookings: c.bookings.map((b) => ({
+      reference: b.reference,
+      status: (STATE[b.state] ?? [b.state, b.state])[en2],
+      route: b.direction === "from_airport" ? `${b.airport} \u2192 ${b.dropoffPlace ?? b.zone ?? ""}` : `${b.pickupPlace ?? b.zone ?? ""} \u2192 ${b.airport}`,
+      pickup: w(b.pickupAt),
+      proposedNewPickup: w(b.proposedPickupAt),
+      flight: b.flight ? { number: b.flight, status: b.flightStatus, estimatedArrival: w(b.flightEstimatedArrivalAt) } : null,
+      party: `${b.passengers} pax, ${b.largeBags} large bags, ${b.carryOn} carry-on`,
+      vehicle: b.vehicleClass,
+      price: b.amountMinor != null && b.currency ? formatMoney(b.amountMinor, b.currency, lc) : null,
+      payment: (PAY[b.paymentMode] ?? [b.paymentMode, b.paymentMode])[en2] + (b.paid ? en2 ? " (paid)" : " (pagado)" : ""),
+      driver: b.driver ? { name: b.driver.firstName, car: b.driver.vehicle, plate: b.driver.plate, status: (STAGE[b.driver.stage] ?? [b.driver.stage, b.driver.stage])[en2] } : null,
+      cancelledReason: b.cancelledReason,
+      rating: b.rating
+    })),
+    recentWhatsApp: c.messages.map((m) => `${w(m.at)} \xB7 ${m.from}: ${m.text}`),
+    previousCalls: c.calls.map((k) => ({
+      when: w(k.at),
+      answeredBy: k.handledBy,
+      transferredToStaff: k.transferred,
+      minutes: k.durationS ? Math.round(k.durationS / 60) : null,
+      note: k.note,
+      callbackPending: k.callbackPending,
+      booking: k.booking,
+      transcriptEnd: k.transcript
+    }))
+  };
+}
+
+// supabase/functions/_shared/domain/capacity.ts
+var LARGE_BAG_UNITS = 2;
+var CARRY_ON_UNITS = 1;
+function eligibilityReasons(vc, load) {
+  const reasons = [];
+  if (!vc.active) reasons.push("class_inactive");
+  if (load.passengers > vc.maxPassengers) reasons.push("too_many_passengers");
+  if (load.largeBags > vc.maxLargeBags) reasons.push("too_many_large_bags");
+  if (load.carryOn > vc.maxCarryOn) reasons.push("too_many_carry_on");
+  if (vc.maxBagUnits !== null) {
+    const units = load.largeBags * LARGE_BAG_UNITS + load.carryOn * CARRY_ON_UNITS;
+    if (units > vc.maxBagUnits) reasons.push("combined_baggage_exceeded");
+  }
+  return reasons;
+}
+function orderedClasses(classes) {
+  return [...classes].filter((c) => c.active).sort((a, b) => a.sortOrder - b.sortOrder || a.code.localeCompare(b.code));
+}
+
+// supabase/functions/_shared/domain/geo.ts
+function pointInRing(lng, lat, ring) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i];
+    const [xj, yj] = ring[j];
+    const intersects = yi > lat !== yj > lat && lng < (xj - xi) * (lat - yi) / (yj - yi) + xi;
+    if (intersects) inside = !inside;
+  }
+  return inside;
+}
+function pointInZone(lng, lat, zone) {
+  return zone.polygon.length > 0 && pointInRing(lng, lat, zone.polygon[0]);
+}
+function zonesContaining(lng, lat, zones) {
+  return zones.filter((z) => z.active && pointInZone(lng, lat, z));
+}
+function isValidLatLng(lat, lng) {
+  return typeof lat === "number" && typeof lng === "number" && Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
 }
 
 // supabase/functions/_shared/domain/quote.ts
@@ -828,97 +921,115 @@ function computeQuote(input, cfg, opts) {
   return { kind: "priced", journey, vehicleClass: chosen, fare: match.fare, options };
 }
 
-// supabase/functions/_shared/whatsapp/facts.ts
-function localWhen(iso2, tz, lc) {
-  const l = lc === "en" ? "en-GB" : "es-AR";
-  const d = new Date(iso2);
-  return `${new Intl.DateTimeFormat(l, { timeZone: tz, weekday: "long", day: "numeric", month: "long" }).format(d)}, ${new Intl.DateTimeFormat(l, { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(d)}`;
+// supabase/functions/_shared/geo/google.ts
+var BA = { latitude: -34.6037, longitude: -58.3816 };
+var POI_TYPES = ["establishment", "point_of_interest", "airport", "premise", "subpremise", "transit_station", "train_station", "intersection", "lodging"];
+var PLACE_TYPES = [
+  "airport",
+  "train_station",
+  "transit_station",
+  "bus_station",
+  "subway_station",
+  "ferry_terminal",
+  "establishment",
+  "point_of_interest",
+  "hospital",
+  "university",
+  "stadium",
+  "lodging",
+  "shopping_mall",
+  "tourist_attraction"
+];
+function looksLikePlace(q) {
+  const s = q.trim();
+  return !!s && !/\d/.test(s) && !/\b(y|esquina)\b|\s&\s/i.test(s) && !/^\s*(av\.?|avenida|calle|pasaje|boulevard|bv\.?)\s/i.test(s);
 }
-var STATE = {
-  requested: ["recibida", "received"],
-  needs_driver: ["buscando chofer", "looking for a driver"],
-  held: ["chofer reservado, falta el pago", "driver reserved, waiting for payment"],
-  confirmed: ["confirmada", "confirmed"],
-  closed: ["viaje realizado", "trip completed"],
-  cancelled: ["cancelada", "cancelled"]
-};
-var STAGE = {
-  scheduled: ["todav\xEDa no sali\xF3", "not on the way yet"],
-  en_route: ["en camino", "on the way"],
-  at_pickup: ["ya lleg\xF3 al punto de encuentro", "has arrived at the pickup point"],
-  onboard: ["viaje en curso", "trip in progress"],
-  complete: ["viaje terminado", "trip finished"],
-  no_show: ["marcado como pasajero no presentado", "marked as no-show"]
-};
-var PAY = {
-  prepaid: ["prepago online", "prepaid online"],
-  pay_on_pickup_cash: ["efectivo al chofer", "cash to the driver"],
-  pay_on_pickup_card: ["tarjeta al chofer", "card to the driver"],
-  account: ["a cuenta de su hotel/agencia", "billed to their hotel/agency"]
-};
-function operatorFacts(cfg, now) {
-  const pc = cfg.policy.config;
+function isPrecise(q, top) {
+  const types = top?.types ?? [];
+  const comps = top?.address_components ?? [];
+  const hasDoor = comps.some((c) => (c.types ?? []).includes("street_number"));
+  const isPoi = types.some((t) => POI_TYPES.includes(t));
+  if (/\d/.test(q) && !/\by\b|\besquina\b|\s&\s/i.test(q)) {
+    if (!hasDoor && !isPoi) return false;
+    const want = (q.match(/\b(\d{1,5})\b/) ?? [])[1];
+    const got = comps.find((c) => (c.types ?? []).includes("street_number"))?.long_name;
+    if (hasDoor && want && got && !String(got).split(/\D+/).includes(want) && !isPoi) return false;
+    return true;
+  }
+  if (/\by\b|\besquina\b|\s&\s/i.test(q)) return types.includes("intersection") || hasDoor || isPoi;
+  if (top?.partial_match && !isPoi) return false;
+  return isPoi || hasDoor;
+}
+function placeLabel(name, addr) {
+  const tidy = (x) => String(x ?? "").replace(/\s+/g, " ").replace(/\s*,\s*/g, ", ").trim().replace(/^,+|,+$/g, "").trim();
+  const n = tidy(name), a = tidy(addr).replace(/, Argentina$/i, "");
+  if (!n) return a;
+  if (!a || a.toLowerCase().startsWith(n.toLowerCase())) return a || n;
+  return `${n}, ${a}`;
+}
+function googleGeocoder(key, fetchImpl = fetch) {
+  async function places(q) {
+    const r = await fetchImpl("https://places.googleapis.com/v1/places:searchText", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-goog-api-key": key, "x-goog-fieldmask": "places.displayName,places.formattedAddress,places.location,places.types" },
+      body: JSON.stringify({ textQuery: q, regionCode: "ar", languageCode: "es", maxResultCount: 5, locationBias: { circle: { center: BA, radius: 5e4 } } }),
+      signal: AbortSignal.timeout(6e3)
+    }).catch(() => null);
+    const j = r?.ok ? await r.json().catch(() => null) : null;
+    const p = (j?.places ?? []).find((x) => (x.types ?? []).some((t) => PLACE_TYPES.includes(t)) && x.location);
+    return p ? { label: placeLabel(p.displayName?.text ?? "", p.formattedAddress ?? ""), lat: p.location.latitude, lng: p.location.longitude } : null;
+  }
+  async function geocode(q) {
+    const u = new URL("https://maps.googleapis.com/maps/api/geocode/json");
+    u.searchParams.set("address", /buenos aires|argentina|caba|tigre/i.test(q) ? q : `${q}, Buenos Aires, Argentina`);
+    u.searchParams.set("region", "ar");
+    u.searchParams.set("components", "country:AR");
+    u.searchParams.set("language", "es");
+    u.searchParams.set("key", key);
+    const r = await fetchImpl(u, { signal: AbortSignal.timeout(6e3) }).catch(() => null);
+    const j = r?.ok ? await r.json().catch(() => null) : null;
+    const top = j?.results?.[0];
+    if (!top || !isPrecise(q, top)) return null;
+    return { label: placeLabel("", top.formatted_address), lat: top.geometry.location.lat, lng: top.geometry.location.lng };
+  }
   return {
-    operator: cfg.name,
-    demo: cfg.demoMode || cfg.policy.isDemo,
-    now: localWhen(now.toISOString(), cfg.timezone, "es-AR"),
-    today: utcToLocalDate(now, cfg.timezone),
-    airports: cfg.airports.filter((a) => a.active).map((a) => ({ code: a.iata, name: a.name, meetingPointEs: a.meetingPointEs, meetingPointEn: a.meetingPointEn })),
-    zones: cfg.zones.filter((z) => z.active).map((z) => ({ code: z.code, name: z.name })),
-    vehicles: cfg.vehicleClasses.filter((v) => v.active).map((v) => ({
-      code: v.code,
-      es: v.labelEs,
-      en: v.labelEn,
-      maxPassengers: v.maxPassengers,
-      maxLargeBags: v.maxLargeBags,
-      maxCarryOn: v.maxCarryOn
-    })),
-    rules: {
-      leadTimeHours: Math.round(pc.lead_time_minutes / 60),
-      maxAdvanceDays: pc.max_advance_days,
-      freeCancellationHoursBefore: pc.cancellation.free_until_hours_before,
-      refundPercentAfter: pc.cancellation.refund_percent_after,
-      freeWaitAirportMinutes: pc.waiting.free_wait_minutes_airport,
-      freeWaitCityMinutes: pc.waiting.free_wait_minutes_city,
-      arrivalPickupBufferMinutes: pc.arrival_buffer_minutes,
-      paymentModes: pc.allowed_payment_modes,
-      flightTracked: true
+    async find(text) {
+      const q = String(text ?? "").trim().slice(0, 200);
+      if (q.length < 3) return null;
+      if (looksLikePlace(q)) {
+        const p = await places(q);
+        if (p) return p;
+      }
+      return await geocode(q) ?? (looksLikePlace(q) ? null : await places(q));
     }
   };
 }
-function customerFacts(c, cfg, lc) {
-  if (!c) return null;
-  const en2 = lc === "en" ? 1 : 0;
-  const w = (iso2) => iso2 ? localWhen(iso2, cfg.timezone, lc) : null;
-  return {
-    name: c.name,
-    bookings: c.bookings.map((b) => ({
-      reference: b.reference,
-      status: (STATE[b.state] ?? [b.state, b.state])[en2],
-      route: b.direction === "from_airport" ? `${b.airport} \u2192 ${b.dropoffPlace ?? b.zone ?? ""}` : `${b.pickupPlace ?? b.zone ?? ""} \u2192 ${b.airport}`,
-      pickup: w(b.pickupAt),
-      proposedNewPickup: w(b.proposedPickupAt),
-      flight: b.flight ? { number: b.flight, status: b.flightStatus, estimatedArrival: w(b.flightEstimatedArrivalAt) } : null,
-      party: `${b.passengers} pax, ${b.largeBags} large bags, ${b.carryOn} carry-on`,
-      vehicle: b.vehicleClass,
-      price: b.amountMinor != null && b.currency ? formatMoney(b.amountMinor, b.currency, lc) : null,
-      payment: (PAY[b.paymentMode] ?? [b.paymentMode, b.paymentMode])[en2] + (b.paid ? en2 ? " (paid)" : " (pagado)" : ""),
-      driver: b.driver ? { name: b.driver.firstName, car: b.driver.vehicle, plate: b.driver.plate, status: (STAGE[b.driver.stage] ?? [b.driver.stage, b.driver.stage])[en2] } : null,
-      cancelledReason: b.cancelledReason,
-      rating: b.rating
-    })),
-    recentWhatsApp: c.messages.map((m) => `${w(m.at)} \xB7 ${m.from}: ${m.text}`),
-    previousCalls: c.calls.map((k) => ({
-      when: w(k.at),
-      answeredBy: k.handledBy,
-      transferredToStaff: k.transferred,
-      minutes: k.durationS ? Math.round(k.durationS / 60) : null,
-      note: k.note,
-      callbackPending: k.callbackPending,
-      booking: k.booking,
-      transcriptEnd: k.transcript
-    }))
-  };
+async function quoteWithPlace(input, cfg, opts, geo, zoneName, keepZone = false) {
+  const plain = () => computeQuote(input, cfg, opts);
+  if (!geo || !input.place?.text) return { result: plain(), found: null, zoneChangedTo: null, outsideZones: false };
+  const query = zoneName && !new RegExp(zoneName.split(/[ /(]/)[0], "i").test(input.place.text) ? `${input.place.text}, ${zoneName}` : input.place.text;
+  const found = await geo.find(query).catch(() => null) ?? (query !== input.place.text ? await geo.find(input.place.text).catch(() => null) : null);
+  if (!found) return { result: plain(), found: null, zoneChangedTo: null, outsideZones: false };
+  const at = { ...input, place: { text: found.label, lat: found.lat, lng: found.lng } };
+  let result = computeQuote(at, cfg, opts);
+  let zoneChangedTo = null, outsideZones = false;
+  if (result.kind === "invalid" && result.errors.some((e) => e.field === "place.coordinates")) {
+    const inside = keepZone ? [] : zonesContaining(found.lng, found.lat, cfg.zones);
+    if (inside.length) {
+      zoneChangedTo = inside[0].code;
+      result = computeQuote({ ...at, zoneCode: inside[0].code }, cfg, opts);
+    } else {
+      outsideZones = !keepZone;
+      result = computeQuote({ ...input, place: { text: found.label } }, cfg, opts);
+      if (result.kind !== "invalid") {
+        const city = result.journey.direction === "from_airport" ? result.journey.dropoff : result.journey.pickup;
+        city.lat = found.lat;
+        city.lng = found.lng;
+        city.verified = false;
+      }
+    }
+  }
+  return { result, found, zoneChangedTo, outsideZones };
 }
 
 // supabase/functions/_shared/whatsapp/voice.ts
@@ -1054,7 +1165,8 @@ async function voiceTool(deps2, input) {
       const direction = args.direction === "from_airport" || args.direction === "to_airport" ? args.direction : null;
       const zone = cfg.zones.find((z) => z.active && (z.code === str(args.zone) || z.name.toLowerCase() === str(args.zone).toLowerCase()));
       if (!direction) return { status: 200, body: { ok: false, problems: [L("falta saber si es desde o hacia el aeropuerto", "need to know if it's from or to the airport")] } };
-      const r = computeQuote({
+      const geo = deps2.geocoder ?? null;
+      const placed = await quoteWithPlace({
         direction,
         airport: str(args.airport, 3).toUpperCase(),
         zoneCode: zone?.code ?? str(args.zone, 40),
@@ -1067,7 +1179,14 @@ async function voiceTool(deps2, input) {
         carryOn: int2(args.carryOn ?? 0),
         vehicleClass: str(args.vehicleClass, 30) || null,
         locale: lang
-      }, cfg, { now: deps2.now });
+      }, cfg, { now: deps2.now }, geo, zone?.name);
+      if (geo && !placed.found && !args.addressConfirmed) {
+        return { status: 200, body: { ok: false, addressNotFound: true, problems: [L(
+          "no encontr\xE9 esa direcci\xF3n en el mapa: ped\xED calle y altura (o el nombre del hotel) y el barrio. Si el pasajero insiste en esa direcci\xF3n, volv\xE9 a llamar a get_quote con address_confirmed=true",
+          "couldn't find that address on the map: ask for the street and number (or the hotel's name) and the area. If the caller insists on it, call get_quote again with address_confirmed=true"
+        )] } };
+      }
+      const r = placed.result;
       if (r.kind === "invalid") {
         return { status: 200, body: {
           ok: false,
@@ -1110,6 +1229,13 @@ async function voiceTool(deps2, input) {
         quoteId: id,
         price: formatMoney(r.fare.totalMinor, r.fare.currency, lang),
         demoFare: r.fare.isDemo,
+        // What Google found: read it back so the caller confirms the exact place.
+        address: placed.found?.label ?? null,
+        zone: placed.zoneChangedTo ? cfg.zones.find((z) => z.code === placed.zoneChangedTo)?.name ?? null : void 0,
+        zoneNote: placed.zoneChangedTo ? L(
+          "La direcci\xF3n queda en otra zona: el precio es el de esa zona; dec\xEDselo al pasajero.",
+          "The address is in another area: the price is for that area; tell the caller."
+        ) : void 0,
         vehicle: label(r.vehicleClass),
         pickup: when(r.journey.pickupAt, cfg.timezone, lang),
         pickupNote: r.journey.flight ? L(
@@ -1180,6 +1306,20 @@ Status: ${url}`
         };
         return { status: 200, body: { ok: false, code: e.code, say: (msg[e.code] ?? ["No se pudo registrar; ofrec\xE9 que lo llame una persona.", "It couldn't be registered; offer a callback."])[lang === "en" ? 1 : 0] } };
       }
+    }
+    case "flight": {
+      const flight = str(args.flight, 10).toUpperCase().replace(/\s+/g, "");
+      if (!/^[A-Z0-9]{2}\d{1,4}[A-Z]?$/.test(flight)) return { status: 200, body: { ok: false, say: L("N\xFAmero de vuelo inv\xE1lido; ped\xED que lo repita (ej. AR1303).", "Invalid flight number; ask them to repeat it (e.g. AR1303).") } };
+      const date = /^\d{4}-\d\d-\d\d$/.test(str(args.date, 10)) ? str(args.date, 10) : new Intl.DateTimeFormat("en-CA", { timeZone: cfg.timezone }).format(deps2.now);
+      const info = deps2.flightStatus ? await deps2.flightStatus(flight, date).catch(() => null) : null;
+      if (!info) return { status: 200, body: { ok: false, say: L(
+        "No tengo datos de ese vuelo; pedile al pasajero el aeropuerto y el horario programado de llegada. Nunca inventes datos de vuelos.",
+        "No data for that flight; ask the caller for the airport and the scheduled landing time. Never invent flight data."
+      ) } };
+      return { status: 200, body: { ok: true, ...info, note: L(
+        "Dec\xED solo lo que devolvi\xF3 la herramienta. Para reservar us\xE1 el horario PROGRAMADO de llegada.",
+        "Only say what the tool returned. For booking use the SCHEDULED landing time."
+      ) } };
     }
     case "bookings": {
       const list = await deps2.bookingsForPhone(call.phone);
@@ -1261,6 +1401,229 @@ Status: ${url}`
     }
   }
   return { status: 400, body: { error: { code: "invalid_action" } } };
+}
+
+// supabase/functions/_shared/whatsapp/fishAgent.ts
+var FISH_API = "https://api.fish.audio";
+var BA_AGENT_ID = "e0011fc732fe495c9e745955ae83a4df";
+var AGENT_NAME = "SoyTuTaxi \xB7 Sof\xEDa";
+var S = (description, e) => e ? { type: "string", description, enum: e } : { type: "string", description };
+var LANG = S('"es" or "en": the language the caller speaks.', ["es", "en"]);
+var TOOLS = [
+  {
+    name: "stt_get_quote",
+    action: "quote",
+    timeout: 15,
+    description: "Price a SoyTuTaxi airport transfer. Call it once you have all the trip details. Returns the price, the address found on the map, payment options and quoteId.",
+    params: {
+      direction: S('"from_airport" (arriving, going into the city) or "to_airport" (catching a flight).', ["from_airport", "to_airport"]),
+      airport: S('"EZE" (Ezeiza) or "AEP" (Aeroparque).', ["EZE", "AEP"]),
+      zone: S("City zone name from the facts list."),
+      address: S("Street and number, or hotel name."),
+      date: S("YYYY-MM-DD."),
+      time: S("HH:MM 24h. For arrivals, the flight's SCHEDULED landing time; otherwise the pickup time."),
+      passengers: S('Number of people, digits only (e.g. "2").'),
+      large_bags: S("Large suitcases, digits only."),
+      carry_on: S('Carry-on bags, digits only ("0" if none).'),
+      flight: S("Flight number for arrivals, e.g. AR1303; empty otherwise."),
+      vehicle: S("Optional vehicle code from otherVehicles of a previous quote; empty otherwise."),
+      address_confirmed: S('"true" only if the caller insisted on an address the map did not find; else "false".', ["true", "false"]),
+      language: LANG
+    },
+    required: ["direction", "airport", "zone", "address", "date", "time", "passengers", "large_bags", "carry_on", "language"]
+  },
+  {
+    name: "stt_book_trip",
+    action: "book",
+    description: "Register the booking. ONLY after the caller clearly said yes to the price read-back.",
+    params: {
+      quote_id: S("quoteId from stt_get_quote."),
+      name: S("Name for the booking."),
+      payment_mode: S("One of the paymentModes codes from stt_get_quote."),
+      notes: S("Short note for the driver, or empty."),
+      language: LANG
+    },
+    required: ["quote_id", "name", "payment_mode", "language"]
+  },
+  {
+    name: "stt_my_bookings",
+    action: "bookings",
+    description: "List the caller's upcoming bookings (for the number they are calling from).",
+    params: { language: LANG },
+    required: ["language"]
+  },
+  {
+    name: "stt_cancel_booking",
+    action: "cancel",
+    description: `Cancel one of the caller's bookings. First with confirm="false" to get the terms, read them, and only after a clear yes call again with confirm="true".`,
+    params: { reference: S('Booking reference, e.g. "STT-AB12CD".'), confirm: S('"false" = only the terms; "true" = cancel now.', ["true", "false"]), language: LANG },
+    required: ["reference", "confirm", "language"]
+  },
+  {
+    name: "stt_leave_note",
+    action: "note",
+    description: "Leave a note for the SoyTuTaxi team (changes, complaints, special requests, wants a person to call back).",
+    params: { note: S("One-line summary of what the caller needs."), callback: S('"true" if a person should contact them on WhatsApp.', ["true", "false"]) },
+    required: ["note", "callback"]
+  },
+  {
+    name: "stt_transfer_to_person",
+    action: "transfer",
+    description: "Put the caller through, live, to a person at the SoyTuTaxi Central. Tell them to hold on first.",
+    params: { reason: S("One-line summary for the person who picks up."), language: LANG },
+    required: ["reason", "language"]
+  },
+  {
+    name: "stt_flight_status",
+    action: "flight",
+    timeout: 15,
+    description: "Live status of a flight: airline, origin, scheduled/estimated landing, terminal. Never invent flight data.",
+    params: { flight: S("Flight number, e.g. AR1303."), date: S("Local date YYYY-MM-DD of the flight (today if unknown)."), language: LANG },
+    required: ["flight", "language"]
+  }
+];
+function bodyTemplate(t) {
+  const args = Object.keys(t.params).filter((k) => k !== "language").map((k) => `"${k}":"{{${k}}}"`).join(",");
+  const lang = "language" in t.params ? "{{language}}" : "es";
+  return `{"callId":"{{call_id}}","token":"{{stt_token}}","action":"${t.action}","language":"${lang}","args":{${args}}}`;
+}
+function toolPayload(t, url) {
+  return {
+    tool_type: "webhook",
+    name: t.name,
+    description: t.description,
+    parameters: { type: "object", properties: t.params, required: t.required, additionalProperties: false },
+    parameter_mode: "legacy",
+    method: "POST",
+    url,
+    content_type: "application/json",
+    body_template: bodyTemplate(t),
+    headers: [],
+    execution_mode: "blocking",
+    timeout_seconds: t.timeout ?? 10,
+    error_handling: "passthrough"
+  };
+}
+function fishArgs(action, raw) {
+  const s = (k) => typeof raw[k] === "string" ? raw[k].trim() : raw[k] == null ? "" : String(raw[k]);
+  const n = (k) => {
+    const v = s(k).replace(/\D/g, "");
+    return v ? Number(v) : 0;
+  };
+  const b = (k) => /^(true|sí|si|yes|1)$/i.test(s(k));
+  switch (action) {
+    case "quote":
+      return {
+        direction: s("direction"),
+        airport: s("airport"),
+        zone: s("zone"),
+        address: s("address"),
+        date: s("date"),
+        time: s("time"),
+        passengers: n("passengers"),
+        largeBags: n("large_bags"),
+        carryOn: n("carry_on"),
+        flight: s("flight"),
+        vehicleClass: s("vehicle"),
+        addressConfirmed: b("address_confirmed")
+      };
+    case "book":
+      return { quoteId: s("quote_id"), name: s("name"), paymentMode: s("payment_mode"), notes: s("notes") };
+    case "cancel":
+      return { reference: s("reference"), confirm: b("confirm") };
+    case "note":
+      return { note: s("note"), callback: b("callback") };
+    case "transfer":
+      return { reason: s("reason") };
+    case "flight":
+      return { flight: s("flight"), date: s("date") };
+    default:
+      return {};
+  }
+}
+function clean(v) {
+  if (Array.isArray(v)) return v.map(clean);
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).filter(([, x]) => x !== null && x !== void 0).map(([k, x]) => [k, clean(x)]));
+  return v;
+}
+function agentConfig(src, toolIds) {
+  const conv = { ...src?.conversation ?? {} };
+  delete conv.transfer_destinations;
+  delete conv.outbound;
+  delete conv.keypad_menu;
+  delete conv.keypad_input;
+  return clean({
+    prompt: {
+      system_prompt: "You are Sof\xEDa, the phone assistant of SoyTuTaxi, an airport transfer company in Buenos Aires. (Replaced on every call.)",
+      first_message_mode: "fixed",
+      first_message: "\xA1Hola! SoyTuTaxi, traslados al aeropuerto. Soy Sof\xEDa, \xBFen qu\xE9 te ayudo?",
+      first_message_start: "agent_first",
+      first_message_interruptible: true
+    },
+    voice: src?.voice ?? { voice_id: "clara", speaking_language: "es" },
+    asr: src?.asr,
+    conversation: { ...conv, max_duration_seconds: 900, hangup_farewell_mode: "off" },
+    llm: src?.llm,
+    guardrails: src?.guardrails,
+    context: { current_time: true },
+    variables: { on_missing: "empty" },
+    tools: { enabled: true, tool_ids: toolIds, system_tools: { hang_up_call: true, hang_up_call_farewell_mode: "off" } }
+  });
+}
+async function setupFishAgent(opts) {
+  const f = opts.fetchImpl ?? fetch;
+  async function api(method, path, body) {
+    const r = await f(`${FISH_API}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${opts.key}`, "content-type": "application/json" },
+      body: body === void 0 ? void 0 : JSON.stringify(body),
+      signal: AbortSignal.timeout(2e4)
+    });
+    const text = await r.text();
+    let data = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = text;
+    }
+    if (!r.ok) throw Object.assign(new Error(`fish_${r.status}`), { status: r.status, path, data });
+    return data;
+  }
+  const items = (d) => Array.isArray(d) ? d : d?.items ?? d?.data ?? d?.tools ?? d?.agents ?? [];
+  const srcRaw = await api("GET", `/v1/agent/agents/${opts.sourceAgentId ?? BA_AGENT_ID}/config`);
+  const src = srcRaw?.config ?? srcRaw;
+  const existing = items(await api("GET", "/v1/agent/tools?limit=100").catch(() => []));
+  const toolIds = [];
+  for (const t of TOOLS) {
+    const payload = toolPayload(t, opts.toolUrl);
+    const found = existing.find((x) => x?.name === t.name);
+    const id = found?.id ?? found?.tool_id;
+    if (id) {
+      await api("PATCH", `/v1/agent/tools/${id}`, payload).catch(() => null);
+      toolIds.push(id);
+    } else {
+      const c = await api("POST", "/v1/agent/tools", payload);
+      toolIds.push(c?.id ?? c?.tool_id);
+    }
+  }
+  let agentId = opts.existingAgentId ?? null;
+  if (!agentId) {
+    const list = items(await api("GET", "/v1/agent/agents?limit=100").catch(() => []));
+    const mine = list.find((a) => a?.name === AGENT_NAME);
+    agentId = mine?.id ?? mine?.agent_id ?? null;
+  }
+  const config = agentConfig(src, toolIds);
+  let created = false;
+  if (agentId) {
+    await api("PATCH", `/v1/agent/agents/${agentId}/config`, config);
+  } else {
+    const a = await api("POST", "/v1/agent/agents", { name: AGENT_NAME, description: "SoyTuTaxi WhatsApp calls (Sof\xEDa). Voice copied from the BA agent.", config });
+    agentId = a?.id ?? a?.agent_id;
+    created = true;
+  }
+  if (!agentId) throw new Error("fish_agent_not_created");
+  const pub = await api("POST", `/v1/agent/agents/${agentId}/publish`, { version_title: `SoyTuTaxi ${(/* @__PURE__ */ new Date()).toISOString().slice(0, 16)}` });
+  return { agentId, toolIds, version: pub?.version_number ?? null, voice: config.voice, created };
 }
 
 // supabase/functions/_shared/domain/livekit.ts
@@ -1458,7 +1821,7 @@ var DATETIME_FLOW_JSON = {
   }]
 };
 async function runSetup(action, args, env2, g) {
-  const fail = (status, code, extra = {}) => ({ ok: false, status, body: { error: { code, ...extra } } });
+  const fail = (status2, code, extra = {}) => ({ ok: false, status: status2, body: { error: { code, ...extra } } });
   const str2 = (v, max = 100) => typeof v === "string" ? v.trim().slice(0, max) : "";
   const phone = str2(args.phoneNumberId, 30) || env2.phoneNumberId || "";
   const waba = str2(args.wabaId, 30) || env2.wabaId || "";
@@ -1660,6 +2023,192 @@ function secretSource(db2, env2, ttlMs = 3e4) {
   };
 }
 
+// supabase/functions/_shared/flights/aerodatabox.ts
+var STATUS = {
+  Expected: "scheduled",
+  CheckIn: "scheduled",
+  Unknown: "unknown",
+  Boarding: "boarding",
+  GateClosed: "boarding",
+  Departed: "departed",
+  EnRoute: "en_route",
+  Delayed: "delayed",
+  Approaching: "approaching",
+  Arrived: "landed",
+  Canceled: "cancelled",
+  CanceledUncertain: "cancelled",
+  Diverted: "diverted"
+};
+var utc = (t) => t?.utc ? new Date(String(t.utc).replace(" ", "T").replace(/Z?$/, "Z")).toISOString() : null;
+function normalise(f, side, other) {
+  const scheduled = utc(side?.scheduledTime);
+  if (!f?.number || !scheduled) return null;
+  const estimated = utc(side?.revisedTime) ?? utc(side?.predictedTime);
+  return {
+    number: String(f.number).trim(),
+    airline: String(f.airline?.name ?? "").trim(),
+    other: { iata: other?.airport?.iata ?? null, city: String(other?.airport?.municipalityName ?? other?.airport?.shortName ?? other?.airport?.name ?? "") },
+    scheduled,
+    estimated: estimated && estimated !== scheduled ? estimated : null,
+    actual: utc(side?.runwayTime),
+    status: STATUS[String(f.status)] ?? "unknown",
+    terminal: side?.terminal ?? null,
+    gate: side?.gate ?? null,
+    belt: side?.baggageBelt ?? null
+  };
+}
+function parseBoard(body, dir) {
+  const list = (dir === "arr" ? body?.arrivals : body?.departures) ?? [];
+  return list.filter((f) => !f?.isCargo && f?.codeshareStatus !== "IsCodeshared").map((f) => dir === "arr" ? normalise(f, f.arrival ?? f.movement, f.departure ?? { airport: f.movement?.airport }) : normalise(f, f.departure ?? f.movement, f.arrival ?? { airport: f.movement?.airport })).filter((x) => !!x).sort((a, b) => a.scheduled.localeCompare(b.scheduled));
+}
+function parseFlight(body) {
+  return (Array.isArray(body) ? body : []).map((f) => {
+    const n = normalise(f, f.arrival, f.departure);
+    if (!n) return null;
+    const local = String(f.arrival?.scheduledTime?.local ?? "").slice(0, 10);
+    return { ...n, airport: f.arrival?.airport?.iata ?? "", date: local };
+  }).filter((x) => !!x);
+}
+function aeroDataBox(cfg, fetchImpl = fetch) {
+  const base = cfg.via === "rapidapi" ? "https://aerodatabox.p.rapidapi.com" : "https://prod.api.market/api/v1/aedbx/aerodatabox";
+  const headers = cfg.via === "rapidapi" ? { "x-rapidapi-key": cfg.key, "x-rapidapi-host": "aerodatabox.p.rapidapi.com" } : { "x-api-market-key": cfg.key };
+  async function get(path) {
+    const r = await fetchImpl(`${base}${path}`, { headers: { ...headers, accept: "application/json" }, signal: AbortSignal.timeout(1e4) });
+    if (r.status === 204) return null;
+    if (!r.ok) throw new Error(`flights_provider_${r.status}`);
+    return await r.json();
+  }
+  return {
+    async board(iata, dir, offsetMinutes, durationMinutes) {
+      const q = new URLSearchParams({
+        offsetMinutes: String(offsetMinutes),
+        durationMinutes: String(durationMinutes),
+        direction: dir === "arr" ? "Arrival" : "Departure",
+        withLeg: "true",
+        withCancelled: "true",
+        withCodeshared: "false",
+        withCargo: "false",
+        withPrivate: "false",
+        withLocation: "false"
+      });
+      return parseBoard(await get(`/flights/airports/iata/${encodeURIComponent(iata)}?${q}`), dir);
+    },
+    async flight(number, localDate2) {
+      const q = new URLSearchParams({ dateLocalRole: "Arrival", withAircraftImage: "false", withLocation: "false" });
+      return parseFlight(await get(`/flights/number/${encodeURIComponent(number)}/${localDate2}?${q}`));
+    }
+  };
+}
+
+// supabase/functions/_shared/flights/aviationstack.ts
+function localWallToUtc(stamp, tz) {
+  if (!stamp) return null;
+  const m = String(stamp).match(/^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)(?::(\d\d))?/);
+  if (!m) return null;
+  const wall = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] ?? 0));
+  if (!tz) return new Date(wall).toISOString();
+  try {
+    const f = new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    const off = (t2) => {
+      const p = Object.fromEntries(f.formatToParts(new Date(t2)).map((x) => [x.type, x.value]));
+      return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - t2;
+    };
+    let t = wall - off(wall);
+    t = wall - off(t);
+    return new Date(t).toISOString();
+  } catch {
+    return new Date(wall).toISOString();
+  }
+}
+var localDate = (stamp) => String(stamp ?? "").slice(0, 10);
+function status(f, side) {
+  const s = String(f?.flight_status ?? "");
+  const leg = side === "arr" ? f?.arrival : f?.departure;
+  if (s === "cancelled") return "cancelled";
+  if (s === "diverted") return "diverted";
+  if (s === "landed") return side === "arr" ? "landed" : "departed";
+  if (s === "active") return side === "arr" ? "en_route" : "departed";
+  if (s === "scheduled") return (leg?.delay ?? 0) >= 15 ? "delayed" : "scheduled";
+  return "unknown";
+}
+function normaliseAs(f, side) {
+  const leg = side === "arr" ? f?.arrival : f?.departure;
+  const far = side === "arr" ? f?.departure : f?.arrival;
+  const scheduled = localWallToUtc(leg?.scheduled, leg?.timezone);
+  const code = f?.flight?.iata ?? (f?.airline?.iata && f?.flight?.number ? `${f.airline.iata}${f.flight.number}` : null);
+  if (!code || !scheduled) return null;
+  const estimated = localWallToUtc(leg?.estimated_runway ?? leg?.estimated, leg?.timezone);
+  const actual = localWallToUtc(leg?.actual_runway ?? leg?.actual, leg?.timezone);
+  const pretty = String(code).toUpperCase().replace(/^([A-Z0-9]{2})(\d+[A-Z]?)$/, "$1 $2");
+  return {
+    number: pretty,
+    airline: String(f?.airline?.name ?? "").trim(),
+    other: { iata: far?.iata ?? null, city: String(far?.airport ?? "") },
+    scheduled,
+    estimated: estimated && estimated !== scheduled ? estimated : null,
+    actual,
+    status: status(f, side),
+    terminal: leg?.terminal ?? null,
+    gate: leg?.gate ?? null,
+    belt: side === "arr" ? leg?.baggage ?? null : null
+  };
+}
+function parseBoardAs(body, dir, from, to) {
+  const seen = /* @__PURE__ */ new Set();
+  return (body?.data ?? []).filter((f) => !f?.flight?.codeshared).map((f) => normaliseAs(f, dir)).filter((x) => {
+    if (!x) return false;
+    const t = new Date(x.estimated ?? x.scheduled).getTime();
+    const k = `${x.number}|${x.scheduled}`;
+    if (t < from || t > to || seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  }).sort((a, b) => a.scheduled.localeCompare(b.scheduled));
+}
+function parseFlightAs(body, wantDate) {
+  return (body?.data ?? []).map((f) => {
+    const n = normaliseAs(f, "arr");
+    if (!n) return null;
+    return { ...n, airport: f?.arrival?.iata ?? "", date: localDate(f?.arrival?.scheduled) || f?.flight_date || "" };
+  }).filter((x) => !!x && (!wantDate || x.date === wantDate));
+}
+function aviationStack(cfg, fetchImpl = fetch, now = () => Date.now()) {
+  let scheme = "https";
+  async function get(path, params) {
+    const q = new URLSearchParams({ access_key: cfg.key, ...params });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const r = await fetchImpl(`${scheme}://api.aviationstack.com/v1/${path}?${q}`, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(1e4) });
+      const body = await r.json().catch(() => null);
+      const code = body?.error?.code;
+      if (code === "https_access_restricted" && scheme === "https") {
+        scheme = "http";
+        continue;
+      }
+      if (code) throw new Error(`flights_provider_${code}`);
+      if (!r.ok) throw new Error(`flights_provider_${r.status}`);
+      return body;
+    }
+    throw new Error("flights_provider_unreachable");
+  }
+  return {
+    async board(iata, dir, offsetMinutes, durationMinutes) {
+      const body = await get("flights", { [dir === "arr" ? "arr_iata" : "dep_iata"]: iata.toUpperCase(), limit: "100" });
+      const from = now() + offsetMinutes * 6e4, to = from + durationMinutes * 6e4;
+      return parseBoardAs(body, dir, from, to);
+    },
+    async flight(number, date) {
+      const code = number.toUpperCase().replace(/\s+/g, "");
+      const body = await get("flights", { flight_iata: code, limit: "10" });
+      const hit = parseFlightAs(body, date);
+      if (hit.length) return hit;
+      try {
+        return parseFlightAs(await get("flights", { flight_iata: code, flight_date: date, limit: "10" }), date);
+      } catch {
+        return [];
+      }
+    }
+  };
+}
+
 // supabase/functions/_shared/whatsapp/copy.ts
 var es = {
   welcome: '\xA1Hola{name}! \u{1F695} Soy el asistente de *SoyTuTaxi*. Reservo traslados entre Ezeiza o Aeroparque y la ciudad, con tarifa fija.\n\nPod\xE9s escribirme todo junto, por ejemplo: _"Llego a Ezeiza ma\xF1ana 10:30 en AR1303, voy a Palermo, somos 2 con 2 valijas"_.\n\nO toc\xE1 un bot\xF3n (o escrib\xED *1* reservar \xB7 *2* mi reserva \xB7 *3* hablar con alguien).',
@@ -1721,6 +2270,8 @@ var es = {
   badFlight: "Ese n\xFAmero de vuelo no parece v\xE1lido. Ej.: *AR1303*, *LA4521*.",
   tooSoon: "Necesitamos al menos {hours} h de anticipaci\xF3n \u23F1\uFE0F Eleg\xED otro horario, o escrib\xED *staff* y te ayuda una persona.",
   outside: "Esa ubicaci\xF3n est\xE1 fuera de nuestras zonas. Eleg\xED la zona m\xE1s cercana o escrib\xED *staff*.",
+  addrNotFound: "\u{1F4CD} No encontr\xE9 esa direcci\xF3n en el mapa. Mandame *calle y altura* (ej. Honduras 5600) o el *nombre del hotel*. Tambi\xE9n pod\xE9s mandar tu ubicaci\xF3n \u{1F4CE}.",
+  zoneMoved: "\u{1F4CD} Esa direcci\xF3n queda en *{zone}*: uso esa zona para el precio.",
   noVehicle: "Para {pax} pasajeros y ese equipaje necesitamos cotizar a mano. Te contacta una persona del equipo \u{1F64C}",
   manual: "Para ese recorrido la tarifa se cotiza a mano. Ya avis\xE9 al equipo y te escriben por ac\xE1 en breve \u{1F64C}",
   review: "*Revis\xE1 tu viaje* \u{1F4DD}\n\n\u{1F6EB} {route}\n\u{1F4C5} {when}\n{flight}\u{1F465} {people}\n\u{1F697} {vehicle}\n\n\u{1F4B5} *Total: {price}*{demo}\n_Precio v\xE1lido {mins} min._",
@@ -1869,6 +2420,8 @@ Or tap a button (or type *1* book \xB7 *2* my booking \xB7 *3* talk to a person)
   badFlight: "That flight number doesn't look right. E.g. *AR1303*, *LA4521*.",
   tooSoon: "We need at least {hours} h notice \u23F1\uFE0F Pick another time, or type *staff* for a person.",
   outside: "That location is outside our service areas. Choose the nearest area or type *staff*.",
+  addrNotFound: "\u{1F4CD} I couldn't find that address on the map. Send me the *street and number* (e.g. Honduras 5600) or the *hotel's name*. You can also share your location \u{1F4CE}.",
+  zoneMoved: "\u{1F4CD} That address is in *{zone}*: I'm using that area for the price.",
   noVehicle: "For {pax} passengers and that luggage we need a manual quote. Someone from the team will message you \u{1F64C}",
   manual: "That route is quoted manually. I've told the team and they'll message you here shortly \u{1F64C}",
   review: "*Review your trip* \u{1F4DD}\n\n\u{1F6EB} {route}\n\u{1F4C5} {when}\n{flight}\u{1F465} {people}\n\u{1F697} {vehicle}\n\n\u{1F4B5} *Total: {price}*{demo}\n_Price held for {mins} min._",
@@ -2067,7 +2620,7 @@ function fmt2(h, min, ampm) {
   return `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
 }
 var NOT_AIRLINES = /* @__PURE__ */ new Set(["AT", "TO", "ON", "IN", "BY", "ME", "MY", "US", "WE", "AL", "EL", "DE", "EN", "UN", "SI", "NO", "OR", "AS", "IS", "IT", "OF", "UP", "SO", "AM", "PM", "HS", "YO", "MI", "SE", "LO", "TE", "ES", "ID"]);
-function parseFlight(text) {
+function parseFlight2(text) {
   const up = text.toUpperCase();
   for (const x of up.matchAll(/\b([A-Z][A-Z0-9]|[0-9][A-Z])([A-Z]?)(\d{1,4})([A-Z]?)\b/g)) {
     const f = normalizeFlight(x[0]);
@@ -2149,7 +2702,7 @@ function extractAll(text, zones, today, locale) {
   else if (d?.options) e.dateOptions = d.options;
   const tm = parseTime(text.replace(/\b\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b/g, " "));
   if (tm && !/^\s*\d{1,2}\s*$/.test(text)) e.time = tm;
-  const f = parseFlight(text);
+  const f = parseFlight2(text);
   if (f) e.flight = f;
   const p = parseCount(text, "passengers");
   if (p !== null) e.passengers = p;
@@ -2520,7 +3073,7 @@ ${lines.join("\n\n")}`);
       if (tm) e.time = tm;
     }
     if (!e.flight && ai.flight) {
-      const f = parseFlight(String(ai.flight));
+      const f = parseFlight2(String(ai.flight));
       if (f) e.flight = f;
     }
     const n = (v, max) => Number.isInteger(v) && v >= 0 && v <= max ? v : void 0;
@@ -2580,7 +3133,7 @@ ${lines.join("\n\n")}`);
         return false;
       }
       case "flight": {
-        const f = parseFlight(t);
+        const f = parseFlight2(t);
         if (f) {
           this.draft.flight = f;
           this.clearQuote();
@@ -2905,7 +3458,7 @@ ${this.t("flowHint")}`,
   // ------------------------------------------------------------------------------- quote & review
   async quote(repriced) {
     const d = this.draft, cfg = this.deps.cfg;
-    const r = computeQuote({
+    const input = {
       direction: d.direction,
       airport: d.airport,
       zoneCode: d.zoneCode,
@@ -2918,7 +3471,24 @@ ${this.t("flowHint")}`,
       carryOn: d.carryOn,
       vehicleClass: d.vehicleClass ?? null,
       locale: this.locale
-    }, cfg, { now: this.deps.now });
+    };
+    delete d.geoLabel;
+    const geo = d.lat != null ? null : this.deps.geocoder ?? null;
+    const placed = await quoteWithPlace(input, cfg, { now: this.deps.now }, geo, cfg.zones.find((z) => z.code === d.zoneCode)?.name);
+    if (geo && !placed.found && !d.geoAsked) {
+      d.geoAsked = true;
+      delete d.placeText;
+      this.textOut(this.t("addrNotFound"));
+      return this.next();
+    }
+    if (placed.found) {
+      d.geoLabel = placed.found.label;
+      if (placed.zoneChangedTo && placed.zoneChangedTo !== d.zoneCode) {
+        d.zoneCode = placed.zoneChangedTo;
+        this.textOut(this.t("zoneMoved", { zone: cfg.zones.find((z) => z.code === placed.zoneChangedTo)?.name ?? placed.zoneChangedTo }));
+      }
+    }
+    const r = placed.result;
     if (r.kind === "invalid") {
       const e = r.errors[0];
       if (e.field === "time" || e.field === "date") {
@@ -2974,7 +3544,8 @@ ${this.t("flowHint")}`,
     const d = this.draft;
     const cfg = this.deps.cfg;
     const zone = cfg.zones.find((z) => z.code === d.zoneCode)?.name ?? "";
-    const place = `${d.placeText}${zone && !d.placeText?.includes(zone) ? ` (${zone})` : ""}`;
+    const typed = d.geoLabel ?? d.placeText ?? "";
+    const place = `${typed}${zone && !typed.includes(zone) ? ` (${zone})` : ""}`;
     const route = d.direction === "from_airport" ? this.t("routeFrom", { airport: d.airport, place }) : this.t("routeTo", { airport: d.airport, place });
     const mins = Math.max(1, Math.round((new Date(d.quoteExpiresAt).getTime() - this.deps.now.getTime()) / 6e4));
     this.step = "review";
@@ -3345,7 +3916,8 @@ async function handleOne(msg, cfg, deps2) {
       rate: deps2.db.rate ? (phone, id, n, c) => deps2.db.rate(cfg.operatorId, phone, id, n, c) : void 0,
       assistant: deps2.assistant ?? null,
       customerContext: deps2.db.customerContext ? (phone) => deps2.db.customerContext(cfg.operatorId, phone) : void 0,
-      dateFlowId: deps2.templates?.["flow.datetime"]?.name ?? null
+      dateFlowId: deps2.templates?.["flow.datetime"]?.name ?? null,
+      geocoder: deps2.geocoder?.() ?? null
     });
     const saved = await deps2.db.saveConversation(row.id, row.version, r.step, r.draft, r.locale, r.bookingId ?? null, r.needsStaff ? true : null);
     if (saved === null) continue;
@@ -3435,6 +4007,10 @@ async function callAction(deps2, userId, isStaffOf, input) {
   await deps2.db.callSet(id, "ended", r.ok ? null : r.error);
   return { status: 200, body: { status: "ended" } };
 }
+function fishAttrs(deps2) {
+  const f = deps2.templates?.["fish.agent"];
+  return f && f.language === "fish" && /^[a-z0-9]{16,64}$/i.test(f.name) ? { stt_engine: "fish", stt_fish_agent: f.name } : {};
+}
 async function overflowToBot(deps2, callId, route, why, log2) {
   if (!deps2.voiceBot || !deps2.voiceSecret || !deps2.voiceToolUrl || !deps2.db.callOverflowClaim) return false;
   const room = `stt-call-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`;
@@ -3449,7 +4025,8 @@ async function overflowToBot(deps2, callId, route, why, log2) {
       wa_call_id: callId,
       stt_token: await voiceToken(deps2.voiceSecret, callId),
       stt_api: deps2.voiceToolUrl,
-      stt_voice: route.voiceId ?? ""
+      stt_voice: route.voiceId ?? "",
+      ...fishAttrs(deps2)
     } });
     log2({ level: "info", where: "wa-voice-overflow", call: callId, why });
     return true;
@@ -3473,7 +4050,8 @@ async function routeToBot(deps2, operatorId, callId, waId, name, sdp, log2, rout
       wa_call_id: callId,
       stt_token: await voiceToken(deps2.voiceSecret, callId),
       stt_api: deps2.voiceToolUrl,
-      stt_voice: route.voiceId ?? ""
+      stt_voice: route.voiceId ?? "",
+      ...fishAttrs(deps2)
     } });
     await deps2.db.callBotStarted(operatorId, callId, waId, name, room);
     return true;
@@ -3507,7 +4085,7 @@ var CORS = {
   "access-control-allow-headers": "authorization, content-type, apikey, x-client-info",
   "access-control-allow-methods": "POST, OPTIONS"
 };
-var json = (status, body) => new Response(JSON.stringify(body), { status, headers: { ...CORS, "content-type": "application/json" } });
+var json = (status2, body) => new Response(JSON.stringify(body), { status: status2, headers: { ...CORS, "content-type": "application/json" } });
 var log = (o) => console.log(JSON.stringify({ fn: "whatsapp", ...o }));
 var envTemplates = {};
 try {
@@ -3545,9 +4123,9 @@ async function rpc(fn, args) {
 var waDb = {
   openConversation: (op, wa, name) => rpc("wa_open_conversation", { p_operator: op, p_wa_id: wa, p_profile_name: name }),
   saveConversation: (id, v, step, draft, locale, lastBooking, needsStaff) => rpc("wa_save_conversation", { p_id: id, p_expected_version: v, p_step: step, p_draft: draft, p_locale: locale, p_last_booking: lastBooking, p_needs_staff: needsStaff }),
-  recordMessage: (c, dir, pid, kind, body, preview, status, sentBy = null) => rpc("wa_record_message", { p_conversation: c, p_direction: dir, p_provider_id: pid, p_kind: kind, p_body: body, p_preview: preview, p_status: status, p_sent_by: sentBy }),
-  markSent: (id, pid, status, error = null) => rpc("wa_mark_sent", { p_message: id, p_provider_id: pid, p_status: status, p_error: error }),
-  statusUpdate: (pid, status, error = null) => rpc("wa_status_update", { p_provider_id: pid, p_status: status, p_error: error }),
+  recordMessage: (c, dir, pid, kind, body, preview, status2, sentBy = null) => rpc("wa_record_message", { p_conversation: c, p_direction: dir, p_provider_id: pid, p_kind: kind, p_body: body, p_preview: preview, p_status: status2, p_sent_by: sentBy }),
+  markSent: (id, pid, status2, error = null) => rpc("wa_mark_sent", { p_message: id, p_provider_id: pid, p_status: status2, p_error: error }),
+  statusUpdate: (pid, status2, error = null) => rpc("wa_status_update", { p_provider_id: pid, p_status: status2, p_error: error }),
   inboxClaim: (op, key) => rpc("wa_inbox_claim", { p_operator: op, p_event_key: key }),
   inboxDone: (key) => rpc("wa_inbox_done", { p_event_key: key }),
   bookingsForPhone: (op, phone) => rpc("wa_bookings_for_phone", { p_operator: op, p_phone: phone }),
@@ -3567,7 +4145,7 @@ var waDb = {
   notificationContext: (kind, payload) => rpc("wa_notification_context", { p_kind: kind, p_payload: payload }),
   openConversationForNotify: (op, wa) => rpc("wa_open_conversation_for_notify", { p_operator: op, p_wa_id: wa }),
   callIncoming: (op, id, wa, name, sdp) => rpc("wa_call_incoming", { p_operator: op, p_call_id: id, p_wa_id: wa, p_name: name, p_sdp: sdp }),
-  callTerminated: (id, status, duration, error) => rpc("wa_call_terminated", { p_call_id: id, p_status: status, p_duration: duration, p_error: error }),
+  callTerminated: (id, status2, duration, error) => rpc("wa_call_terminated", { p_call_id: id, p_status: status2, p_duration: duration, p_error: error }),
   async callGet(id) {
     const { data, error } = await db.from("wa_calls").select("id, operator_id, provider_call_id, status, answered_by").eq("id", id).maybeSingle();
     if (error) throw new Error(error.message);
@@ -3577,8 +4155,8 @@ var waDb = {
     const r = await rpc("wa_call_claim", { p_call: id, p_user: user });
     return r?.id ? r : null;
   },
-  callSet: async (id, status, error = null) => {
-    await rpc("wa_call_set", { p_call: id, p_status: status, p_error: error });
+  callSet: async (id, status2, error = null) => {
+    await rpc("wa_call_set", { p_call: id, p_status: status2, p_error: error });
   },
   callRoute: (op) => rpc("wa_call_route", { p_operator: op }),
   deskBusy: (op) => rpc("wa_desk_busy", { p_operator: op }),
@@ -3627,6 +4205,48 @@ function aiNow() {
   }
   return AI;
 }
+var geoKey = "";
+var geoImpl = null;
+function geocoderNow() {
+  const k = sec("GOOGLE_MAPS_API_KEY");
+  if (k !== geoKey) {
+    geoKey = k;
+    geoImpl = k ? googleGeocoder(k) : null;
+  }
+  return geoImpl;
+}
+var flightKey = "";
+var flightImpl = null;
+function flightsNow() {
+  const av = sec("AVIATIONSTACK_API_KEY"), adb = sec("FLIGHTS_API_KEY");
+  const k = av ? `av:${av}` : adb ? `adb:${adb}` : "";
+  if (k !== flightKey) {
+    flightKey = k;
+    flightImpl = av ? aviationStack({ key: av }) : adb ? aeroDataBox({ key: adb, via: sec("FLIGHTS_PROVIDER") === "rapidapi" ? "rapidapi" : "apimarket" }) : null;
+  }
+  return flightImpl;
+}
+async function flightStatus(flight, date, tz) {
+  const p = flightsNow();
+  if (!p) return null;
+  const list = await p.flight(flight, date);
+  const f = list.find((x) => ["EZE", "AEP"].includes(x.airport)) ?? list[0];
+  if (!f) return null;
+  const hhmm = (iso2) => iso2 ? new Intl.DateTimeFormat("es-AR", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(iso2)) : null;
+  return {
+    flight: f.number,
+    airline: f.airline || null,
+    from: f.other.city || f.other.iata,
+    arrivesAt: f.airport,
+    date: f.date,
+    status: f.status,
+    scheduledLanding: hhmm(f.scheduled),
+    estimatedLanding: hhmm(f.estimated),
+    landedAt: hhmm(f.actual),
+    terminal: f.terminal,
+    belt: f.belt
+  };
+}
 var deps = {
   db: waDb,
   store,
@@ -3655,6 +4275,7 @@ var deps = {
       waToken: sec("WHATSAPP_ACCESS_TOKEN")
     }) : void 0;
   },
+  geocoder: () => geocoderNow(),
   voiceSecret: env("VOICE_TOKEN_SECRET") || `voice:${KEY}`,
   voiceToolUrl: `${SUPABASE_URL.replace(/\/$/, "")}/functions/v1/whatsapp/voice-tool`,
   async config() {
@@ -3685,8 +4306,10 @@ Deno.serve(async (req) => {
     if (r.sent || r.failed) log({ level: "info", outbox: r });
     return json(200, r);
   }
-  if (path.endsWith("/voice-tool")) {
-    const body2 = await req.json().catch(() => ({}));
+  if (path.endsWith("/voice-tool") || path.endsWith("/fish-tool")) {
+    const fish = path.endsWith("/fish-tool");
+    const raw2 = await req.json().catch(() => ({}));
+    const body2 = fish ? { ...raw2, args: fishArgs(String(raw2?.action ?? ""), raw2?.args ?? {}) } : raw2;
     const cfg = await deps.config();
     const r = await voiceTool({
       cfg,
@@ -3703,13 +4326,15 @@ Deno.serve(async (req) => {
       transferFailed: (id) => waDb.callTransferFailed(id),
       customerContext: (phone) => waDb.customerContext(cfg.operatorId, phone),
       saveTranscript: (id, t) => waDb.callTranscript(id, t),
+      geocoder: geocoderNow(),
+      flightStatus: (f, d) => flightStatus(f, d, cfg.timezone),
       async sendWhatsApp(call, m) {
         if (!configured() || !call.conversationId) return false;
         const sent = await sendAndRecord(deps, call.conversationId, call.waId, m);
         return !sent.error;
       }
     }, body2 ?? {});
-    if (r.status >= 400) log({ level: "warn", voiceTool: r.status, action: body2?.action });
+    if (r.status >= 400) log({ level: "warn", voiceTool: r.status, action: body2?.action, via: fish ? "fish" : "livekit" });
     return json(r.status, r.body);
   }
   if (path.endsWith("/call-action")) {
@@ -3747,9 +4372,40 @@ Deno.serve(async (req) => {
     } else {
       const keyOk = await rpc("wa_outbox_key_ok", { p_key: req.headers.get("x-outbox-key") ?? "" }).catch(() => false);
       if (!keyOk) return json(401, { error: { code: "unauthenticated" } });
-      if (!["status", "use_number", "webhook", "calling", "templates", "test_send", "flows"].includes(action)) return json(403, { error: { code: "admin_required" } });
+      if (!["status", "use_number", "webhook", "calling", "templates", "test_send", "flows", "fish_agent", "fish_engine"].includes(action)) return json(403, { error: { code: "admin_required" } });
     }
     await Promise.all([refreshRuntime(true), SEC.refresh(true)]);
+    if (action === "fish_agent" || action === "fish_engine") {
+      const cur = RT.templates["fish.agent"];
+      let agentId = cur?.name ?? null, on = cur ? cur.language !== "fish-off" : false, result = {};
+      if (action === "fish_agent") {
+        const key = sec("FISH_AUDIO_API_KEY");
+        if (!key) return json(503, { error: { code: "fish_key_missing" } });
+        try {
+          const r2 = await setupFishAgent({ key, toolUrl: `${SUPABASE_URL.replace(/\/$/, "")}/functions/v1/whatsapp/fish-tool`, existingAgentId: agentId });
+          agentId = r2.agentId;
+          on = true;
+          result = {
+            agentId: r2.agentId,
+            tools: r2.toolIds.length,
+            version: r2.version,
+            created: r2.created,
+            voice: { voice_id: r2.voice?.voice_id ?? null, engine: r2.voice?.engine ?? null, speaking_language: r2.voice?.speaking_language ?? null }
+          };
+        } catch (e) {
+          const err = e;
+          log({ level: "warn", setup: "fish_agent", status: err.status, path: err.path, data: JSON.stringify(err.data ?? null).slice(0, 600) });
+          return json(502, { error: { code: "fish_error", status: err.status ?? null, step: err.path ?? null, detail: JSON.stringify(err.data ?? err.message).slice(0, 600) } });
+        }
+      } else {
+        if (!agentId) return json(409, { error: { code: "fish_agent_missing" } });
+        on = body2?.args?.on !== false;
+      }
+      await rpc("wa_runtime_set", { p_phone: null, p_waba: null, p_templates: { "fish.agent": { name: agentId, language: on ? "fish" : "fish-off" } }, p_user: userId });
+      await refreshRuntime(true);
+      log({ level: "info", setup: action, on, by: userId ? "admin" : "server" });
+      return json(200, { ok: true, fish: { agentId, on }, ...result });
+    }
     if (action === "webhook" && !sec("WHATSAPP_VERIFY_TOKEN")) {
       await rpc("secrets_ensure_verify_token", {}).catch(() => false);
       await SEC.refresh(true);
@@ -3779,8 +4435,12 @@ Deno.serve(async (req) => {
         appSecret: !!sec("WHATSAPP_APP_SECRET"),
         verifyToken: !!sec("WHATSAPP_VERIFY_TOKEN"),
         liveKit: !!(sec("LIVEKIT_URL") && sec("LIVEKIT_API_KEY") && sec("LIVEKIT_API_SECRET")),
-        ai: !!sec("AI_API_KEY")
+        ai: !!sec("AI_API_KEY"),
+        fish: !!sec("FISH_AUDIO_API_KEY"),
+        google: !!sec("GOOGLE_MAPS_API_KEY"),
+        flights: !!(sec("AVIATIONSTACK_API_KEY") || sec("FLIGHTS_API_KEY"))
       },
+      fish: RT.templates["fish.agent"] ? { agentId: RT.templates["fish.agent"].name, on: RT.templates["fish.agent"].language === "fish" } : null,
       connected: { phoneNumberId: RT.phoneId || null, wabaId: RT.wabaId || null, templates: Object.keys(RT.templates).length }
     });
   }

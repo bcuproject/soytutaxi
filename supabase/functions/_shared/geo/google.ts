@@ -1,0 +1,133 @@
+// Address check with Google Maps (Places + Geocoding), for the WhatsApp bot, Sofía and the website.
+// It finds the exact point of the address the passenger gave, so the booking carries map coordinates
+// (driver map, navigation) and the zone matches where the address really is.
+// Without GOOGLE_MAPS_API_KEY nothing changes: quotes work as before, without coordinates.
+import { computeQuote } from "../domain/quote.ts";
+import { zonesContaining } from "../domain/geo.ts";
+import type { JourneyInput, OperatorConfig } from "../domain/types.ts";
+
+export interface GeoPlace { label: string; lat: number; lng: number }
+export interface Geocoder { find(text: string): Promise<GeoPlace | null> }
+
+// deno-lint-ignore no-explicit-any
+type Any = any;
+const BA = { latitude: -34.6037, longitude: -58.3816 };
+const POI_TYPES = ["establishment", "point_of_interest", "airport", "premise", "subpremise", "transit_station", "train_station", "intersection", "lodging"];
+const PLACE_TYPES = ["airport", "train_station", "transit_station", "bus_station", "subway_station", "ferry_terminal", "establishment",
+  "point_of_interest", "hospital", "university", "stadium", "lodging", "shopping_mall", "tourist_attraction"];
+
+/** Hotel, station or landmark name (no house number, not a street). */
+export function looksLikePlace(q: string): boolean {
+  const s = q.trim();
+  return !!s && !/\d/.test(s) && !/\b(y|esquina)\b|\s&\s/i.test(s) && !/^\s*(av\.?|avenida|calle|pasaje|boulevard|bv\.?)\s/i.test(s);
+}
+
+/** A geocoding hit is only useful if it found the door (or a named place), not just the street or the city. */
+export function isPrecise(q: string, top: Any): boolean {
+  const types: string[] = top?.types ?? [];
+  const comps: Any[] = top?.address_components ?? [];
+  const hasDoor = comps.some((c) => (c.types ?? []).includes("street_number"));
+  const isPoi = types.some((t) => POI_TYPES.includes(t));
+  if (/\d/.test(q) && !/\by\b|\besquina\b|\s&\s/i.test(q)) {
+    if (!hasDoor && !isPoi) return false;
+    const want = (q.match(/\b(\d{1,5})\b/) ?? [])[1];
+    const got = comps.find((c) => (c.types ?? []).includes("street_number"))?.long_name;
+    if (hasDoor && want && got && !String(got).split(/\D+/).includes(want) && !isPoi) return false;
+    return true;
+  }
+  if (/\by\b|\besquina\b|\s&\s/i.test(q)) return types.includes("intersection") || hasDoor || isPoi;
+  if (top?.partial_match && !isPoi) return false;
+  return isPoi || hasDoor;
+}
+
+/** "Hotel Alvear, Av. Alvear 1891, C1129 CABA, Argentina" without repeating the name. */
+export function placeLabel(name: string, addr: string): string {
+  const tidy = (x: string) => String(x ?? "").replace(/\s+/g, " ").replace(/\s*,\s*/g, ", ").trim().replace(/^,+|,+$/g, "").trim();
+  const n = tidy(name), a = tidy(addr).replace(/, Argentina$/i, "");
+  if (!n) return a;
+  if (!a || a.toLowerCase().startsWith(n.toLowerCase())) return a || n;
+  return `${n}, ${a}`;
+}
+
+export function googleGeocoder(key: string, fetchImpl: typeof fetch = fetch): Geocoder {
+  async function places(q: string): Promise<GeoPlace | null> {
+    const r = await fetchImpl("https://places.googleapis.com/v1/places:searchText", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-goog-api-key": key, "x-goog-fieldmask": "places.displayName,places.formattedAddress,places.location,places.types" },
+      body: JSON.stringify({ textQuery: q, regionCode: "ar", languageCode: "es", maxResultCount: 5, locationBias: { circle: { center: BA, radius: 50_000 } } }),
+      signal: AbortSignal.timeout(6000),
+    }).catch(() => null);
+    const j = r?.ok ? await r.json().catch(() => null) : null;
+    const p = (j?.places ?? []).find((x: Any) => (x.types ?? []).some((t: string) => PLACE_TYPES.includes(t)) && x.location);
+    return p ? { label: placeLabel(p.displayName?.text ?? "", p.formattedAddress ?? ""), lat: p.location.latitude, lng: p.location.longitude } : null;
+  }
+  async function geocode(q: string): Promise<GeoPlace | null> {
+    const u = new URL("https://maps.googleapis.com/maps/api/geocode/json");
+    u.searchParams.set("address", /buenos aires|argentina|caba|tigre/i.test(q) ? q : `${q}, Buenos Aires, Argentina`);
+    u.searchParams.set("region", "ar");
+    u.searchParams.set("components", "country:AR");
+    u.searchParams.set("language", "es");
+    u.searchParams.set("key", key);
+    const r = await fetchImpl(u, { signal: AbortSignal.timeout(6000) }).catch(() => null);
+    const j = r?.ok ? await r.json().catch(() => null) : null;
+    const top = j?.results?.[0];
+    if (!top || !isPrecise(q, top)) return null;
+    return { label: placeLabel("", top.formatted_address), lat: top.geometry.location.lat, lng: top.geometry.location.lng };
+  }
+  return {
+    async find(text) {
+      const q = String(text ?? "").trim().slice(0, 200);
+      if (q.length < 3) return null;
+      if (looksLikePlace(q)) {
+        const p = await places(q);
+        if (p) return p;
+      }
+      return (await geocode(q)) ?? (looksLikePlace(q) ? null : await places(q));
+    },
+  };
+}
+
+export type QuoteResult = ReturnType<typeof computeQuote>;
+export interface PlacedQuote {
+  result: QuoteResult;
+  /** What Google found (null: not found, or no key). */
+  found: GeoPlace | null;
+  /** The address is in another of our zones than the one given; the quote uses that zone. */
+  zoneChangedTo: string | null;
+  /** Google found it, but outside every zone we serve. */
+  outsideZones: boolean;
+}
+
+/**
+ * Quote with the address checked on Google. Never blocks a booking because of the map: if the point falls in
+ * another zone the quote uses that zone; if it is outside all zones the quote keeps the given zone and the
+ * point is still saved (unverified) for the driver map.
+ */
+export async function quoteWithPlace(input: JourneyInput, cfg: OperatorConfig, opts: Parameters<typeof computeQuote>[2],
+  geo: Geocoder | null, zoneName?: string, keepZone = false): Promise<PlacedQuote> {
+  const plain = () => computeQuote(input, cfg, opts);
+  if (!geo || !input.place?.text) return { result: plain(), found: null, zoneChangedTo: null, outsideZones: false };
+  // A zone name helps Google with short addresses ("Honduras 5600" → in Palermo).
+  const query = zoneName && !new RegExp(zoneName.split(/[ /(]/)[0], "i").test(input.place.text) ? `${input.place.text}, ${zoneName}` : input.place.text;
+  const found = await geo.find(query).catch(() => null) ?? (query !== input.place.text ? await geo.find(input.place.text).catch(() => null) : null);
+  if (!found) return { result: plain(), found: null, zoneChangedTo: null, outsideZones: false };
+  const at = { ...input, place: { text: found.label, lat: found.lat, lng: found.lng } };
+  let result = computeQuote(at, cfg, opts);
+  let zoneChangedTo: string | null = null, outsideZones = false;
+  if (result.kind === "invalid" && result.errors.some((e) => e.field === "place.coordinates")) {
+    // keepZone (website): the passenger chose the zone and saw its price; keep it and only save the point.
+    const inside = keepZone ? [] : zonesContaining(found.lng, found.lat, cfg.zones);
+    if (inside.length) {
+      zoneChangedTo = inside[0].code;
+      result = computeQuote({ ...at, zoneCode: inside[0].code }, cfg, opts);
+    } else {
+      outsideZones = !keepZone;
+      result = computeQuote({ ...input, place: { text: found.label } }, cfg, opts);
+      if (result.kind !== "invalid") {
+        const city = result.journey.direction === "from_airport" ? result.journey.dropoff : result.journey.pickup;
+        city.lat = found.lat; city.lng = found.lng; city.verified = false;
+      }
+    }
+  }
+  return { result, found, zoneChangedTo, outsideZones };
+}

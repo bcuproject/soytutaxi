@@ -1,0 +1,65 @@
+import { describe, expect, it } from "vitest";
+import { TOOLS, agentConfig, bodyTemplate, fishArgs, setupFishAgent, toolPayload } from "@shared/whatsapp/fishAgent.ts";
+
+/** What Fish does: replace {{name}} with the value (escaped inside JSON strings), empty when missing. */
+const render = (tpl: string, vars: Record<string, string>) =>
+  tpl.replace(/\{\{(\w+)\}\}/g, (_, k) => JSON.stringify(vars[k] ?? "").slice(1, -1));
+
+describe("Sofía on a Fish agent", () => {
+  it("every tool body is valid JSON with the call token, even with optional arguments missing or quotes in text", () => {
+    for (const t of TOOLS) {
+      const body = JSON.parse(render(bodyTemplate(t), { call_id: "wacid.1", stt_token: "tok", language: "en", address: 'Hotel "Alvear"', passengers: "2" }));
+      expect(body).toMatchObject({ callId: "wacid.1", token: "tok", action: t.action });
+      expect(typeof body.args).toBe("object");
+    }
+    const q = JSON.parse(render(bodyTemplate(TOOLS[0]), { call_id: "c", stt_token: "t", address: 'Hotel "Alvear"' }));
+    expect(q.args.address).toBe('Hotel "Alvear"');
+    expect(q.args.flight).toBe("");
+  });
+
+  it("maps Fish's string arguments back to the voice tool's shapes", () => {
+    expect(fishArgs("quote", { direction: "to_airport", passengers: "2", large_bags: "1", carry_on: "", address_confirmed: "false", vehicle: "" }))
+      .toMatchObject({ direction: "to_airport", passengers: 2, largeBags: 1, carryOn: 0, addressConfirmed: false, vehicleClass: "" });
+    expect(fishArgs("cancel", { reference: "STT-AB12CD", confirm: "true" })).toEqual({ reference: "STT-AB12CD", confirm: true });
+    expect(fishArgs("note", { note: "x", callback: "sí" })).toEqual({ note: "x", callback: true });
+    expect(fishArgs("book", { quote_id: "q", name: "Ana", payment_mode: "prepaid", notes: "" })).toEqual({ quoteId: "q", name: "Ana", paymentMode: "prepaid", notes: "" });
+  });
+
+  it("copies the source agent's voice and conversation, without its phone transfers, with our tools and hang-up", () => {
+    const c = agentConfig({ voice: { voice_id: "clara", engine: "live3", speaking_language: "es", expressive: true, speed: null },
+      conversation: { interruption_sensitivity: "low", transfer_destinations: [{ phone: "+54" }] }, llm: { model: "gpt-x" }, prompt: { system_prompt: "Camila…" } }, ["t1", "t2"]);
+    expect(c.voice).toEqual({ voice_id: "clara", engine: "live3", speaking_language: "es", expressive: true });
+    expect(c.conversation.transfer_destinations).toBeUndefined();
+    expect(c.conversation.interruption_sensitivity).toBe("low");
+    expect(c.prompt.system_prompt).toContain("Sofía");           // never BCU's Camila prompt
+    expect(c.tools).toEqual({ enabled: true, tool_ids: ["t1", "t2"], system_tools: { hang_up_call: true, hang_up_call_farewell_mode: "off" } });
+    expect(toolPayload(TOOLS[0], "https://x/fish-tool")).toMatchObject({ tool_type: "webhook", method: "POST", url: "https://x/fish-tool", error_handling: "passthrough" });
+  });
+
+  it("setup: reads the BA agent, creates tools and the agent, publishes; second run updates instead of duplicating", async () => {
+    const calls: string[] = [];
+    const state = { tools: [] as { id: string; name: string }[], agents: [] as { id: string; name: string }[] };
+    const fetchImpl = (async (u: string, init: RequestInit) => {
+      const path = String(u).replace("https://api.fish.audio", ""), m = init.method!;
+      calls.push(`${m} ${path.split("?")[0]}`);
+      expect((init.headers as Record<string, string>).authorization).toBe("Bearer K");
+      const body = init.body ? JSON.parse(String(init.body)) : null;
+      const ok = (d: unknown) => new Response(JSON.stringify(d), { status: 200 });
+      if (m === "GET" && path.includes("/e0011fc732fe495c9e745955ae83a4df/config")) return ok({ voice: { voice_id: "clara", engine: "live3" } });
+      if (m === "GET" && path.startsWith("/v1/agent/tools")) return ok({ items: state.tools });
+      if (m === "POST" && path === "/v1/agent/tools") { const t = { id: `tool${state.tools.length}`, name: body.name }; state.tools.push(t); return ok(t); }
+      if (m === "GET" && path.startsWith("/v1/agent/agents")) return ok({ items: state.agents });
+      if (m === "POST" && path === "/v1/agent/agents") { const a = { id: "agentsoytutaxi0001", name: body.name }; state.agents.push(a); return ok(a); }
+      if (path.endsWith("/publish")) return ok({ version_number: 1 });
+      return ok({});
+    }) as unknown as typeof fetch;
+    const r1 = await setupFishAgent({ key: "K", toolUrl: "https://x/fish-tool", fetchImpl });
+    expect(r1).toMatchObject({ agentId: "agentsoytutaxi0001", created: true, version: 1, voice: { voice_id: "clara", engine: "live3" } });
+    expect(r1.toolIds).toHaveLength(TOOLS.length);
+    calls.length = 0;
+    const r2 = await setupFishAgent({ key: "K", toolUrl: "https://x/fish-tool", fetchImpl });
+    expect(r2.created).toBe(false);
+    expect(calls.filter((c) => c.startsWith("POST /v1/agent/tools") || c === "POST /v1/agent/agents")).toEqual([]);
+    expect(calls).toContain("PATCH /v1/agent/agents/agentsoytutaxi0001/config");
+  });
+});

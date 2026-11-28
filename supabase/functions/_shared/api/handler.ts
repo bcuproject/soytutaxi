@@ -1,8 +1,8 @@
 // HTTP adapter for the public booking API. Framework-free: takes a Request, returns a Response.
 // Runs in the `api` Edge Function (Deno) and, in demo mode, in the browser against MemoryStore.
 
+import { quoteWithPlace, type Geocoder } from "../geo/google.ts";
 import { canonicalJson, deriveStatusToken, randomId, sessionHash, sha256Hex } from "../domain/crypto.ts";
-import { computeQuote } from "../domain/quote.ts";
 import { addMinutes } from "../domain/time.ts";
 import type { BookingSource, ContactInput, JourneyInput, Locale, OperatorConfig, PaymentMode } from "../domain/types.ts";
 import { ApiError, type Actor, type Store } from "./store.ts";
@@ -17,6 +17,8 @@ export interface HandlerContext {
   now?: () => Date;
   allowedOrigins?: string[];
   rateLimiter?: RateLimiter;
+  /** Google Maps address check: saves the exact point of the address (never blocks a web quote). */
+  geocoder?: Geocoder | null;
 }
 
 // --- rate limiting (per isolate, best effort; put a gateway limit in front in production) ----------
@@ -149,7 +151,8 @@ async function postQuote(req: Request, ctx: HandlerContext, now: Date) {
   const source: BookingSource = isDispatcher(actor) ? ((body.source === "phone" ? "phone" : "staff")) : "web";
 
   const input = parseJourney(body);
-  const result = computeQuote(input, cfg, { now, allowMissingFlight: isDispatcher(actor) });
+  const zoneName = cfg.zones.find((z) => z.code === input.zoneCode)?.name;
+  const result = (await quoteWithPlace(input, cfg, { now, allowMissingFlight: isDispatcher(actor) }, ctx.geocoder ?? null, zoneName, true)).result;
   if (result.kind === "invalid") {
     throw new ApiError(422, "invalid_journey", "The journey could not be quoted.", result.errors, { vehicleOptions: result.options ?? [] });
   }

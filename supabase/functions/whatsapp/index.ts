@@ -23,10 +23,14 @@ import { makeAssistant, makeExtractor } from "../_shared/whatsapp/ai.ts";
 import { graphCalls, graphSender, parseWebhook, verifySignature, type Outbound } from "../_shared/whatsapp/meta.ts";
 import type { NotificationContext, TemplateMap } from "../_shared/whatsapp/notify.ts";
 import { liveKitVoiceBot, voiceTool, type VoiceCall } from "../_shared/whatsapp/voice.ts";
+import { fishArgs, setupFishAgent } from "../_shared/whatsapp/fishAgent.ts";
 import { mintLiveKitToken } from "../_shared/domain/livekit.ts";
 import { graph, runSetup, type SetupAction } from "../_shared/whatsapp/setup.ts";
 import { sha256Hex } from "../_shared/domain/crypto.ts";
 import { secretSource } from "../_shared/secrets.ts";
+import { googleGeocoder, type Geocoder } from "../_shared/geo/google.ts";
+import { aeroDataBox, type FlightProvider } from "../_shared/flights/aerodatabox.ts";
+import { aviationStack } from "../_shared/flights/aviationstack.ts";
 import { callAction, processOutbox, processWebhook, sendAndRecord, type CallRow, type ConversationRow, type ServiceDeps, type WaDb } from "../_shared/whatsapp/service.ts";
 
 function serviceKey(): string {
@@ -162,6 +166,39 @@ function aiNow() {
   return AI;
 }
 
+// Google Maps address check, rebuilt only when the key changes (dashboard secret or /conexion).
+let geoKey = "", geoImpl: Geocoder | null = null;
+function geocoderNow(): Geocoder | null {
+  const k = sec("GOOGLE_MAPS_API_KEY");
+  if (k !== geoKey) { geoKey = k; geoImpl = k ? googleGeocoder(k) : null; }
+  return geoImpl;
+}
+
+// Flight status for Sofía: AviationStack when set, else AeroDataBox (same keys as the flights function).
+let flightKey = "", flightImpl: FlightProvider | null = null;
+function flightsNow(): FlightProvider | null {
+  const av = sec("AVIATIONSTACK_API_KEY"), adb = sec("FLIGHTS_API_KEY");
+  const k = av ? `av:${av}` : adb ? `adb:${adb}` : "";
+  if (k !== flightKey) {
+    flightKey = k;
+    flightImpl = av ? aviationStack({ key: av }) : adb ? aeroDataBox({ key: adb, via: sec("FLIGHTS_PROVIDER") === "rapidapi" ? "rapidapi" : "apimarket" }) : null;
+  }
+  return flightImpl;
+}
+async function flightStatus(flight: string, date: string, tz: string): Promise<Record<string, unknown> | null> {
+  const p = flightsNow();
+  if (!p) return null;
+  const list = await p.flight(flight, date);
+  const f = list.find((x) => ["EZE", "AEP"].includes(x.airport)) ?? list[0];
+  if (!f) return null;
+  const hhmm = (iso: string | null) => iso ? new Intl.DateTimeFormat("es-AR", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(iso)) : null;
+  return {
+    flight: f.number, airline: f.airline || null, from: f.other.city || f.other.iata, arrivesAt: f.airport, date: f.date,
+    status: f.status, scheduledLanding: hhmm(f.scheduled), estimatedLanding: hhmm(f.estimated), landedAt: hhmm(f.actual),
+    terminal: f.terminal, belt: f.belt,
+  };
+}
+
 const deps: ServiceDeps = {
   db: waDb, store, sender, log, statusTokenSecret: STATUS_SECRET, publicAppUrl: PUBLIC_APP_URL,
   get templates() { return RT.templates; },
@@ -174,6 +211,7 @@ const deps: ServiceDeps = {
           phoneNumberId: RT.phoneId, waToken: sec("WHATSAPP_ACCESS_TOKEN") })
       : undefined;
   },
+  geocoder: () => geocoderNow(),
   voiceSecret: env("VOICE_TOKEN_SECRET") || `voice:${KEY}`,
   voiceToolUrl: `${SUPABASE_URL.replace(/\/$/, "")}/functions/v1/whatsapp/voice-tool`,
   async config() {
@@ -212,9 +250,12 @@ Deno.serve(async (req) => {
     return json(200, r);
   }
 
-  // --- Voice bot tools (called by the LiveKit agent with the per-call token)
-  if (path.endsWith("/voice-tool")) {
-    const body = await req.json().catch(() => ({}));
+  // --- Voice bot tools: the LiveKit Sofía (/voice-tool) and the Fish agent's webhook tools (/fish-tool).
+  // Both carry the per-call token; Fish sends every argument as a string, mapped back by fishArgs().
+  if (path.endsWith("/voice-tool") || path.endsWith("/fish-tool")) {
+    const fish = path.endsWith("/fish-tool");
+    const raw = await req.json().catch(() => ({}));
+    const body = fish ? { ...raw, args: fishArgs(String(raw?.action ?? ""), raw?.args ?? {}) } : raw;
     const cfg = await deps.config();
     const r = await voiceTool({
       cfg, store, now: new Date(), secret: deps.voiceSecret!, statusTokenSecret: STATUS_SECRET, publicAppUrl: PUBLIC_APP_URL,
@@ -226,13 +267,15 @@ Deno.serve(async (req) => {
       transferFailed: (id) => waDb.callTransferFailed!(id),
       customerContext: (phone) => waDb.customerContext!(cfg.operatorId, phone),
       saveTranscript: (id, t) => waDb.callTranscript!(id, t),
+      geocoder: geocoderNow(),
+      flightStatus: (f, d) => flightStatus(f, d, cfg.timezone),
       async sendWhatsApp(call: VoiceCall, m) {
         if (!configured() || !call.conversationId) return false;
         const sent = await sendAndRecord(deps, call.conversationId, call.waId, m);
         return !sent.error;
       },
     }, body ?? {});
-    if (r.status >= 400) log({ level: "warn", voiceTool: r.status, action: body?.action });
+    if (r.status >= 400) log({ level: "warn", voiceTool: r.status, action: body?.action, via: fish ? "fish" : "livekit" });
     return json(r.status, r.body);
   }
 
@@ -277,9 +320,35 @@ Deno.serve(async (req) => {
     } else {
       const keyOk = await rpc<boolean>("wa_outbox_key_ok", { p_key: req.headers.get("x-outbox-key") ?? "" }).catch(() => false);
       if (!keyOk) return json(401, { error: { code: "unauthenticated" } });
-      if (!["status", "use_number", "webhook", "calling", "templates", "test_send", "flows"].includes(action)) return json(403, { error: { code: "admin_required" } });
+      if (!["status", "use_number", "webhook", "calling", "templates", "test_send", "flows", "fish_agent", "fish_engine"].includes(action)) return json(403, { error: { code: "admin_required" } });
     }
     await Promise.all([refreshRuntime(true), SEC.refresh(true)]);
+    // Sofía on Fish: create/refresh the agent (voice copied from BCU's BA agent), or switch it off/on.
+    if (action === "fish_agent" || action === "fish_engine") {
+      const cur = RT.templates["fish.agent"];
+      let agentId = cur?.name ?? null, on = cur ? cur.language !== "fish-off" : false, result: Record<string, unknown> = {};
+      if (action === "fish_agent") {
+        const key = sec("FISH_AUDIO_API_KEY");
+        if (!key) return json(503, { error: { code: "fish_key_missing" } });
+        try {
+          const r = await setupFishAgent({ key, toolUrl: `${SUPABASE_URL.replace(/\/$/, "")}/functions/v1/whatsapp/fish-tool`, existingAgentId: agentId });
+          agentId = r.agentId; on = true;
+          result = { agentId: r.agentId, tools: r.toolIds.length, version: r.version, created: r.created,
+            voice: { voice_id: r.voice?.voice_id ?? null, engine: r.voice?.engine ?? null, speaking_language: r.voice?.speaking_language ?? null } };
+        } catch (e) {
+          const err = e as Error & { status?: number; path?: string; data?: unknown };
+          log({ level: "warn", setup: "fish_agent", status: err.status, path: err.path, data: JSON.stringify(err.data ?? null).slice(0, 600) });
+          return json(502, { error: { code: "fish_error", status: err.status ?? null, step: err.path ?? null, detail: JSON.stringify(err.data ?? err.message).slice(0, 600) } });
+        }
+      } else {
+        if (!agentId) return json(409, { error: { code: "fish_agent_missing" } });
+        on = body?.args?.on !== false;
+      }
+      await rpc("wa_runtime_set", { p_phone: null, p_waba: null, p_templates: { "fish.agent": { name: agentId, language: on ? "fish" : "fish-off" } }, p_user: userId });
+      await refreshRuntime(true);
+      log({ level: "info", setup: action, on, by: userId ? "admin" : "server" });
+      return json(200, { ok: true, fish: { agentId, on }, ...result });
+    }
     // No verify token yet? The server makes one (Vault); it's sent to Meta by the webhook step, never shown.
     if (action === "webhook" && !sec("WHATSAPP_VERIFY_TOKEN")) {
       await rpc("secrets_ensure_verify_token", {}).catch(() => false);
@@ -296,7 +365,9 @@ Deno.serve(async (req) => {
     }
     log({ level: r.ok ? "info" : "warn", setup: action, ok: r.ok, by: userId ? "admin" : "server" });
     return json(r.status, { ...r.body, secrets: { accessToken: !!sec("WHATSAPP_ACCESS_TOKEN"), appSecret: !!sec("WHATSAPP_APP_SECRET"), verifyToken: !!sec("WHATSAPP_VERIFY_TOKEN"),
-      liveKit: !!(sec("LIVEKIT_URL") && sec("LIVEKIT_API_KEY") && sec("LIVEKIT_API_SECRET")), ai: !!sec("AI_API_KEY") },
+      liveKit: !!(sec("LIVEKIT_URL") && sec("LIVEKIT_API_KEY") && sec("LIVEKIT_API_SECRET")), ai: !!sec("AI_API_KEY"),
+      fish: !!sec("FISH_AUDIO_API_KEY"), google: !!sec("GOOGLE_MAPS_API_KEY"), flights: !!(sec("AVIATIONSTACK_API_KEY") || sec("FLIGHTS_API_KEY")) },
+      fish: RT.templates["fish.agent"] ? { agentId: RT.templates["fish.agent"].name, on: RT.templates["fish.agent"].language === "fish" } : null,
       connected: { phoneNumberId: RT.phoneId || null, wabaId: RT.wabaId || null, templates: Object.keys(RT.templates).length } });
   }
 

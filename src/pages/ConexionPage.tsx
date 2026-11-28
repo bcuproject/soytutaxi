@@ -22,7 +22,9 @@ const GROUPS: { title: string; hint: string; keys: string[] }[] = [
     keys: ["WHATSAPP_ACCESS_TOKEN", "WHATSAPP_APP_SECRET", "WHATSAPP_VERIFY_TOKEN"] },
   { title: "Sofía y transferencias (LiveKit)", hint: "Los mismos datos de LiveKit Cloud que usa el servidor de voz.", keys: ["LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET"] },
   { title: "Asistente con IA", hint: "Para que el bot de WhatsApp responda preguntas libres.", keys: ["AI_API_KEY"] },
-  { title: "Vuelos (opcional)", hint: "AeroDataBox por API.Market o RapidAPI.", keys: ["FLIGHTS_API_KEY", "FLIGHTS_PROVIDER"] },
+  { title: "Voz de Sofía (Fish Audio)", hint: "La misma cuenta de Fish que tiene el agente BA (voz Clara): SoyTuTaxi copia esa voz para Sofía.", keys: ["FISH_AUDIO_API_KEY"] },
+  { title: "Direcciones (Google Maps)", hint: "Con Geocoding API y Places API (New) activadas. Verifica direcciones y guarda el punto exacto para el mapa del chofer.", keys: ["GOOGLE_MAPS_API_KEY"] },
+  { title: "Vuelos (opcional)", hint: "AviationStack (recomendado) o AeroDataBox por API.Market o RapidAPI.", keys: ["AVIATIONSTACK_API_KEY", "FLIGHTS_API_KEY", "FLIGHTS_PROVIDER"] },
   { title: "Mercado Pago (opcional)", hint: "Empezá con las credenciales de prueba (TEST-…).", keys: ["MP_ACCESS_TOKEN", "MP_WEBHOOK_SECRET", "MP_COLLECTOR_ID"] },
 ];
 const randomWord = () => Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => b.toString(36).padStart(2, "0")).join("").slice(0, 32);

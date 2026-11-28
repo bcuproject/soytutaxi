@@ -5,7 +5,7 @@
 import { canonicalJson, deriveStatusToken, sessionHash, sha256Hex } from "../domain/crypto.ts";
 import { formatMoney } from "../domain/fare.ts";
 import { zonesContaining } from "../domain/geo.ts";
-import { computeQuote } from "../domain/quote.ts";
+import { quoteWithPlace, type Geocoder } from "../geo/google.ts";
 import { addDaysLocal, addMinutes, utcToLocalDate } from "../domain/time.ts";
 import type { Direction, Locale, OperatorConfig, PaymentMode, VehicleOption } from "../domain/types.ts";
 import { ApiError, type CancelTerms, type Store } from "../api/store.ts";
@@ -29,6 +29,9 @@ export interface Draft {
   placeText?: string;
   lat?: number;
   lng?: number;
+  /** Google confirmed the address (label shown in the review); geoAsked = we already asked again once. */
+  geoLabel?: string;
+  geoAsked?: boolean;
   date?: string;
   dateOptions?: string[];
   time?: string;
@@ -83,6 +86,8 @@ export interface EngineDeps {
   customerContext?(phone: string): Promise<CustomerContext | null>;
   /** Published WhatsApp Flow with a calendar + hour/minute pickers. Absent → date buttons and typed time. */
   dateFlowId?: string | null;
+  /** Google Maps address check (GOOGLE_MAPS_API_KEY). Absent → addresses are taken as typed. */
+  geocoder?: Geocoder | null;
 }
 
 export interface EngineResult {
@@ -686,11 +691,29 @@ class Turn {
   // ------------------------------------------------------------------------------- quote & review
   private async quote(repriced: boolean) {
     const d = this.draft, cfg = this.deps.cfg;
-    const r = computeQuote({
+    const input = {
       direction: d.direction!, airport: d.airport!, zoneCode: d.zoneCode!, place: { text: d.placeText!, lat: d.lat ?? null, lng: d.lng ?? null },
       date: d.date!, time: d.time!, flightDesignator: d.direction === "from_airport" ? d.flight : null,
       passengers: d.passengers!, largeBags: d.largeBags!, carryOn: d.carryOn!, vehicleClass: d.vehicleClass ?? null, locale: this.locale,
-    }, cfg, { now: this.deps.now });
+    };
+    // A shared location already has its point; a typed address is checked on Google Maps (when configured).
+    delete d.geoLabel;
+    const geo = d.lat != null ? null : this.deps.geocoder ?? null;
+    const placed = await quoteWithPlace(input, cfg, { now: this.deps.now }, geo, cfg.zones.find((z) => z.code === d.zoneCode)?.name);
+    if (geo && !placed.found && !d.geoAsked) {
+      // Not on the map: ask once for street and number (or the hotel's name); the second answer is taken as typed.
+      d.geoAsked = true; delete d.placeText;
+      this.textOut(this.t("addrNotFound"));
+      return this.next();
+    }
+    if (placed.found) {
+      d.geoLabel = placed.found.label;
+      if (placed.zoneChangedTo && placed.zoneChangedTo !== d.zoneCode) {
+        d.zoneCode = placed.zoneChangedTo;
+        this.textOut(this.t("zoneMoved", { zone: cfg.zones.find((z) => z.code === placed.zoneChangedTo)?.name ?? placed.zoneChangedTo }));
+      }
+    }
+    const r = placed.result;
 
     if (r.kind === "invalid") {
       const e = r.errors[0];
@@ -727,7 +750,8 @@ class Turn {
     const d = this.draft as Draft & { fare?: { total: number; currency: string; demo: boolean }; pickupAt?: string; buffer?: number | null };
     const cfg = this.deps.cfg;
     const zone = cfg.zones.find((z) => z.code === d.zoneCode)?.name ?? "";
-    const place = `${d.placeText}${zone && !d.placeText?.includes(zone) ? ` (${zone})` : ""}`;
+    const typed = d.geoLabel ?? d.placeText ?? "";
+    const place = `${typed}${zone && !typed.includes(zone) ? ` (${zone})` : ""}`;
     const route = d.direction === "from_airport" ? this.t("routeFrom", { airport: d.airport!, place }) : this.t("routeTo", { airport: d.airport!, place });
     const mins = Math.max(1, Math.round((new Date(d.quoteExpiresAt!).getTime() - this.deps.now.getTime()) / 60000));
     this.step = "review";

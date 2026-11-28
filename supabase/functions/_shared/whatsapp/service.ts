@@ -5,6 +5,7 @@ import type { OperatorConfig } from "../domain/types.ts";
 import type { CancelTerms, Store } from "../api/store.ts";
 import type { Assistant, Extractor } from "./ai.ts";
 import type { CustomerContext } from "./facts.ts";
+import type { Geocoder } from "../geo/google.ts";
 import { handleMessage, type BookingSummary, type ConversationState, type Draft, type Step } from "./engine.ts";
 import { previewOf, type CallApi, type InboundMessage, type Outbound, type ParsedWebhook, type Sender, type StatusUpdate } from "./meta.ts";
 import { composeNotification, type NotificationContext, type TemplateMap } from "./notify.ts";
@@ -76,6 +77,8 @@ export interface ServiceDeps {
   voiceToolUrl?: string;
   config(): Promise<OperatorConfig>;
   ai?: Extractor | null;
+  /** Google Maps address check; returns null while GOOGLE_MAPS_API_KEY isn't set. */
+  geocoder?(): Geocoder | null;
   /** Answers free questions from the facts and the customer's memory (needs AI_API_KEY). */
   assistant?: Assistant | null;
   now?: () => Date;
@@ -166,6 +169,7 @@ async function handleOne(msg: InboundMessage, cfg: OperatorConfig, deps: Service
       assistant: deps.assistant ?? null,
       customerContext: deps.db.customerContext ? (phone) => deps.db.customerContext!(cfg.operatorId, phone) : undefined,
       dateFlowId: deps.templates?.["flow.datetime"]?.name ?? null,
+      geocoder: deps.geocoder?.() ?? null,
     });
     const saved = await deps.db.saveConversation(row.id, row.version, r.step, r.draft, r.locale, r.bookingId ?? null, r.needsStaff ? true : null);
     if (saved === null) continue;    // another message for this chat was processed meanwhile → redo with fresh state
@@ -264,6 +268,12 @@ export async function callAction(
   return { status: 200, body: { status: "ended" } };
 }
 
+/** Sofía on the Fish agent (Clara's voice) when it's set up and switched on; the server falls back to LiveKit Sofía. */
+function fishAttrs(deps: ServiceDeps): Record<string, string> {
+  const f = deps.templates?.["fish.agent"];
+  return f && f.language === "fish" && /^[a-z0-9]{16,64}$/i.test(f.name) ? { stt_engine: "fish", stt_fish_agent: f.name } : {};
+}
+
 /** Hand a desk call that is still ringing to the voice bot (Central busy or nobody answered). */
 async function overflowToBot(deps: ServiceDeps, callId: string, route: CallRoute, why: string,
   log: (o: Record<string, unknown>) => void): Promise<boolean> {
@@ -275,7 +285,7 @@ async function overflowToBot(deps: ServiceDeps, callId: string, route: CallRoute
   try {
     await deps.voiceBot.accept({ callId, sdp: claim.sdp, room, callerPhone: phone, attributes: {
       bcu_assistant: VOICE_ASSISTANT, caller_phone: phone, caller_name: claim.name ?? "", wa_call_id: callId,
-      stt_token: await voiceToken(deps.voiceSecret, callId), stt_api: deps.voiceToolUrl, stt_voice: route.voiceId ?? "",
+      stt_token: await voiceToken(deps.voiceSecret, callId), stt_api: deps.voiceToolUrl, stt_voice: route.voiceId ?? "", ...fishAttrs(deps),
     } });
     log({ level: "info", where: "wa-voice-overflow", call: callId, why });
     return true;
@@ -296,7 +306,7 @@ async function routeToBot(deps: ServiceDeps, operatorId: string, callId: string,
   try {
     await deps.voiceBot.accept({ callId, sdp, room, callerPhone: phone, attributes: {
       bcu_assistant: VOICE_ASSISTANT, caller_phone: phone, caller_name: name ?? "", wa_call_id: callId,
-      stt_token: await voiceToken(deps.voiceSecret, callId), stt_api: deps.voiceToolUrl, stt_voice: route.voiceId ?? "",
+      stt_token: await voiceToken(deps.voiceSecret, callId), stt_api: deps.voiceToolUrl, stt_voice: route.voiceId ?? "", ...fishAttrs(deps),
     } });
     await deps.db.callBotStarted(operatorId, callId, waId, name, room);
     return true;

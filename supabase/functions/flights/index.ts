@@ -2,10 +2,12 @@
 //   GET /flights/board?airport=EZE|AEP&dir=arr|dep   airport arrivals/departures board (drivers and staff)
 //   GET /flights/mine                                live status of the signed-in driver's airport pickups
 //   POST /flights/track                              flight tracking pass (pg_cron, x-outbox-key): proposes pickups
-// Secrets: FLIGHTS_API_KEY (AeroDataBox) and FLIGHTS_PROVIDER = "apimarket" (default) | "rapidapi".
+// Secrets: AVIATIONSTACK_API_KEY (preferred when set), or FLIGHTS_API_KEY (AeroDataBox) with
+// FLIGHTS_PROVIDER = "apimarket" (default) | "rapidapi".
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { secretSource } from "../_shared/secrets.ts";
-import { aeroDataBox } from "../_shared/flights/aerodatabox.ts";
+import { aeroDataBox, type FlightProvider } from "../_shared/flights/aerodatabox.ts";
+import { aviationStack } from "../_shared/flights/aviationstack.ts";
 import { board, myFlights, trackFlights, type DriverFlightJob, type FlightCacheDb, type TrackTarget } from "../_shared/flights/service.ts";
 
 function serviceKey(): string {
@@ -22,15 +24,17 @@ function serviceKey(): string {
 const db = createClient(Deno.env.get("SUPABASE_URL")!, serviceKey(), { auth: { persistSession: false } });
 const OPERATOR = Deno.env.get("OPERATOR_SLUG") ?? "soytutaxi";
 const SEC = secretSource(db, (k) => Deno.env.get(k) ?? "");
-let provider: ReturnType<typeof aeroDataBox> | null = null;
+let provider: FlightProvider | null = null;
 let providerKey = "";
-/** The flights key may come from the dashboard secrets or from /conexion (Vault). */
+/** The flights key may come from the dashboard secrets or from /conexion (Vault). AviationStack wins when set. */
 async function loadProvider() {
   await SEC.refresh();
-  const key = SEC.get("FLIGHTS_API_KEY");
+  const av = SEC.get("AVIATIONSTACK_API_KEY"), adb = SEC.get("FLIGHTS_API_KEY");
+  const key = av ? `av:${av}` : adb ? `adb:${adb}` : "";
   if (key !== providerKey) {
     providerKey = key;
-    provider = key ? aeroDataBox({ key, via: SEC.get("FLIGHTS_PROVIDER") === "rapidapi" ? "rapidapi" : "apimarket" }) : null;
+    provider = av ? aviationStack({ key: av })
+      : adb ? aeroDataBox({ key: adb, via: SEC.get("FLIGHTS_PROVIDER") === "rapidapi" ? "rapidapi" : "apimarket" }) : null;
   }
 }
 const CORS = {

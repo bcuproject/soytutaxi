@@ -5,6 +5,7 @@ participant attributes bcu_assistant=soytutaxi, caller_phone, caller_name, wa_ca
 stt_voice. agent.py calls run_call() for those calls only; every other line on this server is unchanged.
 
 Pipeline: Silero VAD + OpenAI transcription (Spanish/English, auto-detected) + OpenAI LLM + Fish Audio TTS.
+Calls marked stt_engine=fish go to SoyTuTaxi's Fish hosted agent instead (soytutaxi_fish.py, Clara's voice).
 Safety: the bot never prices, books or reads data itself. Each tool posts to stt_api with the per-call token,
 and the SoyTuTaxi server prices with the same fare engine as the website, takes the caller's phone number from
 the call record (never from the AI) and sends the booking confirmation to the caller's WhatsApp.
@@ -17,6 +18,11 @@ import os
 import aiohttp
 
 log = logging.getLogger("bcu-livekit.soytutaxi")
+try:
+    import soytutaxi_fish as fish_engine   # Sofía on the Fish agent; optional, never blocks the LiveKit Sofía
+except Exception as _exc:  # noqa: BLE001
+    fish_engine = None
+    log.warning("soytutaxi fish module unavailable (%s)", type(_exc).__name__)
 ASSISTANT = "soytutaxi"
 # Fish voice: per-operator choice from the Central (stt_voice), else server env, else Fish's default voice.
 DEFAULT_VOICE = os.environ.get("SOYTUTAXI_FISH_VOICE", "")
@@ -242,6 +248,15 @@ async def run_call(ctx, caller):
         if not facts or "zones" not in facts:
             raise RuntimeError("soytutaxi_config_unavailable")
         voice = attrs.get("stt_voice") or DEFAULT_VOICE
+
+        # Sofía on the Fish agent (Clara's voice) when SoyTuTaxi marked the call for it; if Fish can't start,
+        # the caller gets the LiveKit Sofía below without noticing.
+        if fish_engine is not None and fish_engine.selected(attrs):
+            try:
+                await fish_engine.run_call(ctx, caller, http, tools, build_prompt(facts), greeting(facts))
+                return
+            except fish_engine.FishUnavailable as exc:
+                log.warning("soytutaxi fish unavailable (%s); using LiveKit Sofía", exc)
 
         class Sofia(Agent):
             def __init__(self):

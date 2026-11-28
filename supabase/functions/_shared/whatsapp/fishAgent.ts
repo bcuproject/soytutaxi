@@ -1,0 +1,187 @@
+// Sofía on a Fish Audio hosted agent, with the same voice as BCU's Buenos Aires agent ("Clara").
+//
+// setupFishAgent() copies the voice, listening (ASR), conversation and LLM settings of the source agent
+// (BCU's BA agent) into a SoyTuTaxi agent, attaches SoyTuTaxi's own webhook tools and publishes it. The tools
+// call /whatsapp/fish-tool with the per-call token (dynamic variables call_id + stt_token), so bookings go
+// through SoyTuTaxi's fare engine and never through BCU. Per call, the BCU server starts a session with
+// Sofía's prompt (operator facts + caller memory) as an override.
+
+export const FISH_API = "https://api.fish.audio";
+export const BA_AGENT_ID = "e0011fc732fe495c9e745955ae83a4df";   // BCU's Buenos Aires agent (Camila, voice Clara)
+export const AGENT_NAME = "SoyTuTaxi · Sofía";
+
+// deno-lint-ignore no-explicit-any
+type Any = any;
+type Prop = { type: string; description: string; enum?: string[] };
+interface ToolDef { name: string; action: string; description: string; params: Record<string, Prop>; required: string[]; timeout?: number }
+
+const S = (description: string, e?: string[]): Prop => (e ? { type: "string", description, enum: e } : { type: "string", description });
+const LANG = S('"es" or "en": the language the caller speaks.', ["es", "en"]);
+
+/** Same tools as the LiveKit Sofía, named stt_* so they never clash with other agents in the Fish workspace. */
+export const TOOLS: ToolDef[] = [
+  { name: "stt_get_quote", action: "quote", timeout: 15,
+    description: "Price a SoyTuTaxi airport transfer. Call it once you have all the trip details. Returns the price, the address found on the map, payment options and quoteId.",
+    params: {
+      direction: S('"from_airport" (arriving, going into the city) or "to_airport" (catching a flight).', ["from_airport", "to_airport"]),
+      airport: S('"EZE" (Ezeiza) or "AEP" (Aeroparque).', ["EZE", "AEP"]),
+      zone: S("City zone name from the facts list."),
+      address: S("Street and number, or hotel name."),
+      date: S("YYYY-MM-DD."),
+      time: S("HH:MM 24h. For arrivals, the flight's SCHEDULED landing time; otherwise the pickup time."),
+      passengers: S("Number of people, digits only (e.g. \"2\")."),
+      large_bags: S("Large suitcases, digits only."),
+      carry_on: S("Carry-on bags, digits only (\"0\" if none)."),
+      flight: S("Flight number for arrivals, e.g. AR1303; empty otherwise."),
+      vehicle: S("Optional vehicle code from otherVehicles of a previous quote; empty otherwise."),
+      address_confirmed: S('"true" only if the caller insisted on an address the map did not find; else "false".', ["true", "false"]),
+      language: LANG,
+    },
+    required: ["direction", "airport", "zone", "address", "date", "time", "passengers", "large_bags", "carry_on", "language"] },
+  { name: "stt_book_trip", action: "book",
+    description: "Register the booking. ONLY after the caller clearly said yes to the price read-back.",
+    params: { quote_id: S("quoteId from stt_get_quote."), name: S("Name for the booking."), payment_mode: S("One of the paymentModes codes from stt_get_quote."),
+      notes: S("Short note for the driver, or empty."), language: LANG },
+    required: ["quote_id", "name", "payment_mode", "language"] },
+  { name: "stt_my_bookings", action: "bookings", description: "List the caller's upcoming bookings (for the number they are calling from).",
+    params: { language: LANG }, required: ["language"] },
+  { name: "stt_cancel_booking", action: "cancel",
+    description: "Cancel one of the caller's bookings. First with confirm=\"false\" to get the terms, read them, and only after a clear yes call again with confirm=\"true\".",
+    params: { reference: S('Booking reference, e.g. "STT-AB12CD".'), confirm: S('"false" = only the terms; "true" = cancel now.', ["true", "false"]), language: LANG },
+    required: ["reference", "confirm", "language"] },
+  { name: "stt_leave_note", action: "note",
+    description: "Leave a note for the SoyTuTaxi team (changes, complaints, special requests, wants a person to call back).",
+    params: { note: S("One-line summary of what the caller needs."), callback: S('"true" if a person should contact them on WhatsApp.', ["true", "false"]) },
+    required: ["note", "callback"] },
+  { name: "stt_transfer_to_person", action: "transfer",
+    description: "Put the caller through, live, to a person at the SoyTuTaxi Central. Tell them to hold on first.",
+    params: { reason: S("One-line summary for the person who picks up."), language: LANG }, required: ["reason", "language"] },
+  { name: "stt_flight_status", action: "flight", timeout: 15,
+    description: "Live status of a flight: airline, origin, scheduled/estimated landing, terminal. Never invent flight data.",
+    params: { flight: S("Flight number, e.g. AR1303."), date: S("Local date YYYY-MM-DD of the flight (today if unknown)."), language: LANG },
+    required: ["flight", "language"] },
+];
+
+/** Body Fish sends for one tool: every value is a string (missing optional ones arrive empty). */
+export function bodyTemplate(t: ToolDef): string {
+  const args = Object.keys(t.params).filter((k) => k !== "language").map((k) => `"${k}":"{{${k}}}"`).join(",");
+  const lang = "language" in t.params ? "{{language}}" : "es";
+  return `{"callId":"{{call_id}}","token":"{{stt_token}}","action":"${t.action}","language":"${lang}","args":{${args}}}`;
+}
+
+export function toolPayload(t: ToolDef, url: string) {
+  return {
+    tool_type: "webhook", name: t.name, description: t.description,
+    parameters: { type: "object", properties: t.params, required: t.required, additionalProperties: false },
+    parameter_mode: "legacy", method: "POST", url, content_type: "application/json", body_template: bodyTemplate(t),
+    headers: [], execution_mode: "blocking", timeout_seconds: t.timeout ?? 10, error_handling: "passthrough",
+  };
+}
+
+/** Fish's string arguments → the shapes /voice-tool expects (numbers, booleans, camelCase). */
+export function fishArgs(action: string, raw: Record<string, unknown>): Record<string, unknown> {
+  const s = (k: string) => (typeof raw[k] === "string" ? (raw[k] as string).trim() : raw[k] == null ? "" : String(raw[k]));
+  const n = (k: string) => { const v = s(k).replace(/\D/g, ""); return v ? Number(v) : 0; };
+  const b = (k: string) => /^(true|sí|si|yes|1)$/i.test(s(k));
+  switch (action) {
+    case "quote": return { direction: s("direction"), airport: s("airport"), zone: s("zone"), address: s("address"), date: s("date"), time: s("time"),
+      passengers: n("passengers"), largeBags: n("large_bags"), carryOn: n("carry_on"), flight: s("flight"), vehicleClass: s("vehicle"),
+      addressConfirmed: b("address_confirmed") };
+    case "book": return { quoteId: s("quote_id"), name: s("name"), paymentMode: s("payment_mode"), notes: s("notes") };
+    case "cancel": return { reference: s("reference"), confirm: b("confirm") };
+    case "note": return { note: s("note"), callback: b("callback") };
+    case "transfer": return { reason: s("reason") };
+    case "flight": return { flight: s("flight"), date: s("date") };
+    default: return {};
+  }
+}
+
+/** Drop nulls so a copied section never sends an invalid null to Fish. */
+function clean(v: Any): Any {
+  if (Array.isArray(v)) return v.map(clean);
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).filter(([, x]) => x !== null && x !== undefined).map(([k, x]) => [k, clean(x)]));
+  return v;
+}
+
+/** The agent's draft config, built from the source agent's voice/ASR/conversation/LLM. */
+export function agentConfig(src: Any, toolIds: string[]) {
+  const conv = { ...(src?.conversation ?? {}) };
+  delete conv.transfer_destinations;          // the Central takes transfers through LiveKit, not a phone number
+  delete conv.outbound; delete conv.keypad_menu; delete conv.keypad_input;
+  return clean({
+    prompt: {
+      system_prompt: "You are Sofía, the phone assistant of SoyTuTaxi, an airport transfer company in Buenos Aires. (Replaced on every call.)",
+      first_message_mode: "fixed", first_message: "¡Hola! SoyTuTaxi, traslados al aeropuerto. Soy Sofía, ¿en qué te ayudo?",
+      first_message_start: "agent_first", first_message_interruptible: true,
+    },
+    voice: src?.voice ?? { voice_id: "clara", speaking_language: "es" },
+    asr: src?.asr,
+    conversation: { ...conv, max_duration_seconds: 900, hangup_farewell_mode: "off" },
+    llm: src?.llm,
+    guardrails: src?.guardrails,
+    context: { current_time: true },
+    variables: { on_missing: "empty" },
+    tools: { enabled: true, tool_ids: toolIds, system_tools: { hang_up_call: true, hang_up_call_farewell_mode: "off" } },
+  });
+}
+
+export interface FishSetupResult { agentId: string; toolIds: string[]; version: number | null; voice: Any; created: boolean }
+
+/** Creates or updates Sofía's agent and tools, then publishes. Idempotent: run it again to refresh. */
+export async function setupFishAgent(opts: { key: string; toolUrl: string; existingAgentId?: string | null; sourceAgentId?: string; fetchImpl?: typeof fetch }): Promise<FishSetupResult> {
+  const f = opts.fetchImpl ?? fetch;
+  async function api(method: string, path: string, body?: unknown) {
+    const r = await f(`${FISH_API}${path}`, {
+      method, headers: { authorization: `Bearer ${opts.key}`, "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(20_000),
+    });
+    const text = await r.text();
+    let data: Any = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+    if (!r.ok) throw Object.assign(new Error(`fish_${r.status}`), { status: r.status, path, data });
+    return data;
+  }
+  const items = (d: Any) => (Array.isArray(d) ? d : d?.items ?? d?.data ?? d?.tools ?? d?.agents ?? []);
+
+  // 1. The source agent's settings (draft = what the console shows).
+  const srcRaw = await api("GET", `/v1/agent/agents/${opts.sourceAgentId ?? BA_AGENT_ID}/config`);
+  const src = srcRaw?.config ?? srcRaw;
+
+  // 2. Our tools: create the missing ones, update the rest.
+  const existing: Any[] = items(await api("GET", "/v1/agent/tools?limit=100").catch(() => []));
+  const toolIds: string[] = [];
+  for (const t of TOOLS) {
+    const payload = toolPayload(t, opts.toolUrl);
+    const found = existing.find((x) => x?.name === t.name);
+    const id = found?.id ?? found?.tool_id;
+    if (id) {
+      await api("PATCH", `/v1/agent/tools/${id}`, payload).catch(() => null);
+      toolIds.push(id);
+    } else {
+      const c = await api("POST", "/v1/agent/tools", payload);
+      toolIds.push(c?.id ?? c?.tool_id);
+    }
+  }
+
+  // 3. The agent: reuse ours (saved id, or found by name), else create it.
+  let agentId = opts.existingAgentId ?? null;
+  if (!agentId) {
+    const list: Any[] = items(await api("GET", "/v1/agent/agents?limit=100").catch(() => []));
+    const mine = list.find((a) => a?.name === AGENT_NAME);
+    agentId = mine?.id ?? mine?.agent_id ?? null;
+  }
+  const config = agentConfig(src, toolIds);
+  let created = false;
+  if (agentId) {
+    await api("PATCH", `/v1/agent/agents/${agentId}/config`, config);
+  } else {
+    const a = await api("POST", "/v1/agent/agents", { name: AGENT_NAME, description: "SoyTuTaxi WhatsApp calls (Sofía). Voice copied from the BA agent.", config });
+    agentId = a?.id ?? a?.agent_id;
+    created = true;
+  }
+  if (!agentId) throw new Error("fish_agent_not_created");
+
+  // 4. Publish: phone sessions run the published version.
+  const pub = await api("POST", `/v1/agent/agents/${agentId}/publish`, { version_title: `SoyTuTaxi ${new Date().toISOString().slice(0, 16)}` });
+  return { agentId, toolIds, version: pub?.version_number ?? null, voice: config.voice, created };
+}
