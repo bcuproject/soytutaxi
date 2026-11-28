@@ -276,7 +276,9 @@ export async function runSetup(action: SetupAction, args: Record<string, unknown
       const have = new Map<string, { status: string; language: string }>((existing.data?.data ?? []).map((t: any) => [t.name, t]));
       const results: { kind: string; name: string; status: string; error?: unknown }[] = [];
       const map: Record<string, { name: string; language: string }> = {};
-      for (const t of TEMPLATES) {
+      // kindPrefix: only some templates (e.g. "notify.driver." for the driver line's account).
+      const prefix = typeof args.kindPrefix === "string" ? args.kindPrefix : "";
+      for (const t of TEMPLATES.filter((x) => x.kind.startsWith(prefix))) {
         const ex = have.get(t.name);
         if (ex) { results.push({ kind: t.kind, name: t.name, status: ex.status }); map[t.kind] = { name: t.name, language: ex.language }; continue; }
         const r = await g("POST", `${waba}/message_templates`, {
@@ -287,7 +289,8 @@ export async function runSetup(action: SetupAction, args: Record<string, unknown
         if (r.ok) { results.push({ kind: t.kind, name: t.name, status: r.data.status ?? "PENDING" }); map[t.kind] = { name: t.name, language: "es_AR" }; }
         else results.push({ kind: t.kind, name: t.name, status: "ERROR", error: metaError(r.data) });
       }
-      return { ok: true, status: 200, body: { templates: results }, save: { templates: map } };
+      // Another account (the driver line): same names, so the main map stays as it is.
+      return { ok: true, status: 200, body: { templates: results }, ...(args.save === false ? {} : { save: { templates: map } }) };
     }
   }
   return fail(400, "unknown_action");

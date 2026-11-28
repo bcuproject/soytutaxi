@@ -231,21 +231,42 @@ export async function processOutbox(deps: ServiceDeps, limit = 20): Promise<{ se
   for (const job of jobs) {
     try {
       const ctx = await deps.db.notificationContext(job.kind, job.payload);
-      // A driver who wrote on the driver line in the last 24 h gets it from there (buttons, no template needed).
-      let viaLine = false;
+      // Driver notifications go out from the driver line: buttons while its 24 h window is open (the driver
+      // wrote to it), else its approved template. If the driver line can't send, the main number does.
       const drv = ctx?.offer?.driver ?? (job.kind.startsWith("notify.driver.") ? ctx?.driver : null);
+      const mainInbound = drv?.lastInboundAt ?? null;
+      let viaLine = false;
       if (drv?.phone && deps.driverLine && deps.db.driverLineSeen) {
         const seen = await deps.db.driverLineSeen(cfg.operatorId, drv.phone).catch(() => null);
-        if (seen && now.getTime() - new Date(seen).getTime() < 23.5 * 3600_000) { drv.lastInboundAt = seen; viaLine = true; }
+        drv.lastInboundAt = seen && now.getTime() - new Date(seen).getTime() < 23.5 * 3600_000 ? seen : null;
+        viaLine = true;
       }
-      const c = await composeNotification(job.kind, ctx, {
-        now, timezone: cfg.timezone, publicAppUrl: deps.publicAppUrl, statusTokenSecret: deps.statusTokenSecret, templates: deps.templates ?? {},
-      });
-      if (!c.send) { await deps.db.outboxFinish(job.id, true, c.reason, false); skipped++; continue; }   // nothing to send: close the job, keep the reason
-      const conv = viaLine ? null : await deps.db.openConversationForNotify(cfg.operatorId, c.to);
-      const r = viaLine ? await deps.driverLine!.sender.send(c.to, c.message) : conv
-        ? await sendAndRecord(deps, conv, c.to, c.message)
-        : await deps.sender.send(c.to, c.message);
+      const opts = { now, timezone: cfg.timezone, publicAppUrl: deps.publicAppUrl, statusTokenSecret: deps.statusTokenSecret, templates: deps.templates ?? {} };
+      let c = await composeNotification(job.kind, ctx, opts);
+      const viaMain = async () => {
+        if (drv) drv.lastInboundAt = mainInbound;
+        const m = await composeNotification(job.kind, ctx, opts);
+        if (!m.send) return { m, r: { error: m.reason } as { error?: string } };
+        const conv = await deps.db.openConversationForNotify(cfg.operatorId, m.to);
+        return { m, r: conv ? await sendAndRecord(deps, conv, m.to, m.message) : await deps.sender.send(m.to, m.message) };
+      };
+      let r: { error?: string };
+      if (viaLine && c.send) {
+        r = await deps.driverLine!.sender.send(c.to, c.message);
+        if (r.error) {
+          (deps.log ?? (() => {}))({ level: "warn", where: "driver-line-offer", kind: job.kind, error: r.error.slice(0, 200) });
+          const fb = await viaMain();
+          c = fb.m; r = fb.r;
+        }
+      } else {
+        if (viaLine) { const fb = await viaMain(); c = fb.m; r = fb.r; }
+        else {
+          if (!c.send) { await deps.db.outboxFinish(job.id, true, c.reason, false); skipped++; continue; }
+          const conv = await deps.db.openConversationForNotify(cfg.operatorId, c.to);
+          r = conv ? await sendAndRecord(deps, conv, c.to, c.message) : await deps.sender.send(c.to, c.message);
+        }
+      }
+      if (!c.send) { await deps.db.outboxFinish(job.id, true, c.reason, false); skipped++; continue; }
       if (r.error) {
         // 4xx from Meta (bad number, template rejected) won't fix itself; network/5xx are retried.
         const permanent = /^4\d\d /.test(r.error) && !/^429 /.test(r.error);

@@ -1976,7 +1976,8 @@ async function runSetup(action, args, env2, g) {
       const have = new Map((existing.data?.data ?? []).map((t) => [t.name, t]));
       const results = [];
       const map = {};
-      for (const t of TEMPLATES) {
+      const prefix = typeof args.kindPrefix === "string" ? args.kindPrefix : "";
+      for (const t of TEMPLATES.filter((x) => x.kind.startsWith(prefix))) {
         const ex = have.get(t.name);
         if (ex) {
           results.push({ kind: t.kind, name: t.name, status: ex.status });
@@ -1997,7 +1998,7 @@ async function runSetup(action, args, env2, g) {
           map[t.kind] = { name: t.name, language: "es_AR" };
         } else results.push({ kind: t.kind, name: t.name, status: "ERROR", error: metaError(r.data) });
       }
-      return { ok: true, status: 200, body: { templates: results }, save: { templates: map } };
+      return { ok: true, status: 200, body: { templates: results }, ...args.save === false ? {} : { save: { templates: map } } };
     }
   }
   return fail(400, "unknown_action");
@@ -4024,29 +4025,53 @@ async function processOutbox(deps2, limit = 20) {
   for (const job of jobs) {
     try {
       const ctx = await deps2.db.notificationContext(job.kind, job.payload);
-      let viaLine = false;
       const drv = ctx?.offer?.driver ?? (job.kind.startsWith("notify.driver.") ? ctx?.driver : null);
+      const mainInbound = drv?.lastInboundAt ?? null;
+      let viaLine = false;
       if (drv?.phone && deps2.driverLine && deps2.db.driverLineSeen) {
         const seen = await deps2.db.driverLineSeen(cfg.operatorId, drv.phone).catch(() => null);
-        if (seen && now.getTime() - new Date(seen).getTime() < 23.5 * 36e5) {
-          drv.lastInboundAt = seen;
-          viaLine = true;
+        drv.lastInboundAt = seen && now.getTime() - new Date(seen).getTime() < 23.5 * 36e5 ? seen : null;
+        viaLine = true;
+      }
+      const opts = { now, timezone: cfg.timezone, publicAppUrl: deps2.publicAppUrl, statusTokenSecret: deps2.statusTokenSecret, templates: deps2.templates ?? {} };
+      let c = await composeNotification(job.kind, ctx, opts);
+      const viaMain = async () => {
+        if (drv) drv.lastInboundAt = mainInbound;
+        const m = await composeNotification(job.kind, ctx, opts);
+        if (!m.send) return { m, r: { error: m.reason } };
+        const conv = await deps2.db.openConversationForNotify(cfg.operatorId, m.to);
+        return { m, r: conv ? await sendAndRecord(deps2, conv, m.to, m.message) : await deps2.sender.send(m.to, m.message) };
+      };
+      let r;
+      if (viaLine && c.send) {
+        r = await deps2.driverLine.sender.send(c.to, c.message);
+        if (r.error) {
+          (deps2.log ?? (() => {
+          }))({ level: "warn", where: "driver-line-offer", kind: job.kind, error: r.error.slice(0, 200) });
+          const fb = await viaMain();
+          c = fb.m;
+          r = fb.r;
+        }
+      } else {
+        if (viaLine) {
+          const fb = await viaMain();
+          c = fb.m;
+          r = fb.r;
+        } else {
+          if (!c.send) {
+            await deps2.db.outboxFinish(job.id, true, c.reason, false);
+            skipped++;
+            continue;
+          }
+          const conv = await deps2.db.openConversationForNotify(cfg.operatorId, c.to);
+          r = conv ? await sendAndRecord(deps2, conv, c.to, c.message) : await deps2.sender.send(c.to, c.message);
         }
       }
-      const c = await composeNotification(job.kind, ctx, {
-        now,
-        timezone: cfg.timezone,
-        publicAppUrl: deps2.publicAppUrl,
-        statusTokenSecret: deps2.statusTokenSecret,
-        templates: deps2.templates ?? {}
-      });
       if (!c.send) {
         await deps2.db.outboxFinish(job.id, true, c.reason, false);
         skipped++;
         continue;
       }
-      const conv = viaLine ? null : await deps2.db.openConversationForNotify(cfg.operatorId, c.to);
-      const r = viaLine ? await deps2.driverLine.sender.send(c.to, c.message) : conv ? await sendAndRecord(deps2, conv, c.to, c.message) : await deps2.sender.send(c.to, c.message);
       if (r.error) {
         const permanent = /^4\d\d /.test(r.error) && !/^429 /.test(r.error);
         await deps2.db.outboxFinish(job.id, false, r.error, permanent);

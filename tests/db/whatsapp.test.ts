@@ -65,6 +65,8 @@ const waDb: WaDb = {
       status: r.status, handledBy: r.handled_by, endedAt: r.ended_at?.toISOString?.() ?? r.ended_at, conversationId: r.conversation_id } : null;
   },
   callNote: async (id, note, callback) => { await rpc("wa_call_bot_note", { p_call_id: id, p_note: note, p_callback: callback }); },
+  driverLineEvent: (op, wa, ev, lat, lng) => rpc("wa_driver_line", { p_operator: op, p_wa: wa, p_event: ev, p_lat: lat ?? null, p_lng: lng ?? null }),
+  driverLineSeen: (op, wa) => rpc("wa_driver_line_seen", { p_operator: op, p_wa: wa }),
 };
 
 const sent: { to: string; m: Outbound }[] = [];
@@ -433,3 +435,49 @@ describe("Voice bot (database)", () => {
     await setMode("desk");
   });
 });
+
+describe("Driver line (database)", () => {
+  const lineSent: { to: string; m: Outbound }[] = [];
+  const line = { phoneId: "DRV", sender: { async send(to: string, m: Outbound) { lineSent.push({ to, m }); return { id: "wamid.line" }; } } as Sender };
+  const offerFor = async (key: string) => {
+    const [b] = await q("select id from bookings where reference = 'STT-DEM006'");
+    const did = "f6666666-0000-4000-8000-000000000001";
+    await q("update booking_offers set status = 'superseded' where booking_id = $1 and status = 'open'", [b.id]);
+    const [{ g }] = await q("update bookings set offer_generation = offer_generation + 1 where id = $1 returning offer_generation as g", [b.id]);
+    const [o] = await q(`insert into booking_offers (operator_id, booking_id, driver_id, vehicle_id, generation, expires_at, earnings_minor, earnings_currency)
+      select operator_id, id, $2, app.driver_vehicle_at($2, agreed_pickup_at), $3, now() + interval '10 minutes', 2400, currency from bookings where id = $1 returning id`, [b.id, did, g]);
+    await q("update drivers set whatsapp_verified_at = now() where id = $1", [did]);
+    await q("insert into outbox_jobs (operator_id, kind, dedupe_key, payload) values ($1, 'notify.driver.offer', $2, jsonb_build_object('booking_id', $3::uuid, 'driver_id', $4::uuid, 'generation', $5::int))",
+      [DEMO_OPERATOR_ID, key, b.id, did, g]);
+    return { did, offer: o.id };
+  };
+
+  it("GPS on the driver line → offers come from the driver number with buttons", async () => {
+    await q("update outbox_jobs set state = 'done' where kind like 'notify.%'");
+    const d = { ...deps, driverLine: line };
+    await processWebhook({ phoneNumberId: "DRV", statuses: [], calls: [], messages: [{ id: "wamid.gps1", from: "5491100000001", profileName: "Martín",
+      timestamp: 0, rawType: "location", type: "location", location: { lat: -34.6, lng: -58.4 } } as any] }, d);
+    expect(lineSent.at(-1)!.m).toMatchObject({ type: "text" });
+    expect((lineSent.at(-1)!.m as { text: string }).text).toContain("disponible para trabajar");
+    const before = sent.length;
+    await offerFor("dl1");
+    await processOutbox(d);
+    expect(lineSent.at(-1)!.m.type).toBe("buttons");
+    expect(sent.length).toBe(before);                               // nothing from the main number
+  });
+
+  it("outside the driver line's window: its template; if the line can't send, the main number does", async () => {
+    await q("update drivers set wa_line_seen_at = now() - interval '2 days' where id = 'f6666666-0000-4000-8000-000000000001'");
+    const tpl = { "notify.driver.offer": { name: "stt_driver_offer_v2", language: "es_AR" } };
+    await offerFor("dl2");
+    await processOutbox({ ...deps, templates: tpl, driverLine: line });
+    expect(lineSent.at(-1)!.m).toMatchObject({ type: "template", name: "stt_driver_offer_v2" });
+    const before = sent.length;
+    await offerFor("dl3");
+    const broken = { phoneId: "DRV", sender: { async send() { return { error: "400 132001 template does not exist" }; } } as Sender };
+    await processOutbox({ ...deps, templates: tpl, driverLine: broken });
+    expect(sent.length).toBe(before + 1);                           // fell back to the main number
+    expect((await q("select state, last_error from outbox_jobs where dedupe_key = 'dl3'"))[0]).toEqual({ state: "done", last_error: null });
+  });
+});
+
