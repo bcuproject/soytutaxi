@@ -220,6 +220,7 @@ class Turn {
 
     if (this.msg.type === "location" && this.msg.location) return this.applyLocation();
     if (this.msg.type === "other") { this.textOut(this.t("unsupported")); return; }
+    if (this.msg.type === "audio") { this.textOut(this.t("voiceFailed")); return; }   // voice note we couldn't transcribe
 
     // A question in the middle of a booking: answer it, then repeat the pending question.
     if (this.deps.assistant && !["menu", "done", "handoff", "review"].includes(this.step) && looksLikeQuestion(this.text)) {

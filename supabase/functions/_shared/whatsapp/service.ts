@@ -69,6 +69,8 @@ export interface WaDb {
 export interface CallRoute { mode: "desk" | "bot"; voiceId: string | null; overflow?: boolean; ringSeconds?: number }
 
 export interface ServiceDeps {
+  /** Voice notes → text (Fish Audio speech-to-text). line = which WhatsApp number's token downloads the media. */
+  transcribe?(mediaId: string, line: "main" | "driver"): Promise<string | null>;
   db: WaDb;
   store: Store;
   sender: Sender;
@@ -113,9 +115,14 @@ export async function processWebhook(parsed: ParsedWebhook, deps: ServiceDeps): 
   if (line && parsed.phoneNumberId === line.phoneId) {
     let handled = 0, skipped = 0;
     const cfg = parsed.messages.length ? await deps.config() : null;
-    for (const msg of parsed.messages) {
-      if (!(await deps.db.inboxClaim(cfg!.operatorId, `dl:${msg.id}`))) { skipped++; continue; }
+    for (const raw of parsed.messages) {
+      if (!(await deps.db.inboxClaim(cfg!.operatorId, `dl:${raw.id}`))) { skipped++; continue; }
+      const msg = await heard(raw, "driver", deps);
       try {
+        if (msg.type === "audio") {     // could not be transcribed
+          await line.sender.send(msg.from, { type: "text", text: VOICE_FAILED.es });
+          handled++; continue;
+        }
         const replies = await handleDriverLine(msg, {
           event: (wa, ev, lat, lng, name) => deps.db.driverLineEvent!(cfg!.operatorId, wa, ev, lat, lng, name),
           respond: (d, o, a) => deps.db.driverRespond(d, o, a),
@@ -160,8 +167,9 @@ export async function processWebhook(parsed: ParsedWebhook, deps: ServiceDeps): 
   }
   let handled = 0, skipped = 0;
   const cfg = parsed.messages.length ? await deps.config() : null;
-  for (const msg of parsed.messages) {
-    if (!(await deps.db.inboxClaim(cfg!.operatorId, `msg:${msg.id}`))) { skipped++; continue; }   // Meta retries
+  for (const raw of parsed.messages) {
+    if (!(await deps.db.inboxClaim(cfg!.operatorId, `msg:${raw.id}`))) { skipped++; continue; }   // Meta retries
+    const msg = await heard(raw, "main", deps);
     try {
       await handleOne(msg, cfg!, deps);
       handled++;
@@ -213,8 +221,26 @@ async function handleOne(msg: InboundMessage, cfg: OperatorConfig, deps: Service
   throw new Error("conversation_busy");
 }
 
+export const VOICE_FAILED = {
+  es: "🎤 No pude entender el audio. ¿Me lo mandás de nuevo o lo escribís?",
+  en: "🎤 I couldn't make out the voice note. Could you send it again or type it?",
+};
+
+/** A voice note becomes a text message with what was said; on failure it stays "audio" (the caller answers). */
+export async function heard(m: InboundMessage, line: "main" | "driver", deps: Pick<ServiceDeps, "transcribe" | "log">): Promise<InboundMessage> {
+  if (m.type !== "audio" || !m.audio || !deps.transcribe) return m;
+  try {
+    const text = (await deps.transcribe(m.audio.id, line))?.replace(/\s+/g, " ").trim();
+    if (text) return { ...m, type: "text", text: text.slice(0, 2000), voice: true };
+  } catch (e) {
+    deps.log?.({ level: "warn", where: "voice-note", msg: m.id, error: String((e as Error)?.message ?? e).slice(0, 200) });
+  }
+  return m;
+}
+
 function inboundPreview(m: InboundMessage) {
-  if (m.type === "text") return m.text ?? "";
+  if (m.type === "text") return m.voice ? `🎤 ${m.text ?? ""}` : m.text ?? "";
+  if (m.type === "audio") return "🎤 (audio)";
   if (m.type === "reply") return `▸ ${m.replyTitle ?? m.replyId}`;
   if (m.type === "flow") return `📅 ${Object.values(m.flow ?? {}).join(" ")}`.trim();
   if (m.type === "location") return `📍 ${m.location?.name ?? ""} ${m.location?.address ?? ""} (${m.location?.lat.toFixed(5)}, ${m.location?.lng.toFixed(5)})`.trim();
@@ -222,7 +248,7 @@ function inboundPreview(m: InboundMessage) {
 }
 
 function sanitize(m: InboundMessage) {
-  return { type: m.type, text: m.text, replyId: m.replyId, replyTitle: m.replyTitle, location: m.location, flow: m.flow, rawType: m.rawType };
+  return { type: m.type, text: m.text, replyId: m.replyId, replyTitle: m.replyTitle, location: m.location, flow: m.flow, rawType: m.rawType, voice: m.voice };
 }
 
 /** Drain notification jobs. Conversations for the recipient are opened so the message shows in the dispatch inbox. */

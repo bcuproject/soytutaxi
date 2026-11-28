@@ -16,6 +16,7 @@
 // Keys (Edge Function secrets, or saved by an admin on /conexion into Vault): WHATSAPP_ACCESS_TOKEN, WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_APP_SECRET, WHATSAPP_VERIFY_TOKEN,
 //          optional AI_API_KEY (+ AI_BASE_URL, AI_MODEL), WHATSAPP_TEMPLATES (JSON), PUBLIC_APP_URL.
 
+import { voiceNoteTranscriber } from "../_shared/whatsapp/voiceNote.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { ApiError } from "../_shared/api/store.ts";
 import { SupabaseStore } from "../_shared/api/supabaseStore.ts";
@@ -214,6 +215,11 @@ const deps: ServiceDeps = {
       : undefined;
   },
   geocoder: () => geocoderNow(),
+  // Voice notes on either number: same WhatsApp token downloads them; Fish Audio turns them into text.
+  async transcribe(mediaId: string) {
+    const wa = sec("WHATSAPP_ACCESS_TOKEN"), fish = sec("FISH_AUDIO_API_KEY");
+    return wa && fish ? voiceNoteTranscriber({ waToken: wa, fishKey: fish })(mediaId) : null;
+  },
   get driverLine() {
     const id = RT.templates["line.driver"]?.name;
     return id && sec("WHATSAPP_ACCESS_TOKEN") ? { phoneId: id, sender: graphSender(id, sec("WHATSAPP_ACCESS_TOKEN")) } : null;

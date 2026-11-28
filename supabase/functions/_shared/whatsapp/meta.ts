@@ -9,11 +9,15 @@ export interface InboundMessage {
   from: string;              // wa_id (digits)
   profileName?: string;
   timestamp: number;         // unix seconds
-  type: "text" | "reply" | "location" | "flow" | "other";
+  type: "text" | "reply" | "location" | "flow" | "audio" | "other";
   text?: string;
   replyId?: string;          // interactive button/list id, or quick-reply payload
   replyTitle?: string;
   location?: { lat: number; lng: number; name?: string; address?: string };
+  /** Voice note / audio: Meta media id (download with the line's token). After transcription the message
+   *  becomes type "text" and voice = true. */
+  audio?: { id: string; mime?: string };
+  voice?: boolean;
   /** Answers from a WhatsApp Flow form (e.g. the date & time picker). */
   flow?: Record<string, string>;
   rawType: string;
@@ -109,6 +113,8 @@ export function parseWebhook(body: Any): ParsedWebhook {
             ...base, type: "location",
             location: { lat: Number(m.location.latitude), lng: Number(m.location.longitude), name: m.location.name, address: m.location.address },
           });
+        } else if (m.type === "audio" && m.audio?.id) {
+          out.messages.push({ ...base, type: "audio", audio: { id: String(m.audio.id), mime: m.audio.mime_type ? String(m.audio.mime_type) : undefined } });
         } else {
           out.messages.push({ ...base, type: "other" });
         }

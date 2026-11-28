@@ -1,3 +1,243 @@
+// supabase/functions/_shared/whatsapp/meta.ts
+var GRAPH_VERSION = "v22.0";
+var enc = new TextEncoder();
+function hex(buf) {
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+function timingSafeEqual(a, b) {
+  if (a.length !== b.length) return false;
+  let r = 0;
+  for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return r === 0;
+}
+async function verifySignature(rawBody, header, appSecret) {
+  if (!header || !header.startsWith("sha256=") || !appSecret) return false;
+  const key = await crypto.subtle.importKey("raw", enc.encode(appSecret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = hex(await crypto.subtle.sign("HMAC", key, enc.encode(rawBody)));
+  return timingSafeEqual(sig, header.slice(7).toLowerCase());
+}
+function parseWebhook(body) {
+  const out = { phoneNumberId: null, messages: [], statuses: [], calls: [] };
+  for (const entry of body?.entry ?? []) {
+    for (const change of entry?.changes ?? []) {
+      const v = change?.value ?? {};
+      if (v?.metadata?.phone_number_id) out.phoneNumberId = String(v.metadata.phone_number_id);
+      const names = /* @__PURE__ */ new Map();
+      for (const c of v.contacts ?? []) if (c?.wa_id) names.set(String(c.wa_id), String(c?.profile?.name ?? ""));
+      for (const m of v.messages ?? []) {
+        const from = String(m?.from ?? "").replace(/\D/g, "");
+        if (!m?.id || !from) continue;
+        const base = { id: String(m.id), from, profileName: names.get(from) || void 0, timestamp: Number(m.timestamp) || 0, rawType: String(m.type) };
+        if (m.type === "text") {
+          out.messages.push({ ...base, type: "text", text: String(m.text?.body ?? "").slice(0, 2e3) });
+        } else if (m.type === "interactive" && m.interactive?.type === "nfm_reply") {
+          let data = {};
+          try {
+            const j = JSON.parse(String(m.interactive?.nfm_reply?.response_json ?? "{}"));
+            for (const [k, v2] of Object.entries(j ?? {})) if (k !== "flow_token" && (typeof v2 === "string" || typeof v2 === "number")) data[k] = String(v2).slice(0, 100);
+          } catch {
+            data = {};
+          }
+          out.messages.push({ ...base, type: "flow", flow: data });
+        } else if (m.type === "interactive") {
+          const r = m.interactive?.button_reply ?? m.interactive?.list_reply;
+          out.messages.push({ ...base, type: "reply", replyId: String(r?.id ?? ""), replyTitle: String(r?.title ?? "") });
+        } else if (m.type === "button") {
+          out.messages.push({ ...base, type: "reply", replyId: String(m.button?.payload ?? ""), replyTitle: String(m.button?.text ?? "") });
+        } else if (m.type === "location" && Number.isFinite(Number(m.location?.latitude))) {
+          out.messages.push({
+            ...base,
+            type: "location",
+            location: { lat: Number(m.location.latitude), lng: Number(m.location.longitude), name: m.location.name, address: m.location.address }
+          });
+        } else if (m.type === "audio" && m.audio?.id) {
+          out.messages.push({ ...base, type: "audio", audio: { id: String(m.audio.id), mime: m.audio.mime_type ? String(m.audio.mime_type) : void 0 } });
+        } else {
+          out.messages.push({ ...base, type: "other" });
+        }
+      }
+      for (const c of v.calls ?? []) {
+        if (!c?.id || c.event !== "connect" && c.event !== "terminate") continue;
+        const from = String(c.from ?? "").replace(/\D/g, "");
+        out.calls.push({
+          id: String(c.id),
+          from,
+          profileName: names.get(from) || void 0,
+          event: c.event,
+          sdp: c.event === "connect" && c.session?.sdp_type === "offer" ? String(c.session.sdp ?? "") : void 0,
+          status: c.status ? String(c.status) : void 0,
+          duration: Number.isFinite(Number(c.duration)) ? Number(c.duration) : void 0,
+          error: c.errors?.[0] ? `${c.errors[0].code}: ${c.errors[0].message ?? c.errors[0].title ?? ""}`.slice(0, 300) : void 0
+        });
+      }
+      for (const s of v.statuses ?? []) {
+        if (!s?.id || !["sent", "delivered", "read", "failed"].includes(s.status)) continue;
+        out.statuses.push({
+          id: String(s.id),
+          status: s.status,
+          recipient: String(s.recipient_id ?? ""),
+          error: s.errors?.[0] ? `${s.errors[0].code}: ${s.errors[0].title ?? s.errors[0].message ?? ""}` : void 0
+        });
+      }
+    }
+  }
+  return out;
+}
+var cut = (s, n) => s.length <= n ? s : s.slice(0, n - 1) + "\u2026";
+function toGraphPayload(to, m) {
+  const base = { messaging_product: "whatsapp", recipient_type: "individual", to };
+  switch (m.type) {
+    case "text":
+      return { ...base, type: "text", text: { body: cut(m.text, 4096), preview_url: !!m.previewUrl } };
+    case "buttons":
+      return {
+        ...base,
+        type: "interactive",
+        interactive: {
+          type: "button",
+          body: { text: cut(m.text, 1024) },
+          ...m.footer ? { footer: { text: cut(m.footer, 60) } } : {},
+          action: { buttons: m.buttons.slice(0, 3).map((b) => ({ type: "reply", reply: { id: cut(b.id, 256), title: cut(b.title, 20) } })) }
+        }
+      };
+    case "list":
+      return {
+        ...base,
+        type: "interactive",
+        interactive: {
+          type: "list",
+          body: { text: cut(m.text, 1024) },
+          ...m.footer ? { footer: { text: cut(m.footer, 60) } } : {},
+          action: {
+            button: cut(m.button, 20),
+            sections: [{ title: cut(m.button, 24), rows: m.rows.slice(0, 10).map((r) => ({ id: cut(r.id, 200), title: cut(r.title, 24), ...r.description ? { description: cut(r.description, 72) } : {} })) }]
+          }
+        }
+      };
+    case "flow":
+      return {
+        ...base,
+        type: "interactive",
+        interactive: {
+          type: "flow",
+          body: { text: cut(m.text, 1024) },
+          ...m.footer ? { footer: { text: cut(m.footer, 60) } } : {},
+          action: { name: "flow", parameters: {
+            flow_message_version: "3",
+            flow_id: m.flowId,
+            flow_token: cut(m.token, 200),
+            flow_cta: cut(m.cta, 20),
+            flow_action: "navigate",
+            flow_action_payload: { screen: m.screen, data: m.data }
+          } }
+        }
+      };
+    case "template":
+      return {
+        ...base,
+        type: "template",
+        template: {
+          name: m.name,
+          language: { code: m.language },
+          components: [
+            ...m.params.length ? [{ type: "body", parameters: m.params.map((t) => ({ type: "text", text: cut(t, 1e3) })) }] : [],
+            ...(m.buttonPayloads ?? []).map((p, i) => ({ type: "button", sub_type: "quick_reply", index: String(i), parameters: [{ type: "payload", payload: p }] }))
+          ]
+        }
+      };
+  }
+}
+function previewOf(m) {
+  switch (m.type) {
+    case "text":
+      return m.text;
+    case "buttons":
+      return `${m.text}
+[${m.buttons.map((b) => b.title).join("] [")}]`;
+    case "flow":
+      return `${m.text}
+[\u{1F4C5} ${m.cta}]`;
+    case "list":
+      return `${m.text}
+\u25B8 ${m.button}: ${m.rows.map((r) => r.title).join(" \xB7 ")}`;
+    case "template":
+      return `(plantilla ${m.name}) ${m.params.join(" \xB7 ")}`;
+  }
+}
+function graphSender(phoneNumberId, accessToken, fetchImpl = fetch) {
+  return {
+    async send(to, m) {
+      try {
+        const r = await fetchImpl(`https://graph.facebook.com/${GRAPH_VERSION}/${phoneNumberId}/messages`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify(toGraphPayload(to, m)),
+          signal: AbortSignal.timeout(1e4)
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) return { error: `${r.status} ${j?.error?.code ?? ""} ${j?.error?.message ?? ""}`.trim().slice(0, 300) };
+        return { id: j?.messages?.[0]?.id };
+      } catch (e) {
+        return { error: `network: ${e.message}`.slice(0, 300) };
+      }
+    }
+  };
+}
+function graphCalls(phoneNumberId, accessToken, fetchImpl = fetch) {
+  return {
+    async action(callId, action, sdp) {
+      const body = { messaging_product: "whatsapp", call_id: callId, action };
+      if (action === "pre_accept" || action === "accept") body.session = { sdp_type: "answer", sdp };
+      try {
+        const r = await fetchImpl(`https://graph.facebook.com/${GRAPH_VERSION}/${phoneNumberId}/calls`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(1e4)
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || j?.success === false) return { ok: false, error: `${r.status} ${j?.error?.code ?? ""} ${j?.error?.message ?? ""}`.trim().slice(0, 300) };
+        return { ok: true };
+      } catch (e) {
+        return { ok: false, error: `network: ${e.message}`.slice(0, 300) };
+      }
+    }
+  };
+}
+
+// supabase/functions/_shared/whatsapp/voiceNote.ts
+var MAX_BYTES = 16 * 1024 * 1024;
+function voiceNoteTranscriber(o) {
+  const f = o.fetchImpl ?? fetch;
+  return async function transcribe(mediaId) {
+    if (!/^\d{5,30}$/.test(mediaId)) return null;
+    const meta = await f(`https://graph.facebook.com/${GRAPH_VERSION}/${mediaId}`, { headers: { authorization: `Bearer ${o.waToken}` } });
+    if (!meta.ok) throw new Error(`media_meta_${meta.status}`);
+    const info = await meta.json();
+    if (!info.url) throw new Error("media_no_url");
+    if ((info.file_size ?? 0) > MAX_BYTES) throw new Error("media_too_big");
+    const media = await f(info.url, { headers: { authorization: `Bearer ${o.waToken}` } });
+    if (!media.ok) throw new Error(`media_get_${media.status}`);
+    const bytes = new Uint8Array(await media.arrayBuffer());
+    if (bytes.length > MAX_BYTES) throw new Error("media_too_big");
+    const ext = (info.mime_type ?? "audio/ogg").includes("mpeg") ? "mp3" : (info.mime_type ?? "").includes("mp4") ? "m4a" : "ogg";
+    const form = new FormData();
+    form.append("audio", new Blob([bytes], { type: info.mime_type ?? "audio/ogg" }), `voice.${ext}`);
+    form.append("ignore_timestamps", "true");
+    form.append("tag_audio_events", "false");
+    form.append("diarize", "false");
+    if (o.language) form.append("language", o.language);
+    const asr = await f("https://api.fish.audio/v1/asr", {
+      method: "POST",
+      headers: { authorization: `Bearer ${o.fishKey}`, model: "transcribe-1-pro" },
+      body: form
+    });
+    if (!asr.ok) throw new Error(`asr_${asr.status}`);
+    const out = await asr.json();
+    return (out.text ?? "").replace(/<\|[^|]*\|>/g, " ").replace(/\s+/g, " ").trim() || null;
+  };
+}
+
 // supabase/functions/whatsapp/index.ts
 import { createClient as createClient2 } from "npm:@supabase/supabase-js@2";
 
@@ -287,211 +527,6 @@ function makeAssistant(cfg, fetchImpl = fetch) {
         return null;
       } finally {
         clearTimeout(timer);
-      }
-    }
-  };
-}
-
-// supabase/functions/_shared/whatsapp/meta.ts
-var GRAPH_VERSION = "v22.0";
-var enc = new TextEncoder();
-function hex(buf) {
-  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-function timingSafeEqual(a, b) {
-  if (a.length !== b.length) return false;
-  let r = 0;
-  for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return r === 0;
-}
-async function verifySignature(rawBody, header, appSecret) {
-  if (!header || !header.startsWith("sha256=") || !appSecret) return false;
-  const key = await crypto.subtle.importKey("raw", enc.encode(appSecret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const sig = hex(await crypto.subtle.sign("HMAC", key, enc.encode(rawBody)));
-  return timingSafeEqual(sig, header.slice(7).toLowerCase());
-}
-function parseWebhook(body) {
-  const out = { phoneNumberId: null, messages: [], statuses: [], calls: [] };
-  for (const entry of body?.entry ?? []) {
-    for (const change of entry?.changes ?? []) {
-      const v = change?.value ?? {};
-      if (v?.metadata?.phone_number_id) out.phoneNumberId = String(v.metadata.phone_number_id);
-      const names = /* @__PURE__ */ new Map();
-      for (const c of v.contacts ?? []) if (c?.wa_id) names.set(String(c.wa_id), String(c?.profile?.name ?? ""));
-      for (const m of v.messages ?? []) {
-        const from = String(m?.from ?? "").replace(/\D/g, "");
-        if (!m?.id || !from) continue;
-        const base = { id: String(m.id), from, profileName: names.get(from) || void 0, timestamp: Number(m.timestamp) || 0, rawType: String(m.type) };
-        if (m.type === "text") {
-          out.messages.push({ ...base, type: "text", text: String(m.text?.body ?? "").slice(0, 2e3) });
-        } else if (m.type === "interactive" && m.interactive?.type === "nfm_reply") {
-          let data = {};
-          try {
-            const j = JSON.parse(String(m.interactive?.nfm_reply?.response_json ?? "{}"));
-            for (const [k, v2] of Object.entries(j ?? {})) if (k !== "flow_token" && (typeof v2 === "string" || typeof v2 === "number")) data[k] = String(v2).slice(0, 100);
-          } catch {
-            data = {};
-          }
-          out.messages.push({ ...base, type: "flow", flow: data });
-        } else if (m.type === "interactive") {
-          const r = m.interactive?.button_reply ?? m.interactive?.list_reply;
-          out.messages.push({ ...base, type: "reply", replyId: String(r?.id ?? ""), replyTitle: String(r?.title ?? "") });
-        } else if (m.type === "button") {
-          out.messages.push({ ...base, type: "reply", replyId: String(m.button?.payload ?? ""), replyTitle: String(m.button?.text ?? "") });
-        } else if (m.type === "location" && Number.isFinite(Number(m.location?.latitude))) {
-          out.messages.push({
-            ...base,
-            type: "location",
-            location: { lat: Number(m.location.latitude), lng: Number(m.location.longitude), name: m.location.name, address: m.location.address }
-          });
-        } else {
-          out.messages.push({ ...base, type: "other" });
-        }
-      }
-      for (const c of v.calls ?? []) {
-        if (!c?.id || c.event !== "connect" && c.event !== "terminate") continue;
-        const from = String(c.from ?? "").replace(/\D/g, "");
-        out.calls.push({
-          id: String(c.id),
-          from,
-          profileName: names.get(from) || void 0,
-          event: c.event,
-          sdp: c.event === "connect" && c.session?.sdp_type === "offer" ? String(c.session.sdp ?? "") : void 0,
-          status: c.status ? String(c.status) : void 0,
-          duration: Number.isFinite(Number(c.duration)) ? Number(c.duration) : void 0,
-          error: c.errors?.[0] ? `${c.errors[0].code}: ${c.errors[0].message ?? c.errors[0].title ?? ""}`.slice(0, 300) : void 0
-        });
-      }
-      for (const s of v.statuses ?? []) {
-        if (!s?.id || !["sent", "delivered", "read", "failed"].includes(s.status)) continue;
-        out.statuses.push({
-          id: String(s.id),
-          status: s.status,
-          recipient: String(s.recipient_id ?? ""),
-          error: s.errors?.[0] ? `${s.errors[0].code}: ${s.errors[0].title ?? s.errors[0].message ?? ""}` : void 0
-        });
-      }
-    }
-  }
-  return out;
-}
-var cut = (s, n) => s.length <= n ? s : s.slice(0, n - 1) + "\u2026";
-function toGraphPayload(to, m) {
-  const base = { messaging_product: "whatsapp", recipient_type: "individual", to };
-  switch (m.type) {
-    case "text":
-      return { ...base, type: "text", text: { body: cut(m.text, 4096), preview_url: !!m.previewUrl } };
-    case "buttons":
-      return {
-        ...base,
-        type: "interactive",
-        interactive: {
-          type: "button",
-          body: { text: cut(m.text, 1024) },
-          ...m.footer ? { footer: { text: cut(m.footer, 60) } } : {},
-          action: { buttons: m.buttons.slice(0, 3).map((b) => ({ type: "reply", reply: { id: cut(b.id, 256), title: cut(b.title, 20) } })) }
-        }
-      };
-    case "list":
-      return {
-        ...base,
-        type: "interactive",
-        interactive: {
-          type: "list",
-          body: { text: cut(m.text, 1024) },
-          ...m.footer ? { footer: { text: cut(m.footer, 60) } } : {},
-          action: {
-            button: cut(m.button, 20),
-            sections: [{ title: cut(m.button, 24), rows: m.rows.slice(0, 10).map((r) => ({ id: cut(r.id, 200), title: cut(r.title, 24), ...r.description ? { description: cut(r.description, 72) } : {} })) }]
-          }
-        }
-      };
-    case "flow":
-      return {
-        ...base,
-        type: "interactive",
-        interactive: {
-          type: "flow",
-          body: { text: cut(m.text, 1024) },
-          ...m.footer ? { footer: { text: cut(m.footer, 60) } } : {},
-          action: { name: "flow", parameters: {
-            flow_message_version: "3",
-            flow_id: m.flowId,
-            flow_token: cut(m.token, 200),
-            flow_cta: cut(m.cta, 20),
-            flow_action: "navigate",
-            flow_action_payload: { screen: m.screen, data: m.data }
-          } }
-        }
-      };
-    case "template":
-      return {
-        ...base,
-        type: "template",
-        template: {
-          name: m.name,
-          language: { code: m.language },
-          components: [
-            ...m.params.length ? [{ type: "body", parameters: m.params.map((t) => ({ type: "text", text: cut(t, 1e3) })) }] : [],
-            ...(m.buttonPayloads ?? []).map((p, i) => ({ type: "button", sub_type: "quick_reply", index: String(i), parameters: [{ type: "payload", payload: p }] }))
-          ]
-        }
-      };
-  }
-}
-function previewOf(m) {
-  switch (m.type) {
-    case "text":
-      return m.text;
-    case "buttons":
-      return `${m.text}
-[${m.buttons.map((b) => b.title).join("] [")}]`;
-    case "flow":
-      return `${m.text}
-[\u{1F4C5} ${m.cta}]`;
-    case "list":
-      return `${m.text}
-\u25B8 ${m.button}: ${m.rows.map((r) => r.title).join(" \xB7 ")}`;
-    case "template":
-      return `(plantilla ${m.name}) ${m.params.join(" \xB7 ")}`;
-  }
-}
-function graphSender(phoneNumberId, accessToken, fetchImpl = fetch) {
-  return {
-    async send(to, m) {
-      try {
-        const r = await fetchImpl(`https://graph.facebook.com/${GRAPH_VERSION}/${phoneNumberId}/messages`, {
-          method: "POST",
-          headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
-          body: JSON.stringify(toGraphPayload(to, m)),
-          signal: AbortSignal.timeout(1e4)
-        });
-        const j = await r.json().catch(() => ({}));
-        if (!r.ok) return { error: `${r.status} ${j?.error?.code ?? ""} ${j?.error?.message ?? ""}`.trim().slice(0, 300) };
-        return { id: j?.messages?.[0]?.id };
-      } catch (e) {
-        return { error: `network: ${e.message}`.slice(0, 300) };
-      }
-    }
-  };
-}
-function graphCalls(phoneNumberId, accessToken, fetchImpl = fetch) {
-  return {
-    async action(callId, action, sdp) {
-      const body = { messaging_product: "whatsapp", call_id: callId, action };
-      if (action === "pre_accept" || action === "accept") body.session = { sdp_type: "answer", sdp };
-      try {
-        const r = await fetchImpl(`https://graph.facebook.com/${GRAPH_VERSION}/${phoneNumberId}/calls`, {
-          method: "POST",
-          headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-          signal: AbortSignal.timeout(1e4)
-        });
-        const j = await r.json().catch(() => ({}));
-        if (!r.ok || j?.success === false) return { ok: false, error: `${r.status} ${j?.error?.code ?? ""} ${j?.error?.message ?? ""}`.trim().slice(0, 300) };
-        return { ok: true };
-      } catch (e) {
-        return { ok: false, error: `network: ${e.message}`.slice(0, 300) };
       }
     }
   };
@@ -2379,7 +2414,8 @@ var es = {
   state_cancelled: "cancelada",
   state_requested: "solicitada",
   state_closed: "finalizada",
-  unsupported: "Por ahora entiendo texto, botones y ubicaci\xF3n \u{1F4CD}. Escribime los datos del viaje.",
+  unsupported: "Por ahora entiendo texto, audios \u{1F3A4}, botones y ubicaci\xF3n \u{1F4CD}. Escribime o mandame un audio con los datos del viaje.",
+  voiceFailed: "\u{1F3A4} No pude entender el audio. \xBFMe lo mand\xE1s de nuevo o lo escrib\xEDs?",
   error: "Uy, algo fall\xF3 de nuestro lado. Prob\xE1 de nuevo o escrib\xED *staff*.",
   people: "{pax} pas. \xB7 {bags} valijas \xB7 {carry} de mano",
   routeFrom: "{airport} \u2192 {place}",
@@ -2529,7 +2565,8 @@ Or tap a button (or type *1* book \xB7 *2* my booking \xB7 *3* talk to a person)
   state_cancelled: "cancelled",
   state_requested: "requested",
   state_closed: "completed",
-  unsupported: "For now I understand text, buttons and location \u{1F4CD}. Please type your trip details.",
+  unsupported: "For now I understand text, voice notes \u{1F3A4}, buttons and location \u{1F4CD}. Type or record your trip details.",
+  voiceFailed: "\u{1F3A4} I couldn't make out the voice note. Could you send it again or type it?",
   error: "Oops, something failed on our side. Please try again or type *staff*.",
   people: "{pax} pax \xB7 {bags} suitcases \xB7 {carry} carry-on",
   routeFrom: "{airport} \u2192 {place}",
@@ -2905,6 +2942,10 @@ var Turn = class {
     if (this.msg.type === "location" && this.msg.location) return this.applyLocation();
     if (this.msg.type === "other") {
       this.textOut(this.t("unsupported"));
+      return;
+    }
+    if (this.msg.type === "audio") {
+      this.textOut(this.t("voiceFailed"));
       return;
     }
     if (this.deps.assistant && !["menu", "done", "handoff", "review"].includes(this.step) && looksLikeQuestion(this.text)) {
@@ -3909,12 +3950,18 @@ async function processWebhook(parsed, deps2) {
   if (line && parsed.phoneNumberId === line.phoneId) {
     let handled2 = 0, skipped2 = 0;
     const cfg2 = parsed.messages.length ? await deps2.config() : null;
-    for (const msg of parsed.messages) {
-      if (!await deps2.db.inboxClaim(cfg2.operatorId, `dl:${msg.id}`)) {
+    for (const raw of parsed.messages) {
+      if (!await deps2.db.inboxClaim(cfg2.operatorId, `dl:${raw.id}`)) {
         skipped2++;
         continue;
       }
+      const msg = await heard(raw, "driver", deps2);
       try {
+        if (msg.type === "audio") {
+          await line.sender.send(msg.from, { type: "text", text: VOICE_FAILED.es });
+          handled2++;
+          continue;
+        }
         const replies = await handleDriverLine(msg, {
           event: (wa, ev, lat, lng, name) => deps2.db.driverLineEvent(cfg2.operatorId, wa, ev, lat, lng, name),
           respond: (d, o, a) => deps2.db.driverRespond(d, o, a),
@@ -3959,11 +4006,12 @@ async function processWebhook(parsed, deps2) {
   }
   let handled = 0, skipped = 0;
   const cfg = parsed.messages.length ? await deps2.config() : null;
-  for (const msg of parsed.messages) {
-    if (!await deps2.db.inboxClaim(cfg.operatorId, `msg:${msg.id}`)) {
+  for (const raw of parsed.messages) {
+    if (!await deps2.db.inboxClaim(cfg.operatorId, `msg:${raw.id}`)) {
       skipped++;
       continue;
     }
+    const msg = await heard(raw, "main", deps2);
     try {
       await handleOne(msg, cfg, deps2);
       handled++;
@@ -4021,15 +4069,30 @@ async function handleOne(msg, cfg, deps2) {
   }
   throw new Error("conversation_busy");
 }
+var VOICE_FAILED = {
+  es: "\u{1F3A4} No pude entender el audio. \xBFMe lo mand\xE1s de nuevo o lo escrib\xEDs?",
+  en: "\u{1F3A4} I couldn't make out the voice note. Could you send it again or type it?"
+};
+async function heard(m, line, deps2) {
+  if (m.type !== "audio" || !m.audio || !deps2.transcribe) return m;
+  try {
+    const text = (await deps2.transcribe(m.audio.id, line))?.replace(/\s+/g, " ").trim();
+    if (text) return { ...m, type: "text", text: text.slice(0, 2e3), voice: true };
+  } catch (e) {
+    deps2.log?.({ level: "warn", where: "voice-note", msg: m.id, error: String(e?.message ?? e).slice(0, 200) });
+  }
+  return m;
+}
 function inboundPreview(m) {
-  if (m.type === "text") return m.text ?? "";
+  if (m.type === "text") return m.voice ? `\u{1F3A4} ${m.text ?? ""}` : m.text ?? "";
+  if (m.type === "audio") return "\u{1F3A4} (audio)";
   if (m.type === "reply") return `\u25B8 ${m.replyTitle ?? m.replyId}`;
   if (m.type === "flow") return `\u{1F4C5} ${Object.values(m.flow ?? {}).join(" ")}`.trim();
   if (m.type === "location") return `\u{1F4CD} ${m.location?.name ?? ""} ${m.location?.address ?? ""} (${m.location?.lat.toFixed(5)}, ${m.location?.lng.toFixed(5)})`.trim();
   return `(${m.rawType})`;
 }
 function sanitize(m) {
-  return { type: m.type, text: m.text, replyId: m.replyId, replyTitle: m.replyTitle, location: m.location, flow: m.flow, rawType: m.rawType };
+  return { type: m.type, text: m.text, replyId: m.replyId, replyTitle: m.replyTitle, location: m.location, flow: m.flow, rawType: m.rawType, voice: m.voice };
 }
 async function processOutbox(deps2, limit = 20) {
   const cfg = await deps2.config();
@@ -4387,6 +4450,11 @@ var deps = {
     }) : void 0;
   },
   geocoder: () => geocoderNow(),
+  // Voice notes on either number: same WhatsApp token downloads them; Fish Audio turns them into text.
+  async transcribe(mediaId) {
+    const wa = sec("WHATSAPP_ACCESS_TOKEN"), fish = sec("FISH_AUDIO_API_KEY");
+    return wa && fish ? voiceNoteTranscriber({ waToken: wa, fishKey: fish })(mediaId) : null;
+  },
   get driverLine() {
     const id = RT.templates["line.driver"]?.name;
     return id && sec("WHATSAPP_ACCESS_TOKEN") ? { phoneId: id, sender: graphSender(id, sec("WHATSAPP_ACCESS_TOKEN")) } : null;
