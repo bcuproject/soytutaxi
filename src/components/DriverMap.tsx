@@ -77,7 +77,7 @@ export function DriverMap({ rows, selectedId, onSelect, height = 560 }: {
       const tip = document.createElement("div");
       const name = document.createElement("strong"); name.textContent = r.fullName; tip.appendChild(name);
       const line = document.createElement("div");
-      line.textContent = `${STATUS_ES[r.mapStatus]}${r.vehiclePlate ? " · " + r.vehiclePlate : ""}${r.currentReference ? " · " + r.currentReference : ""}${r.recordedAt ? " · " + fmtTime(r.recordedAt) : ""}`;
+      line.textContent = `${STATUS_ES[r.mapStatus]}${r.vehiclePlate ? " · " + r.vehiclePlate : ""}${r.currentReference ? " · " + r.currentReference : ""}${r.recordedAt ? (r.locationSource === "whatsapp" ? " · 📍 WhatsApp " : " · ") + fmtTime(r.recordedAt) : ""}`;
       tip.appendChild(line);
       mk.bindTooltip(tip, { direction: "top", offset: [0, -16] });
       if (onSelect) mk.on("click", () => onSelect(r.driverId));

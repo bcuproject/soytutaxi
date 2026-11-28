@@ -46,3 +46,18 @@ describe("driver WhatsApp line", () => {
     }
   });
 });
+
+describe("WhatsApp GPS on the dispatch map", () => {
+  it("plots as a working pin labelled WhatsApp, still current after 2 minutes", async () => {
+    await q(`insert into drivers (operator_id, full_name, whatsapp_e164, approval_status, active, on_shift)
+             values ($1, 'Mapa Test', '+5491155550199', 'approved', true, false)`, [OP]);
+    await ev("5491155550199", "location", -34.6, -58.4);
+    await q("update driver_locations set recorded_at = now() - interval '30 minutes' where driver_id = (select id from drivers where full_name = 'Mapa Test')");
+    const [row] = await q("select lat, lng, map_status, location_source from dispatch_driver_board where full_name = 'Mapa Test'");
+    expect(row).toEqual({ lat: -34.6, lng: -58.4, map_status: "free", location_source: "whatsapp" });
+    await q("update driver_locations set recorded_at = now() - interval '4 hours' where driver_id = (select id from drivers where full_name = 'Mapa Test')");
+    expect((await q("select map_status from dispatch_driver_board where full_name = 'Mapa Test'"))[0].map_status).toBe("stale");
+    await ev("5491155550199", "end");
+    expect((await q("select lat, map_status from dispatch_driver_board where full_name = 'Mapa Test'"))[0]).toEqual({ lat: null, map_status: "off" });
+  });
+});

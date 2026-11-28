@@ -243,6 +243,8 @@ export interface BoardRow {
   currentReference: string | null;
   currentStage: string | null;
   mapStatus: "off" | "stale" | "free" | "to_pickup" | "onboard";
+  /** Where the position came from: the driver app (live) or a location sent on the WhatsApp driver line. */
+  locationSource?: "app" | "whatsapp" | null;
 }
 
 export interface DriverMe {

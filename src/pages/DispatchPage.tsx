@@ -427,7 +427,7 @@ function MapPanel({ board, rows, onSelectBooking }: { board: BoardRow[]; rows: D
           {counts.map(([k, n]) => (
             <span key={k} className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full" style={{ background: STATUS_COLOR[k] }} />{STATUS_ES[k]} · {n}</span>
           ))}
-          <span className="ml-auto text-ink-500">Ubicación cada ~15 s con la app del chofer abierta. Sin señal = sin datos hace más de 2 min.</span>
+          <span className="ml-auto text-ink-500">App del chofer: ubicación cada ~15 s (sin señal tras 2 min). 📍 WhatsApp: la ubicación que mandó el chofer al número de choferes (vale 3 h).</span>
         </div>
       </div>
       <div className="max-h-[640px] overflow-y-auto rounded-2xl border border-ink-800">
@@ -442,7 +442,7 @@ function MapPanel({ board, rows, onSelectBooking }: { board: BoardRow[]; rows: D
                 <span className="text-[11px] text-ink-400">{STATUS_ES[b.mapStatus]}</span>
               </div>
               <div className="mt-0.5 pl-4 text-xs text-ink-400">
-                {b.vehiclePlate ?? "sin vehículo"}{b.recordedAt ? ` · visto ${fmtTime(b.recordedAt)}` : ""}
+                {b.vehiclePlate ?? "sin vehículo"}{b.recordedAt ? (b.locationSource === "whatsapp" ? ` · 📍 WhatsApp ${fmtTime(b.recordedAt)}` : ` · visto ${fmtTime(b.recordedAt)}`) : ""}
               </div>
               {job && (
                 <span role="link" tabIndex={0} onClick={(e) => { e.stopPropagation(); onSelectBooking(job); }}
