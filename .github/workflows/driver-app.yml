@@ -102,6 +102,14 @@ jobs:
           cp soytutaxi-chofer-arm64.apk dl/soytutaxi-chofer.apk
           cp soytutaxi-chofer-arm32.apk dl/soytutaxi-chofer-arm32.apk
           cd dl
+          if [ ! -f README.md ]; then
+            printf '%s\n' "# SoyTuTaxi Chofer — descarga" "" \
+              "**Instalar / actualizar la app** (abrí este link en el teléfono, con Chrome):" "" \
+              "https://github.com/bcuproject/soytutaxi-downloads/raw/main/soytutaxi-chofer.apk" "" \
+              "- Siempre es la última versión. Instalala encima de la anterior: **no desinstales antes**." \
+              "- Si Android lo pide, permití que Chrome instale apps." "" \
+              "Teléfonos viejos (32 bits): https://github.com/bcuproject/soytutaxi-downloads/raw/main/soytutaxi-chofer-arm32.apk" > README.md
+          fi
           git config user.name "soytutaxi build"
           git config user.email "actions@users.noreply.github.com"
           # Replace the old APKs instead of piling them up, so the repo stays small.
