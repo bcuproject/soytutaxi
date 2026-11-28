@@ -489,11 +489,26 @@ Deno.serve(async (req) => {
     const wa = String(d.whatsapp_e164 ?? "").replace(/\D/g, "");
     if (wa.length < 8) return json(422, { error: { code: "no_phone" } });
     if (!configured()) return json(503, { error: { code: "whatsapp_not_configured" } });
+    const first = String(d.full_name).split(" ")[0];
+    // Drivers are told on the driver line only (kept separate from the passengers' number).
+    const line = deps.driverLine;
+    if (line) {
+      const seen = await deps.db.driverLineSeen!(d.operator_id, wa).catch(() => null);
+      const inWin = !!seen && Date.now() - new Date(seen).getTime() < 24 * 3600_000;
+      const tpl = RT.templates[kind === "invite" ? "notify.driver.invite" : "notify.driver.approved"];
+      const lm: Outbound | null = inWin ? { type: "text", text: kind === "invite"
+          ? `Hola ${first} 👋 Te sumamos como chofer de *SoyTuTaxi*. Creá tu acceso a la app de choferes acá:\n${link}\n\nEl link vence en 7 días.`
+          : `¡Hola ${first}! 🎉 Tu solicitud para manejar con *SoyTuTaxi* fue aprobada. Mandá tu ubicación 📍 a este número para empezar a recibir viajes, o entrá a la app:\n${link}` }
+        : tpl ? { type: "template", name: tpl.name, language: tpl.language, params: [first, link] } : null;
+      if (!lm) return json(409, { error: { code: "template_missing" } });
+      const r = await line.sender.send(wa, lm);
+      if (r.error) return json(502, { error: { code: /template|132001|132000/i.test(r.error) && !inWin ? "template_not_approved" : "send_failed", message: r.error } });
+      return json(200, { ok: true, mode: inWin ? "text" : "template", via: "driver_line" });
+    }
     const convId = await deps.db.openConversationForNotify(d.operator_id, wa);
     if (!convId) return json(500, { error: { code: "conversation_failed" } });
     const { data: c } = await db.from("wa_conversations").select("wa_id, last_inbound_at").eq("id", convId).maybeSingle();
     const open = !!c?.last_inbound_at && Date.now() - new Date(c.last_inbound_at).getTime() < 24 * 3600_000;
-    const first = String(d.full_name).split(" ")[0];
     let m: Outbound;
     if (open) {
       m = { type: "text", text: kind === "invite"

@@ -466,7 +466,7 @@ describe("Driver line (database)", () => {
     expect(sent.length).toBe(before);                               // nothing from the main number
   });
 
-  it("outside the driver line's window: its template; if the line can't send, the main number does", async () => {
+  it("outside the driver line's window: its template; never the passengers' number, even if the line can't send", async () => {
     await q("update drivers set wa_line_seen_at = now() - interval '2 days' where id = 'f6666666-0000-4000-8000-000000000001'");
     const tpl = { "notify.driver.offer": { name: "stt_driver_offer_v2", language: "es_AR" } };
     await offerFor("dl2");
@@ -476,8 +476,8 @@ describe("Driver line (database)", () => {
     await offerFor("dl3");
     const broken = { phoneId: "DRV", sender: { async send() { return { error: "400 132001 template does not exist" }; } } as Sender };
     await processOutbox({ ...deps, templates: tpl, driverLine: broken });
-    expect(sent.length).toBe(before + 1);                           // fell back to the main number
-    expect((await q("select state, last_error from outbox_jobs where dedupe_key = 'dl3'"))[0]).toEqual({ state: "done", last_error: null });
+    expect(sent.length).toBe(before);                               // kept separate: nothing from the main number
+    expect((await q("select state, last_error from outbox_jobs where dedupe_key = 'dl3'"))[0]).toMatchObject({ state: "dead", last_error: "400 132001 template does not exist" });
   });
 });
 

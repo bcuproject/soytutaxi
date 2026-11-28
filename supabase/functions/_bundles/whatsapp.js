@@ -4026,7 +4026,6 @@ async function processOutbox(deps2, limit = 20) {
     try {
       const ctx = await deps2.db.notificationContext(job.kind, job.payload);
       const drv = ctx?.offer?.driver ?? (job.kind.startsWith("notify.driver.") ? ctx?.driver : null);
-      const mainInbound = drv?.lastInboundAt ?? null;
       let viaLine = false;
       if (drv?.phone && deps2.driverLine && deps2.db.driverLineSeen) {
         const seen = await deps2.db.driverLineSeen(cfg.operatorId, drv.phone).catch(() => null);
@@ -4034,43 +4033,25 @@ async function processOutbox(deps2, limit = 20) {
         viaLine = true;
       }
       const opts = { now, timezone: cfg.timezone, publicAppUrl: deps2.publicAppUrl, statusTokenSecret: deps2.statusTokenSecret, templates: deps2.templates ?? {} };
-      let c = await composeNotification(job.kind, ctx, opts);
-      const viaMain = async () => {
-        if (drv) drv.lastInboundAt = mainInbound;
-        const m = await composeNotification(job.kind, ctx, opts);
-        if (!m.send) return { m, r: { error: m.reason } };
-        const conv = await deps2.db.openConversationForNotify(cfg.operatorId, m.to);
-        return { m, r: conv ? await sendAndRecord(deps2, conv, m.to, m.message) : await deps2.sender.send(m.to, m.message) };
-      };
+      const c = await composeNotification(job.kind, ctx, opts);
       let r;
-      if (viaLine && c.send) {
+      if (viaLine) {
+        if (!c.send) {
+          await deps2.db.outboxFinish(job.id, true, c.reason, false);
+          skipped++;
+          continue;
+        }
         r = await deps2.driverLine.sender.send(c.to, c.message);
-        if (r.error) {
-          (deps2.log ?? (() => {
-          }))({ level: "warn", where: "driver-line-offer", kind: job.kind, error: r.error.slice(0, 200) });
-          const fb = await viaMain();
-          c = fb.m;
-          r = fb.r;
-        }
+        if (r.error) (deps2.log ?? (() => {
+        }))({ level: "warn", where: "driver-line-notify", kind: job.kind, error: r.error.slice(0, 200) });
       } else {
-        if (viaLine) {
-          const fb = await viaMain();
-          c = fb.m;
-          r = fb.r;
-        } else {
-          if (!c.send) {
-            await deps2.db.outboxFinish(job.id, true, c.reason, false);
-            skipped++;
-            continue;
-          }
-          const conv = await deps2.db.openConversationForNotify(cfg.operatorId, c.to);
-          r = conv ? await sendAndRecord(deps2, conv, c.to, c.message) : await deps2.sender.send(c.to, c.message);
+        if (!c.send) {
+          await deps2.db.outboxFinish(job.id, true, c.reason, false);
+          skipped++;
+          continue;
         }
-      }
-      if (!c.send) {
-        await deps2.db.outboxFinish(job.id, true, c.reason, false);
-        skipped++;
-        continue;
+        const conv = await deps2.db.openConversationForNotify(cfg.operatorId, c.to);
+        r = conv ? await sendAndRecord(deps2, conv, c.to, c.message) : await deps2.sender.send(c.to, c.message);
       }
       if (r.error) {
         const permanent = /^4\d\d /.test(r.error) && !/^429 /.test(r.error);
@@ -4688,11 +4669,26 @@ Deno.serve(async (req) => {
     const wa = String(d.whatsapp_e164 ?? "").replace(/\D/g, "");
     if (wa.length < 8) return json(422, { error: { code: "no_phone" } });
     if (!configured()) return json(503, { error: { code: "whatsapp_not_configured" } });
+    const first2 = String(d.full_name).split(" ")[0];
+    const line = deps.driverLine;
+    if (line) {
+      const seen = await deps.db.driverLineSeen(d.operator_id, wa).catch(() => null);
+      const inWin = !!seen && Date.now() - new Date(seen).getTime() < 24 * 36e5;
+      const tpl = RT.templates[kind === "invite" ? "notify.driver.invite" : "notify.driver.approved"];
+      const lm = inWin ? { type: "text", text: kind === "invite" ? `Hola ${first2} \u{1F44B} Te sumamos como chofer de *SoyTuTaxi*. Cre\xE1 tu acceso a la app de choferes ac\xE1:
+${link}
+
+El link vence en 7 d\xEDas.` : `\xA1Hola ${first2}! \u{1F389} Tu solicitud para manejar con *SoyTuTaxi* fue aprobada. Mand\xE1 tu ubicaci\xF3n \u{1F4CD} a este n\xFAmero para empezar a recibir viajes, o entr\xE1 a la app:
+${link}` } : tpl ? { type: "template", name: tpl.name, language: tpl.language, params: [first2, link] } : null;
+      if (!lm) return json(409, { error: { code: "template_missing" } });
+      const r2 = await line.sender.send(wa, lm);
+      if (r2.error) return json(502, { error: { code: /template|132001|132000/i.test(r2.error) && !inWin ? "template_not_approved" : "send_failed", message: r2.error } });
+      return json(200, { ok: true, mode: inWin ? "text" : "template", via: "driver_line" });
+    }
     const convId = await deps.db.openConversationForNotify(d.operator_id, wa);
     if (!convId) return json(500, { error: { code: "conversation_failed" } });
     const { data: c } = await db.from("wa_conversations").select("wa_id, last_inbound_at").eq("id", convId).maybeSingle();
     const open = !!c?.last_inbound_at && Date.now() - new Date(c.last_inbound_at).getTime() < 24 * 36e5;
-    const first2 = String(d.full_name).split(" ")[0];
     let m;
     if (open) {
       m = { type: "text", text: kind === "invite" ? `Hola ${first2} \u{1F44B} Te sumamos como chofer de *SoyTuTaxi*. Cre\xE1 tu acceso a la app de choferes ac\xE1:
