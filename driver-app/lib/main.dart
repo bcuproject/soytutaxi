@@ -219,7 +219,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     });
     if (r != null && r.statusCode < 300) {
       lastSentFix = p.timestamp;
-      tellPage({'sentAt': DateTime.now().toUtc().toIso8601String(), 'accuracy': p.accuracy, 'error': null});
+      tellPage({'sentAt': DateTime.now().toUtc().toIso8601String(), 'accuracy': p.accuracy, 'lat': p.latitude, 'lng': p.longitude, 'heading': p.heading, 'error': null});
     } else if (r != null && r.statusCode == 401) {
       tellPage({'error': 'Abrí la app para renovar la sesión.'});
       if (life != AppLifecycleState.resumed) {

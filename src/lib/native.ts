@@ -15,7 +15,7 @@ export function postNative(msg: Record<string, unknown>) {
   try { nativeChannel()?.postMessage(JSON.stringify(msg)); } catch { /* app closed the channel */ }
 }
 
-export interface NativeLocationStatus { sentAt?: string | null; accuracy?: number | null; error?: string | null }
+export interface NativeLocationStatus { sentAt?: string | null; accuracy?: number | null; lat?: number; lng?: number; heading?: number | null; error?: string | null }
 
 /** Location status pushed by the app (window.dispatchEvent(new CustomEvent("stt-native-location", { detail }))). */
 export function onNativeLocation(cb: (s: NativeLocationStatus) => void): () => void {

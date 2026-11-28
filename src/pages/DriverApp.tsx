@@ -1,9 +1,12 @@
 // Driver app (installable web app). Spanish-first, built for a phone in a dashboard mount.
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+// The map engine is big: load it only when the driver screen shows.
+const TripMap = lazy(() => import("../components/TripMap").then((m) => ({ default: m.TripMap })));
 import type { TripStage } from "@shared/domain/types.ts";
 import { Badge, Button, Field, Input, Logo } from "../components/ui";
 import { Radio } from "../components/Radio";
 import { FlightsPanel } from "../components/FlightsPanel";
+
 import { backend, CommandError, type DriverJob, type DriverMe, type DriverOffer, type DriverStatement, type JobBoard, type StaffSession } from "../lib/backend";
 import { inNativeApp, onNativeLocation, postNative } from "../lib/native";
 import { StaffLangSwitch } from "../lib/staffLang";
@@ -183,6 +186,7 @@ function Driver({ onSignOut }: { onSignOut: () => void }) {
       <main className="flex-1 px-4 pb-28 pt-4">
         {tab === "jobs" && (
           <>
+            <Suspense fallback={<div className="mb-3 h-[260px] rounded-2xl border border-ink-800 bg-ink-900" />}><TripMap me={gps.pos} job={current ?? null} /></Suspense>
             {current ? <JobCard job={current} now={now} busy={busy} act={act} primary /> : (
               <p className="rounded-2xl border border-ink-800 p-6 text-center text-ink-400">
                 {me.onShift ? "Sin viajes en curso. Las ofertas aparecen en la pestaña Ofertas." : "Iniciá el turno para recibir ofertas."}
@@ -466,6 +470,7 @@ function useLocationSharing(on: boolean) {
   const [sentAt, setSentAt] = useState<string | null>(null);
   const [accuracy, setAccuracy] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [pos, setPos] = useState<{ lat: number; lng: number; heading: number | null } | null>(null);
   const latest = useRef<GeolocationPosition | null>(null);
   const lastSent = useRef<number>(0);
 
@@ -478,6 +483,7 @@ function useLocationSharing(on: boolean) {
       if (st.sentAt !== undefined) setSentAt(st.sentAt ?? null);
       if (st.accuracy !== undefined) setAccuracy(st.accuracy ?? null);
       if (st.error !== undefined) setError(st.error ?? null);
+      if (typeof st.lat === "number" && typeof st.lng === "number") setPos({ lat: st.lat, lng: st.lng, heading: st.heading ?? null });
     });
   }, [on]);
 
@@ -486,7 +492,7 @@ function useLocationSharing(on: boolean) {
     if (!on) { setSentAt(null); setError(null); return; }
     if (!("geolocation" in navigator)) { setError("Este teléfono no tiene GPS disponible."); return; }
     const id = navigator.geolocation.watchPosition(
-      (p) => { latest.current = p; setAccuracy(p.coords.accuracy); setError(null); },
+      (p) => { latest.current = p; setAccuracy(p.coords.accuracy); setError(null); setPos({ lat: p.coords.latitude, lng: p.coords.longitude, heading: p.coords.heading }); },
       (e) => setError(e.code === e.PERMISSION_DENIED ? "Permití la ubicación para aparecer en el mapa." : "Sin señal GPS."),
       { enableHighAccuracy: true, maximumAge: 5_000, timeout: 20_000 },
     );
@@ -522,7 +528,7 @@ function useLocationSharing(on: boolean) {
     };
   }, [on]);
 
-  return { sentAt, accuracy, error };
+  return { sentAt, accuracy, error, pos };
 }
 
 
