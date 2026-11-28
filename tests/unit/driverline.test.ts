@@ -14,7 +14,7 @@ describe("driver line replies", () => {
   it("GPS → available, with the END instruction", async () => {
     const { d, calls } = deps({ known: true, allowed: true, driverId: "d1", name: "Ana Ruiz", wasOnShift: false, onShift: true });
     const r = textOf(await handleDriverLine(msg({ type: "location", location: { lat: -34.58, lng: -58.43 } }), d));
-    expect(calls[0]).toEqual(["5491124892915", "location", -34.58, -58.43]);
+    expect(calls[0]).toEqual(["5491124892915", "location", -34.58, -58.43, undefined]);
     expect(r).toContain("disponible para trabajar");
     expect(r).toContain("Send *END* to stop receiving job offers");
   });

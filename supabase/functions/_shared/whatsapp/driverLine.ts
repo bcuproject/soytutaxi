@@ -6,10 +6,12 @@ import type { InboundMessage, Outbound } from "./meta.ts";
 
 export interface DriverLineState {
   known: boolean; allowed?: boolean; status?: string; driverId?: string; name?: string; wasOnShift?: boolean; onShift?: boolean;
+  /** Testing: this number wasn't a driver and was signed up just now from WhatsApp. */
+  created?: boolean;
 }
 export interface DriverLineDeps {
   /** Records the event for the driver with this WhatsApp number (service-role RPC wa_driver_line). */
-  event(waId: string, event: "location" | "end" | "message", lat?: number, lng?: number): Promise<DriverLineState>;
+  event(waId: string, event: "location" | "end" | "message", lat?: number, lng?: number, name?: string): Promise<DriverLineState>;
   respond(driverId: string, offerId: string, accept: boolean): Promise<{ outcome: string; reference?: string }>;
   appUrl: string;
 }
@@ -27,7 +29,7 @@ export async function handleDriverLine(msg: InboundMessage, deps: DriverLineDeps
   const offer = /^offer:([0-9a-f-]{36}):(a|d)$/.exec(reply);
   const loc = msg.type === "location" && msg.location && Number.isFinite(msg.location.lat) && Number.isFinite(msg.location.lng) ? msg.location : null;
   const event = loc ? "location" : isEnd(msg.text) ? "end" : "message";
-  const st = await deps.event(msg.from, event, loc?.lat, loc?.lng);
+  const st = await deps.event(msg.from, event, loc?.lat, loc?.lng, msg.profileName ?? undefined);
 
   if (!st.known) {
     return [text(`🚕 Este número no está registrado como chofer de SoyTuTaxi.\nAnotate acá y te avisamos cuando te aprobemos: ${app}\n\n` +
@@ -39,6 +41,7 @@ export async function handleDriverLine(msg: InboundMessage, deps: DriverLineDeps
       : "⛔ Tu cuenta de chofer no está activa. Escribile a la central.\n\nYour driver account isn't active. Please contact the office.")];
   }
   const name = first(st.name);
+  const welcome = st.created ? `👋 ¡Bienvenido a SoyTuTaxi${name ? ", " + name : ""}! Ya estás dado de alta como chofer.\n\n` : "";
 
   if (offer && st.driverId) {
     try {
@@ -52,7 +55,7 @@ export async function handleDriverLine(msg: InboundMessage, deps: DriverLineDeps
     }
   }
   if (event === "location") {
-    return [text(`✅ ¡Listo${name ? ", " + name : ""}! Estás *disponible para trabajar*: te mandamos las ofertas de viaje por acá.\n` +
+    return [text(`${welcome}✅ ¡Listo${name ? ", " + name : ""}! Estás *disponible para trabajar*: te mandamos las ofertas de viaje por acá.\n` +
       `Mandá *FIN* cuando quieras dejar de recibir ofertas. Si te movés mucho, mandá tu ubicación 📍 de nuevo.\n\n` +
       `You're *available to work*: job offers will arrive here. Send *END* to stop receiving job offers.`)];
   }
@@ -61,8 +64,8 @@ export async function handleDriverLine(msg: InboundMessage, deps: DriverLineDeps
       ? `⏸️ Listo${name ? ", " + name : ""}: ya no vas a recibir ofertas. Mandá tu ubicación 📍 cuando quieras volver a trabajar.\n\nYou won't receive any more job offers. Send your location 📍 to start again.`
       : "Ya estabas fuera de turno. Mandá tu ubicación 📍 para empezar a trabajar.\n\nYou were already off. Send your location 📍 to start.")];
   }
-  return [text(st.onShift
+  return [text(welcome + (st.onShift
     ? `Estás disponible ✅. Las ofertas llegan por acá. Mandá *FIN* para dejar de recibirlas.\n\nYou're available ✅. Send *END* to stop receiving job offers.`
     : `Para empezar a trabajar mandá tu *ubicación* 📍 (clip 📎 → Ubicación → Enviar tu ubicación actual).\n\n` +
-      `To start working, send your *location* 📍 (📎 → Location → Send your current location).`)];
+      `To start working, send your *location* 📍 (📎 → Location → Send your current location).`))];
 }

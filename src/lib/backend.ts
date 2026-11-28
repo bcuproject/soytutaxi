@@ -69,7 +69,7 @@ export interface MyFlight {
 export type ApprovalStatus = "pending" | "approved" | "suspended" | "rejected";
 export interface AdminDriver {
   id: string; fullName: string; whatsapp: string | null; email: string | null; status: ApprovalStatus; active: boolean;
-  source: "staff" | "signup"; hasLogin: boolean; whatsappVerified: boolean; createdAt: string; reviewedAt: string | null;
+  source: "staff" | "signup" | "whatsapp"; hasLogin: boolean; whatsappVerified: boolean; createdAt: string; reviewedAt: string | null;
   reviewNote: string | null; inviteOpen: boolean;
   vehicle: { id: string; vehicleClass: string; plate: string; description: string | null; maxPassengers: number | null; maxLargeBags: number | null } | null;
 }

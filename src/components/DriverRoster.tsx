@@ -90,6 +90,7 @@ export function DriverRoster() {
                   <div className="font-medium text-white">{d.fullName}</div>
                   <div className="text-xs text-ink-400">{d.whatsapp ?? "sin WhatsApp"}{d.email ? ` · ${d.email}` : ""}</div>
                   {d.source === "signup" && <div className="text-[11px] text-ink-500">Se anotó solo · {fmtDateTime(d.createdAt)}</div>}
+                  {d.source === "whatsapp" && <div className="text-[11px] text-ink-500">Alta por WhatsApp · {fmtDateTime(d.createdAt)}</div>}
                   {d.reviewNote && <div className="text-[11px] text-ink-400">Nota: {d.reviewNote}</div>}
                 </td>
                 <td className="px-3 py-2">

@@ -41,7 +41,7 @@ describe("driver WhatsApp line", () => {
 
   it("only the server can use it", async () => {
     for (const role of ["anon", "authenticated"]) {
-      const ok = (await q("select has_function_privilege($1, 'public.wa_driver_line(uuid, text, text, double precision, double precision)', 'execute') x", [role]))[0].x;
+      const ok = (await q("select has_function_privilege($1, 'public.wa_driver_line(uuid, text, text, double precision, double precision, text)', 'execute') x", [role]))[0].x;
       expect(ok).toBe(false);
     }
   });
@@ -59,5 +59,23 @@ describe("WhatsApp GPS on the dispatch map", () => {
     expect((await q("select map_status from dispatch_driver_board where full_name = 'Mapa Test'"))[0].map_status).toBe("stale");
     await ev("5491155550199", "end");
     expect((await q("select lat, map_status from dispatch_driver_board where full_name = 'Mapa Test'"))[0]).toEqual({ lat: null, map_status: "off" });
+  });
+});
+
+describe("open driver line (testing: no registration)", () => {
+  it("an unknown number becomes an approved driver with a vehicle; under review gets approved; suspended stays out", async () => {
+    await q("update policies set config = config || '{\"whatsapp_driver_open\": true}'::jsonb where operator_id = $1", [OP]);
+    const r = (await q("select public.wa_driver_line($1, $2, 'location', -34.6, -58.4, 'Juan Pérez') r", [OP, "5491166667777"]))[0].r;
+    expect(r).toMatchObject({ known: true, allowed: true, created: true, name: "Juan Pérez", onShift: true });
+    const [d] = await q("select approval_status, source, whatsapp_e164, app.driver_vehicle_at(id, now() + interval '1 day') is not null has_vehicle from drivers where id = $1", [r.driverId]);
+    expect(d).toEqual({ approval_status: "approved", source: "whatsapp", whatsapp_e164: "+5491166667777", has_vehicle: true });
+    // Second message: same driver, not created again.
+    expect(await ev("5491166667777", "end")).toMatchObject({ created: false, onShift: false });
+    // Someone still under review → approved; suspended → still blocked.
+    await q(`insert into drivers (operator_id, full_name, whatsapp_e164, approval_status, active) values ($1, 'Rev', '+5491166660001', 'pending', true), ($1, 'Sus', '+5491166660002', 'suspended', true)`, [OP]);
+    expect(await ev("5491166660001", "location", -34.6, -58.4)).toMatchObject({ allowed: true, onShift: true });
+    expect(await ev("5491166660002", "location", -34.6, -58.4)).toMatchObject({ allowed: false, status: "suspended" });
+    await q("update policies set config = config - 'whatsapp_driver_open' where operator_id = $1", [OP]);
+    expect(await ev("5491166669999", "location", -34.6, -58.4)).toEqual({ known: false });       // switch off → as before
   });
 });

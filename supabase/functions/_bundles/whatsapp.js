@@ -2223,7 +2223,7 @@ async function handleDriverLine(msg, deps2) {
   const offer = /^offer:([0-9a-f-]{36}):(a|d)$/.exec(reply);
   const loc = msg.type === "location" && msg.location && Number.isFinite(msg.location.lat) && Number.isFinite(msg.location.lng) ? msg.location : null;
   const event = loc ? "location" : isEnd(msg.text) ? "end" : "message";
-  const st = await deps2.event(msg.from, event, loc?.lat, loc?.lng);
+  const st = await deps2.event(msg.from, event, loc?.lat, loc?.lng, msg.profileName ?? void 0);
   if (!st.known) {
     return [text(`\u{1F695} Este n\xFAmero no est\xE1 registrado como chofer de SoyTuTaxi.
 Anotate ac\xE1 y te avisamos cuando te aprobemos: ${app}
@@ -2234,6 +2234,9 @@ This number isn't registered as a SoyTuTaxi driver. Sign up here: ${app}`)];
     return [text(st.status === "pending" ? "\u23F3 Tu solicitud de chofer todav\xEDa est\xE1 en revisi\xF3n. Te avisamos por WhatsApp cuando te aprueben.\n\nYour driver application is still under review." : "\u26D4 Tu cuenta de chofer no est\xE1 activa. Escribile a la central.\n\nYour driver account isn't active. Please contact the office.")];
   }
   const name = first(st.name);
+  const welcome = st.created ? `\u{1F44B} \xA1Bienvenido a SoyTuTaxi${name ? ", " + name : ""}! Ya est\xE1s dado de alta como chofer.
+
+` : "";
   if (offer && st.driverId) {
     try {
       const r = await deps2.respond(st.driverId, offer[1], offer[2] === "a");
@@ -2245,7 +2248,7 @@ The trip is yours!` : r.outcome === "declined" ? "Listo, rechazaste la oferta. /
     }
   }
   if (event === "location") {
-    return [text(`\u2705 \xA1Listo${name ? ", " + name : ""}! Est\xE1s *disponible para trabajar*: te mandamos las ofertas de viaje por ac\xE1.
+    return [text(`${welcome}\u2705 \xA1Listo${name ? ", " + name : ""}! Est\xE1s *disponible para trabajar*: te mandamos las ofertas de viaje por ac\xE1.
 Mand\xE1 *FIN* cuando quieras dejar de recibir ofertas. Si te mov\xE9s mucho, mand\xE1 tu ubicaci\xF3n \u{1F4CD} de nuevo.
 
 You're *available to work*: job offers will arrive here. Send *END* to stop receiving job offers.`)];
@@ -2255,11 +2258,11 @@ You're *available to work*: job offers will arrive here. Send *END* to stop rece
 
 You won't receive any more job offers. Send your location \u{1F4CD} to start again.` : "Ya estabas fuera de turno. Mand\xE1 tu ubicaci\xF3n \u{1F4CD} para empezar a trabajar.\n\nYou were already off. Send your location \u{1F4CD} to start.")];
   }
-  return [text(st.onShift ? `Est\xE1s disponible \u2705. Las ofertas llegan por ac\xE1. Mand\xE1 *FIN* para dejar de recibirlas.
+  return [text(welcome + (st.onShift ? `Est\xE1s disponible \u2705. Las ofertas llegan por ac\xE1. Mand\xE1 *FIN* para dejar de recibirlas.
 
 You're available \u2705. Send *END* to stop receiving job offers.` : `Para empezar a trabajar mand\xE1 tu *ubicaci\xF3n* \u{1F4CD} (clip \u{1F4CE} \u2192 Ubicaci\xF3n \u2192 Enviar tu ubicaci\xF3n actual).
 
-To start working, send your *location* \u{1F4CD} (\u{1F4CE} \u2192 Location \u2192 Send your current location).`)];
+To start working, send your *location* \u{1F4CD} (\u{1F4CE} \u2192 Location \u2192 Send your current location).`))];
 }
 
 // supabase/functions/_shared/whatsapp/copy.ts
@@ -3903,7 +3906,7 @@ async function processWebhook(parsed, deps2) {
       }
       try {
         const replies = await handleDriverLine(msg, {
-          event: (wa, ev, lat, lng) => deps2.db.driverLineEvent(cfg2.operatorId, wa, ev, lat, lng),
+          event: (wa, ev, lat, lng, name) => deps2.db.driverLineEvent(cfg2.operatorId, wa, ev, lat, lng, name),
           respond: (d, o, a) => deps2.db.driverRespond(d, o, a),
           appUrl: deps2.publicAppUrl
         });
@@ -4225,7 +4228,7 @@ var waDb = {
   inboxDone: (key) => rpc("wa_inbox_done", { p_event_key: key }),
   bookingsForPhone: (op, phone) => rpc("wa_bookings_for_phone", { p_operator: op, p_phone: phone }),
   driverRespond: (d, o, a) => rpc("wa_driver_respond", { p_driver: d, p_offer: o, p_accept: a }),
-  driverLineEvent: (op, wa, ev, lat, lng) => rpc("wa_driver_line", { p_operator: op, p_wa: wa, p_event: ev, p_lat: lat ?? null, p_lng: lng ?? null }),
+  driverLineEvent: (op, wa, ev, lat, lng, name) => rpc("wa_driver_line", { p_operator: op, p_wa: wa, p_event: ev, p_lat: lat ?? null, p_lng: lng ?? null, p_name: name ?? null }),
   driverLineSeen: (op, wa) => rpc("wa_driver_line_seen", { p_operator: op, p_wa: wa }),
   customerContext: (op, phone) => rpc("wa_customer_context", { p_operator: op, p_phone: phone }),
   callTranscript: (id, t) => rpc("wa_call_transcript", { p_call_id: id, p_transcript: t }),

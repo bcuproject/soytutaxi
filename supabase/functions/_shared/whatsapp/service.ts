@@ -41,7 +41,7 @@ export interface WaDb {
   outboxClaim(limit: number): Promise<OutboxJob[]>;
   outboxFinish(jobId: string, ok: boolean, error: string | null, final: boolean): Promise<void>;
   notificationContext(kind: string, payload: Record<string, unknown>): Promise<NotificationContext | null>;
-  driverLineEvent?(operatorId: string, waId: string, event: "location" | "end" | "message", lat?: number, lng?: number): Promise<DriverLineState>;
+  driverLineEvent?(operatorId: string, waId: string, event: "location" | "end" | "message", lat?: number, lng?: number, name?: string): Promise<DriverLineState>;
   driverLineSeen?(operatorId: string, waId: string): Promise<string | null>;
   callIncoming(operatorId: string, callId: string, waId: string, name: string | null, sdp: string): Promise<string | null>;
   callTerminated(callId: string, status: string, duration: number | null, error: string | null): Promise<void>;
@@ -117,7 +117,7 @@ export async function processWebhook(parsed: ParsedWebhook, deps: ServiceDeps): 
       if (!(await deps.db.inboxClaim(cfg!.operatorId, `dl:${msg.id}`))) { skipped++; continue; }
       try {
         const replies = await handleDriverLine(msg, {
-          event: (wa, ev, lat, lng) => deps.db.driverLineEvent!(cfg!.operatorId, wa, ev, lat, lng),
+          event: (wa, ev, lat, lng, name) => deps.db.driverLineEvent!(cfg!.operatorId, wa, ev, lat, lng, name),
           respond: (d, o, a) => deps.db.driverRespond(d, o, a),
           appUrl: deps.publicAppUrl,
         });
