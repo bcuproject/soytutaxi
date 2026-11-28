@@ -3976,12 +3976,13 @@ async function handleOne(msg, cfg, deps2) {
       await deps2.db.recordMessage(row.id, "in", msg.id, msg.rawType, sanitize(msg), inboundPreview(msg), "received");
     }
     if (row.handoff_owner) return;
+    const kind = deps2.driverLine && row.kind === "driver" && !/^offer:/.test(String(msg.replyId ?? "")) ? "passenger" : row.kind;
     const conv = {
       id: row.id,
       operatorId: row.operator_id,
       waId: row.wa_id,
       profileName: row.profile_name,
-      kind: row.kind,
+      kind,
       driverId: row.driver_id,
       locale: row.locale,
       step: row.step ?? "menu",

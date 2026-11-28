@@ -187,8 +187,11 @@ async function handleOne(msg: InboundMessage, cfg: OperatorConfig, deps: Service
     }
     if (row.handoff_owner) return;   // a person is answering: the bot stays quiet
 
+    // With a separate driver line, the passengers' number treats everyone as a passenger (a driver can book a
+    // trip too); only answers to an old offer sent from this number still reach the driver handling.
+    const kind = deps.driverLine && row.kind === "driver" && !/^offer:/.test(String(msg.replyId ?? "")) ? "passenger" : row.kind;
     const conv: ConversationState = {
-      id: row.id, operatorId: row.operator_id, waId: row.wa_id, profileName: row.profile_name, kind: row.kind,
+      id: row.id, operatorId: row.operator_id, waId: row.wa_id, profileName: row.profile_name, kind,
       driverId: row.driver_id, locale: row.locale, step: (row.step as Step) ?? "menu", draft: row.draft ?? {},
     };
     const r = await handleMessage(conv, msg, {

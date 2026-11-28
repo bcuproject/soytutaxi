@@ -481,3 +481,13 @@ describe("Driver line (database)", () => {
   });
 });
 
+describe("Passengers' number with a driver line", () => {
+  it("a registered driver who writes to the passengers' number gets the booking flow, not the driver reply", async () => {
+    const d = { ...deps, driverLine: { phoneId: "DRV", sender: { async send() { return { id: "x" }; } } as Sender } };
+    await processWebhook(hook({ type: "text", text: "Quiero hacer una reserva" }, "5491100000005", "Javier"), d);
+    expect(lastText()).not.toContain("Las ofertas de viajes te llegan por acá");
+    const all = sent.slice(-2).map((x) => JSON.stringify(x.m)).join(" ");
+    expect(all).toMatch(/aeropuerto|airport/i);
+  });
+});
+
