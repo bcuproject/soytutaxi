@@ -19,6 +19,7 @@ interface MemQuote extends QuoteRow {
 
 export interface MemBooking {
   id: string;
+  referralCode?: string | null;   // hotel QR code it was booked from (demo)
   reference: string;
   source: BookingSource;
   quoteId: string;
@@ -127,6 +128,10 @@ export interface DispatchRow {
   accountName?: string | null;
   accountRef?: string | null;
 }
+
+/** Demo hotel for the QR booking page (/h/demohotel1). */
+export const DEMO_HOTELS = [{ code: "demohotel1", name: "Hotel Alvear (demo)", kind: "hotel", address: "Av. Alvear 1891, Recoleta",
+  zoneCode: "recoleta", lat: -34.5875, lng: -58.3895 }];
 
 let seq = 0;
 const uuid = () => (typeof globalThis.crypto?.randomUUID === "function" ? crypto.randomUUID() : `00000000-0000-4000-8000-${(++seq).toString(16).padStart(12, "0")}`);
@@ -262,6 +267,17 @@ export class MemoryStore implements Store {
 
   async resolveActor(bearer: string) {
     return this.actors.get(bearer) ?? null;
+  }
+
+  async hotelByCode(code: string) {
+    return DEMO_HOTELS.find((h) => h.code === code.toLowerCase()) ?? null;
+  }
+
+  async tagReferral(bookingId: string, code: string) {
+    const b = this.bookings.get(bookingId);
+    if (!b || !DEMO_HOTELS.some((h) => h.code === code.toLowerCase())) return false;
+    b.referralCode = code.toLowerCase();
+    return true;
   }
 
   // --- demo-only read model -------------------------------------------------------------------

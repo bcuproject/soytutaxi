@@ -3,6 +3,7 @@
 
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import type { OperatorConfig } from "../domain/types.ts";
+import type { HotelInfo } from "./store.ts";
 import { ApiError, type Actor, type BookingStatusView, type CreateBookingArgs, type QuoteRow, type Store } from "./store.ts";
 import { rowsToConfig } from "./configMapping.ts";
 
@@ -82,6 +83,18 @@ export class SupabaseStore implements Store {
     });
     if (error) throw mapPgError(error);
     return { bookingId: data.booking_id, reference: data.reference, state: data.state, replay: data.replay };
+  }
+
+  async hotelByCode(code: string) {
+    const { data, error } = await this.db.rpc("hotel_by_code", { p_code: code });
+    if (error) throw mapPgError(error);
+    return (data ?? null) as HotelInfo | null;
+  }
+
+  async tagReferral(bookingId: string, code: string) {
+    const { data, error } = await this.db.rpc("booking_set_referral", { p_booking: bookingId, p_code: code });
+    if (error) throw mapPgError(error);
+    return data === true;
   }
 
   async getBookingStatus(reference: string, tokenHash: string) {

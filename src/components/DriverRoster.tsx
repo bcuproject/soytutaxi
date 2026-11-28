@@ -1,5 +1,6 @@
 import { tr } from "../lib/staffLang";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { DriverPrivateForm } from "./DriverPrivateForm";
 import { backend, CommandError, type AdminDriver, type ApprovalStatus, type VehicleClassOption } from "../lib/backend";
 import { cx, fmtDateTime } from "../lib/format";
 import { Badge, Button, Field, Input } from "./ui";
@@ -147,7 +148,7 @@ function DriverForm({ d, classes, onClose, onSaved }: { d: AdminDriver | null; c
     catch (x) { setErr(errText(x)); } finally { setBusy(false); }
   }
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-label={d ? "Editar chofer" : "Nuevo chofer"}>
+    <div className="fixed inset-0 z-40 flex flex-col items-center justify-center overflow-y-auto bg-black/60 p-4" role="dialog" aria-label={d ? "Editar chofer" : "Nuevo chofer"}>
       <form onSubmit={submit} className="w-full max-w-lg rounded-2xl border border-ink-700 bg-ink-950 p-5 shadow-2xl" data-testid="driver-form">
         <h3 className="mb-4 text-lg font-semibold">{d ? `Editar · ${d.fullName}` : "Nuevo chofer"}</h3>
         <div className="grid gap-3 sm:grid-cols-2">
@@ -168,6 +169,12 @@ function DriverForm({ d, classes, onClose, onSaved }: { d: AdminDriver | null; c
           <Button type="submit" disabled={busy} data-testid="driver-save">{busy ? "Guardando…" : d ? "Guardar" : "Crear chofer"}</Button>
         </div>
       </form>
+      {d && (
+          <details className="mt-3 w-full max-w-lg rounded-2xl border border-ink-700 bg-ink-950 px-5 py-3" data-testid="admin-private">
+            <summary className="cursor-pointer text-sm font-semibold">🏠 Domicilio y contacto de emergencia <span className="text-xs font-normal text-ink-500">(solo administración)</span></summary>
+            <div className="mt-3"><DriverPrivateForm compact load={() => backend.adminDriverPrivate(d.id)} save={(p) => backend.adminSaveDriverPrivate(d.id, p)} /></div>
+          </details>
+        )}
     </div>
   );
 }

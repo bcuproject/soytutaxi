@@ -333,5 +333,23 @@ await page.goto(`${BASE}/conexion`, { waitUntil: "networkidle0" });
 await page.waitForSelector('[data-testid="bootstrap"]');
 assert(await page.$eval('[data-testid="bootstrap"]', (e) => /código de configuración/i.test(e.innerText)), "/conexion offers the first-admin form");
 
+// Hotel QR booking page + the to-airport pickup-time suggestion from a departure time
+await page.setViewport({ width: 1280, height: 900 });
+await page.goto(`${BASE}/h/demohotel1`, { waitUntil: "networkidle0" });
+await page.waitForSelector('[data-testid="hotel-banner"]');
+assert(await page.$eval('[data-testid="address"]', (e) => e.value.includes("Alvear") && e.readOnly), "hotel QR: pickup fixed at the hotel");
+assert(await page.$eval('[data-testid="zone"]', (e) => e.value === "recoleta" && e.disabled), "hotel QR: zone fixed");
+await page.type('[data-testid="dep-time"]', "0900AM");
+await page.click('[data-testid="dep-suggest"]');
+await page.waitForSelector('[data-testid="dep-result"]');
+const sug = await page.$eval('[data-testid="dep-result"]', (e) => e.innerText);
+assert(/\d{2}:\d{2}/.test(sug) && /(3 h|2 h)/.test(sug), `pickup suggestion shown: ${sug.replace(/\n/g, " / ")}`);
+await page.screenshot({ path: `${SHOTS}/9-hotel-suggest.png`, fullPage: true });
+await page.click('[data-testid="dep-use"]');
+await page.waitForFunction(() => document.querySelector('[data-testid="dep-use"]')?.disabled === true);
+assert(true, "suggested time applied to the pickup");
+await page.goto(`${BASE}/h/nothere123`, { waitUntil: "networkidle0" });
+assert(await page.$eval("body", (b) => /no longer valid|ya no es válido/i.test(b.innerText)), "unknown hotel code falls back to the normal page");
+
 await browser.close();
 console.log("SMOKE PASS");

@@ -96,6 +96,14 @@ export interface Store {
   rateBooking(reference: string, statusTokenHash: string, score: number, comment: string | null): Promise<{ score: number }>;
   /** Resolve a bearer token to a staff actor for the operator, or null. */
   resolveActor(bearer: string, operatorId: string): Promise<Actor | null>;
+  /** Hotel QR code → what the booking page shows (name, address, zone, point), or null. */
+  hotelByCode?(code: string): Promise<HotelInfo | null>;
+  /** Tag a just-made booking with the hotel whose QR code it came from (the guest still pays). */
+  tagReferral?(bookingId: string, code: string): Promise<boolean>;
+}
+
+export interface HotelInfo {
+  code: string; name: string; kind: string; address: string | null; zoneCode: string | null; lat: number | null; lng: number | null;
 }
 
 export interface CancelTerms {

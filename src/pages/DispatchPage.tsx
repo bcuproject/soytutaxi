@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { addDaysLocal, localToUtc, utcToLocalDate } from "@shared/domain/time.ts";
 import type { Driver } from "@shared/domain/types.ts";
 import { Badge, Button, Field, Input, Logo, Select } from "../components/ui";
-import { backend, CommandError, type BoardRow, type DispatchRow, type StaffSession, type TripEvent } from "../lib/backend";
+import { backend, CommandError, type BoardRow, type DispatchRow, type MorningCandidate, type MorningInfo, type StaffSession, type TripEvent } from "../lib/backend";
 import { DriverMap, STATUS_COLOR, STATUS_ES } from "../components/DriverMap";
 import { Radio } from "../components/Radio";
 import { WhatsAppInbox } from "../components/WhatsAppInbox";
@@ -641,6 +641,7 @@ function BookingDrawer({ row: r, drivers, board, onChanged, onClose }: { row: Di
         {r.proposedPickupAt && <PickupProposal r={r} onChanged={onChanged} />}
         <PaymentBox r={r} onChanged={onChanged} />
         <AccountBox r={r} onChanged={onChanged} />
+        {r.state === "needs_driver" && <MorningBox r={r} />}
         <BookingActions r={r} drivers={drivers} board={board} onChanged={onChanged} />
 
         <h3 className="mb-2 mt-6 text-xs font-semibold uppercase tracking-wide text-ink-400">{L.timeline}</h3>
@@ -695,6 +696,40 @@ function WhatsAppConnection() {
 }
 
 /** Bill the trip to a hotel/agency account instead of charging the passenger. */
+/** Early-morning trips: who the allocator picks, by where each driver starts (home or previous drop-off). */
+function MorningBox({ r }: { r: DispatchRow }) {
+  const [m, setM] = useState<MorningInfo | null>(null);
+  useEffect(() => { backend.morningCandidates(r.id).then(setM, () => setM(null)); }, [r.id, r.version]);
+  if (!m || !m.morning) return null;
+  const startLabel = (c: MorningCandidate) => c.start === "home" ? `desde casa${c.area ? ` (${c.area})` : ""}`
+    : c.start === "previous_job" ? `después de otro viaje${c.readyAt ? `, libre ${fmtTime(c.readyAt)}` : ""}` : "sin domicilio cargado";
+  return (
+    <section className="mt-4 rounded-xl border border-indigo-400/30 bg-indigo-500/5 p-3 text-sm" data-testid="morning-box">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <h4 className="font-semibold">🌅 Viaje de madrugada</h4>
+        <span className="text-xs text-ink-400">
+          {!m.enabled ? "Asignación por domicilio apagada"
+            : m.state === "exhausted" ? "Sin chofer de madrugada: pasó a los conectados más cercanos"
+            : new Date(m.opensAt) > new Date() ? `Se ofrece desde ${fmtDateTime(m.opensAt)}`
+            : `Ofreciendo · ronda ${m.rounds}`}
+        </span>
+      </div>
+      <ol className="space-y-1">
+        {m.candidates.map((c) => (
+          <li key={c.driverId} className={cx("flex items-center justify-between gap-2 rounded-lg px-2 py-1", c.offered && "bg-indigo-500/15", !c.feasible && "opacity-50")}>
+            <span><b className="text-white">{c.rank}. {c.name}</b> <span className="text-xs text-ink-400">{startLabel(c)}</span></span>
+            <span className="text-xs tabular-nums text-ink-300">
+              {c.driveMin != null ? `${c.driveMin} min` : "—"}{!c.feasible && " · no llega"}{c.offered && " · ofrecido"}
+            </span>
+          </li>
+        ))}
+        {!m.candidates.length && <li className="text-xs text-ink-400">Ningún chofer libre y habilitado para este horario.</li>}
+      </ol>
+      <p className="mt-2 text-[11px] text-ink-500">Se ofrece de a uno, la noche anterior, al que sale más cerca (su casa o donde termina su viaje anterior). Si no acepta, pasa al siguiente.</p>
+    </section>
+  );
+}
+
 function AccountBox({ r, onChanged }: { r: DispatchRow; onChanged: () => void }) {
   const [accounts, setAccounts] = useState<{ id: string; name: string }[] | null>(null);
   const [pick, setPick] = useState(r.accountId ?? "");

@@ -183,6 +183,13 @@ export interface Backend {
   secretStatus(): Promise<SecretStatus[]>;
   setSecrets(values: Record<string, string>, clear?: string[]): Promise<SecretStatus[]>;
   accounts(): Promise<Account[]>;
+  driverPrivate(): Promise<DriverPrivate>;
+  saveDriverPrivate(p: DriverPrivate): Promise<DriverPrivate>;
+  adminDriverPrivate(driverId: string): Promise<DriverPrivate>;
+  adminSaveDriverPrivate(driverId: string, p: DriverPrivate): Promise<DriverPrivate>;
+  morningCandidates(bookingId: string): Promise<MorningInfo>;
+  hotelQrList(): Promise<HotelQr[]>;
+  hotelQrSet(accountId: string, zoneCode: string | null, lat: number | null, lng: number | null, renew?: boolean): Promise<{ qrCode: string }>;
   saveAccount(a: Partial<Account> & { name: string }): Promise<string>;
   setBookingAccount(bookingId: string, version: number, accountId: string | null, ref?: string | null): Promise<void>;
   generateInvoice(accountId: string, month: string): Promise<string[]>;
@@ -190,6 +197,24 @@ export interface Backend {
   invoice(invoiceId: string): Promise<InvoiceDoc>;
   /** Demo only: make a fake WhatsApp call ring. */
   simulateCall?(): void;
+}
+
+/** Driver's home (their morning start point) and next of kin: admins and the driver only. */
+export interface DriverPrivate {
+  homeAddress?: string | null; homeLat?: number | null; homeLng?: number | null; homeArea?: string | null;
+  kinName?: string | null; kinPhone?: string | null; kinRelation?: string | null; updatedAt?: string | null;
+}
+export interface MorningCandidate {
+  driverId: string; name: string; start: "home" | "previous_job" | "unknown"; area: string | null; driveMin: number | null;
+  readyAt: string | null; slackMin: number | null; feasible: boolean; weekJobs: number; rank: number; offered: boolean;
+}
+export interface MorningInfo {
+  morning: boolean; enabled: boolean; managed: boolean; opensAt: string; state: "offering" | "exhausted" | null; rounds: number;
+  candidates: MorningCandidate[];
+}
+export interface HotelQr {
+  id: string; name: string; qrCode: string | null; zoneCode: string | null; lat: number | null; lng: number | null; address: string | null;
+  referrals30d: number; referralsTotal: number;
 }
 
 export type DocKind = "license" | "professional_license" | "insurance" | "vtv" | "permit" | "other";
@@ -601,6 +626,26 @@ class DemoBackend implements Backend {
       discountPercent: 0, paymentTermsDays: 15, active: true, notes: null, unbilled: [], upcoming: 0, outstanding: [], invoices: [] },
   ];
   async accounts() { return this.demoAccounts; }
+  private demoPrivate: Record<string, DriverPrivate> = {};
+  async driverPrivate() { return this.demoPrivate.me ?? {}; }
+  async saveDriverPrivate(p: DriverPrivate) { return (this.demoPrivate.me = { ...p, homeArea: p.homeLat ? "Palermo" : null, updatedAt: new Date().toISOString() }); }
+  async adminDriverPrivate(id: string) { return this.demoPrivate[id] ?? {}; }
+  async adminSaveDriverPrivate(id: string, p: DriverPrivate) { return (this.demoPrivate[id] = { ...p, homeArea: p.homeLat ? "Palermo" : null, updatedAt: new Date().toISOString() }); }
+  async morningCandidates(): Promise<MorningInfo> {
+    return { morning: true, enabled: true, managed: true, opensAt: new Date().toISOString(), state: "offering", rounds: 1, candidates: [
+      { driverId: "d1", name: "Diego Romero", start: "home", area: "Recoleta", driveMin: 9, readyAt: null, slackMin: null, feasible: true, weekJobs: 1, rank: 1, offered: true },
+      { driverId: "d2", name: "Javier Benítez", start: "home", area: "Belgrano", driveMin: 21, readyAt: null, slackMin: null, feasible: true, weekJobs: 0, rank: 2, offered: false },
+      { driverId: "d3", name: "Martín Gómez", start: "previous_job", area: "Tigre", driveMin: 48, readyAt: new Date().toISOString(), slackMin: -12, feasible: false, weekJobs: 2, rank: 3, offered: false }] };
+  }
+  private demoQr: Record<string, string> = { "acc-1": "demohotel1" };
+  async hotelQrList(): Promise<HotelQr[]> {
+    return this.demoAccounts.map((a) => ({ id: a.id, name: a.name, qrCode: this.demoQr[a.id] ?? null, zoneCode: a.id === "acc-1" ? "recoleta" : null,
+      lat: null, lng: null, address: a.address, referrals30d: a.id === "acc-1" ? 4 : 0, referralsTotal: a.id === "acc-1" ? 11 : 0 }));
+  }
+  async hotelQrSet(id: string, _z: string | null, _la: number | null, _ln: number | null, renew = false) {
+    if (renew || !this.demoQr[id]) this.demoQr[id] = Math.random().toString(36).slice(2, 12).padEnd(10, "0");
+    return { qrCode: this.demoQr[id] };
+  }
   async saveAccount(a: Partial<Account> & { name: string }) {
     const ex = a.id ? this.demoAccounts.find((x) => x.id === a.id) : undefined;
     if (ex) { Object.assign(ex, a); return ex.id; }
@@ -1057,6 +1102,15 @@ class SupabaseBackend implements Backend {
       transferred: !!r.transfer_taken_at, note: r.bot_note, transcript: r.transcript, bookingRef: r.bookings?.reference ?? null }));
   }
   async accounts() { return this.rpc<Account[]>("finance_accounts"); }
+  async driverPrivate() { return this.rpc<DriverPrivate>("driver_private_get"); }
+  async saveDriverPrivate(p: DriverPrivate) { return this.rpc<DriverPrivate>("driver_private_set", { p }); }
+  async adminDriverPrivate(id: string) { return this.rpc<DriverPrivate>("admin_driver_private_get", { p_driver: id }); }
+  async adminSaveDriverPrivate(id: string, p: DriverPrivate) { return this.rpc<DriverPrivate>("admin_driver_private_set", { p_driver: id, p }); }
+  async morningCandidates(id: string) { return this.rpc<MorningInfo>("dispatch_morning_candidates", { p_booking: id }); }
+  async hotelQrList() { return this.rpc<HotelQr[]>("account_qr_list"); }
+  async hotelQrSet(id: string, zoneCode: string | null, lat: number | null, lng: number | null, renew = false) {
+    return this.rpc<{ qrCode: string }>("account_qr_set", { p_account: id, p_zone_code: zoneCode, p_lat: lat, p_lng: lng, p_new: renew });
+  }
   async saveAccount(a: Partial<Account> & { name: string }) {
     return this.rpc<string>("admin_save_account", { p_id: a.id ?? null, p_name: a.name, p_kind: a.kind ?? "hotel", p_tax_id: a.taxId ?? null, p_email: a.email ?? null,
       p_phone: a.phone ?? null, p_address: a.address ?? null, p_discount: a.discountPercent ?? 0, p_terms: a.paymentTermsDays ?? 30, p_active: a.active ?? true, p_notes: a.notes ?? null });

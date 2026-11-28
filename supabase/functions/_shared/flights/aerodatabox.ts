@@ -25,6 +25,18 @@ export interface FlightInfo extends BoardFlight {
 export interface FlightProvider {
   board(iata: string, dir: "arr" | "dep", offsetMinutes: number, durationMinutes: number): Promise<BoardFlight[]>;
   flight(number: string, localDate: string): Promise<FlightInfo[]>;
+  /** A flight leaving `airport` on a local date (for the to-airport pickup suggestion). Optional per provider. */
+  departure?(number: string, airport: string, localDate: string): Promise<DepartureInfo | null>;
+}
+
+export interface DepartureInfo {
+  number: string;
+  airline: string;
+  scheduled: string;            // ISO UTC departure from our airport
+  estimated: string | null;
+  destination: string | null;   // IATA
+  destinationCity: string;
+  terminal: string | null;
 }
 
 const STATUS: Record<string, FlightStatus> = {

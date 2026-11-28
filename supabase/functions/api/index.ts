@@ -7,6 +7,8 @@ import { SupabaseStore } from "../_shared/api/supabaseStore.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { secretSource } from "../_shared/secrets.ts";
 import { googleGeocoder, type Geocoder } from "../_shared/geo/google.ts";
+import { aviationStack } from "../_shared/flights/aviationstack.ts";
+import type { DepartureInfo, FlightProvider } from "../_shared/flights/aerodatabox.ts";
 
 function serviceKey(): string {
   const legacy = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -30,13 +32,33 @@ const statusTokenSecret = Deno.env.get("STATUS_TOKEN_SECRET") ?? `status:${key}`
 // Google Maps key from the dashboard secrets or /conexion (Vault); the geocoder is rebuilt when it changes.
 const SEC = secretSource(createClient(url, key, { auth: { persistSession: false } }), (k) => Deno.env.get(k) ?? "");
 let geoKey = "", geo: Geocoder | null = null;
+// Departure lookups for the pickup suggestion (AviationStack), cached 30 min per flight and day: the page is public.
+let avKey = "", flights: FlightProvider | null = null;
+const depCache = new Map<string, { at: number; v: DepartureInfo | null }>();
+function cachedFlights(p: FlightProvider): FlightProvider {
+  return {
+    ...p,
+    async departure(number, airport, date) {
+      const k = `${number}|${airport}|${date}`;
+      const hit = depCache.get(k);
+      if (hit && Date.now() - hit.at < 30 * 60_000) return hit.v;
+      const v = (await p.departure?.(number, airport, date)) ?? null;
+      if (depCache.size > 500) depCache.clear();
+      depCache.set(k, { at: Date.now(), v });
+      return v;
+    },
+  };
+}
 
 Deno.serve(async (req) => {
   await SEC.refresh();
   const gk = SEC.get("GOOGLE_MAPS_API_KEY");
   if (gk !== geoKey) { geoKey = gk; geo = gk ? googleGeocoder(gk) : null; }
+  const ak = SEC.get("AVIATIONSTACK_API_KEY");
+  if (ak !== avKey) { avKey = ak; flights = ak ? cachedFlights(aviationStack({ key: ak })) : null; depCache.clear(); }
   return handle(req, {
     geocoder: geo,
+    flights: () => flights,
     store,
     statusTokenSecret,
     operatorSlug: Deno.env.get("OPERATOR_SLUG") ?? "soytutaxi",

@@ -7,7 +7,8 @@ import { Badge, Button, Field, Input, Logo } from "../components/ui";
 import { Radio } from "../components/Radio";
 import { FlightsPanel } from "../components/FlightsPanel";
 
-import { backend, CommandError, type DriverJob, type DriverMe, type DriverOffer, type DriverStatement, type JobBoard, type StaffSession } from "../lib/backend";
+import { backend, CommandError, type DriverJob, type DriverMe, type DriverOffer, type DriverPrivate, type DriverStatement, type JobBoard, type StaffSession } from "../lib/backend";
+import { DriverPrivateForm } from "../components/DriverPrivateForm";
 import { inNativeApp, onNativeLocation, postNative } from "../lib/native";
 import { StaffLangSwitch } from "../lib/staffLang";
 import { cx, fmtDateShort, fmtLocalDate, fmtTime, formatMoney } from "../lib/format";
@@ -77,6 +78,9 @@ function Login({ onDone, onSignup }: { onDone: (s: StaffSession) => void; onSign
 
 /** Always the newest build (GitHub release "latest"). */
 export const DRIVER_APK_URL = "https://github.com/bcuproject/soytutaxi/releases/latest/download/soytutaxi-chofer.apk";
+
+const loadPrivate = () => backend.driverPrivate();
+const savePrivate = (p: DriverPrivate) => backend.saveDriverPrivate(p);
 
 export default function DriverApp() {
   const [session, setSession] = useState<StaffSession | null | undefined>(undefined);
@@ -307,6 +311,10 @@ function Driver({ onSignOut }: { onSignOut: () => void }) {
             </div>
             <p className="text-xs text-ink-500">{me.earnings.trips} viaje(s). SoyTuTaxi realiza los pagos a choferes.</p>
             <MyPay />
+            <details className="rounded-2xl border border-ink-800 px-4 py-3" data-testid="my-details">
+              <summary className="cursor-pointer text-sm font-semibold">🏠 Mis datos y contacto de emergencia</summary>
+              <div className="mt-3"><DriverPrivateForm load={loadPrivate} save={savePrivate} /></div>
+            </details>
           </div>
         )}
       </main>

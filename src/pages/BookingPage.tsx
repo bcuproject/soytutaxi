@@ -56,17 +56,30 @@ export interface BookingPageProps {
   source?: "phone" | "staff";
   onDone?: (b: { reference: string; bookingId?: string }) => void;
   backTo?: { path: string; label: string };
+  /** Booked from a hotel's QR code: pickup fixed at the hotel, booking tagged to it. */
+  hotel?: { code: string; name: string; address: string | null; zoneCode: string | null } | null;
 }
 
-export default function BookingPage({ staff = false, embedded = false, prefill, source, onDone, backTo = { path: "/despacho", label: "Volver a despacho" } }: BookingPageProps) {
+interface PickupSuggestion {
+  found: boolean; needTime?: boolean; pickupLocalDate?: string; pickupLocalTime?: string; international?: boolean;
+  checkinMin?: number; driveMin?: number; trafficMin?: number;
+  flight?: { number: string; destination: string | null; destinationCity: string; scheduled: string } | null;
+}
+
+export default function BookingPage({ staff = false, embedded = false, prefill, source, onDone, backTo = { path: "/despacho", label: "Volver a despacho" }, hotel = null }: BookingPageProps) {
   const { t, locale } = useI18n();
   const cfg = useConfig();
   const tomorrow = useMemo(() => addDaysLocal(utcToLocalDate(new Date()), 1), []);
 
-  const [direction, setDirection] = useState<Direction>("from_airport");
+  const [direction, setDirection] = useState<Direction>(hotel ? "to_airport" : "from_airport");
   const [airport, setAirport] = useState("EZE");
-  const [zoneCode, setZoneCode] = useState("");
-  const [placeText, setPlaceText] = useState("");
+  const [zoneCode, setZoneCode] = useState(hotel?.zoneCode ?? "");
+  const [placeText, setPlaceText] = useState(hotel ? [hotel.name, hotel.address].filter(Boolean).join(", ") : "");
+  // to-airport: departure flight → suggested pickup time
+  const [depFlight, setDepFlight] = useState("");
+  const [depTime, setDepTime] = useState("");
+  const [sugg, setSugg] = useState<PickupSuggestion | null>(null);
+  const [suggBusy, setSuggBusy] = useState(false);
   const [date, setDate] = useState(tomorrow);
   const [time, setTime] = useState("10:00");
   const [flight, setFlight] = useState("");
@@ -114,6 +127,20 @@ export default function BookingPage({ staff = false, embedded = false, prefill, 
     } finally { setBusy(false); }
   }
 
+  async function suggest() {
+    setSuggBusy(true); setSugg(null);
+    try {
+      const r = await backend.api<PickupSuggestion>("POST", "/pickup-suggestion", {
+        airport, zoneCode, date, flightDesignator: depFlight || null, departureTime: depTime || null,
+      });
+      setSugg(r);
+      if (r.found && r.flight && !depTime) setDepTime(fmtTime(r.flight.scheduled));
+    } catch (e) {
+      const r = errorsFrom(e, t, leadH);
+      setGeneral(r.general);
+    } finally { setSuggBusy(false); }
+  }
+
   async function submitBooking(ev: FormEvent) {
     ev.preventDefault();
     if (!quote) return;
@@ -121,7 +148,9 @@ export default function BookingPage({ staff = false, embedded = false, prefill, 
     try {
       // Same idempotency key on retry of this exact submission → safe double-click / network retry.
       const b = await backend.api<BookingResponse>("POST", "/bookings", {
-        quoteId: quote.quoteId, contact: { name, phone: phone || null, email: email || null, locale }, paymentMode, notes: notes || null,
+        quoteId: quote.quoteId, contact: { name, phone: phone || null, email: email || null, locale }, paymentMode,
+        notes: [notes, quote.review.direction === "to_airport" && (depFlight || depTime) ? `${t("dep.note")}: ${[depFlight.toUpperCase(), sugg?.flight?.destination, depTime].filter(Boolean).join(" ")}` : ""].filter(Boolean).join(" · ") || null,
+        ...(hotel ? { hotel: hotel.code } : {}),
         flightExceptionReason: staff && quote.review.direction === "from_airport" && !quote.review.flight ? flightException || null : null,
       }, { ...(await authHeaders()), "idempotency-key": idemKey });
       setBooking(b); setStep("done");
@@ -288,6 +317,7 @@ export default function BookingPage({ staff = false, embedded = false, prefill, 
       {!embedded && <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">{staff ? "Nueva reserva (despacho)" : t("form.title")}</h1>}
       {!embedded && <p className="mt-2 max-w-xl text-ink-300">{t("form.subtitle")}</p>}
 
+      {hotel && <p className="mt-6 rounded-2xl border border-cab-500/40 bg-cab-500/10 px-4 py-3 text-sm text-cab-100" data-testid="hotel-banner">🏨 {t("hotel.banner", { name: hotel.name })}</p>}
       <form onSubmit={(e) => { e.preventDefault(); requestQuote(); }} className="mt-8 rounded-3xl border border-ink-700 bg-ink-900/60 p-5 sm:p-7" noValidate>
         <div className="grid grid-cols-2 gap-1 rounded-xl bg-ink-800 p-1" role="tablist">
           {(["from_airport", "to_airport"] as Direction[]).map((d) => (
@@ -314,13 +344,13 @@ export default function BookingPage({ staff = false, embedded = false, prefill, 
 
           <div className="grid gap-5 sm:grid-cols-[1fr_1.4fr]">
             <Field label={t("form.zone")} error={errs.zoneCode}>
-              <Select value={zoneCode} onChange={(e) => setZoneCode(e.target.value)} invalid={!!errs.zoneCode} data-testid="zone">
+              <Select value={zoneCode} onChange={(e) => setZoneCode(e.target.value)} invalid={!!errs.zoneCode} disabled={!!hotel?.zoneCode} data-testid="zone">
                 <option value="">{t("form.zone.placeholder")}</option>
                 {cfg.zones.map((z) => <option key={z.code} value={z.code}>{z.name}</option>)}
               </Select>
             </Field>
             <Field label={t(from ? "form.address.from" : "form.address.to")} hint={t("form.address.hint")} error={errs["place.text"] ?? errs["place.coordinates"]}>
-              <Input value={placeText} onChange={(e) => setPlaceText(e.target.value)} invalid={!!errs["place.text"]} autoComplete="street-address" data-testid="address" />
+              <Input value={placeText} onChange={(e) => setPlaceText(e.target.value)} invalid={!!errs["place.text"]} autoComplete="street-address" readOnly={!!hotel} data-testid="address" />
             </Field>
           </div>
 
@@ -339,6 +369,42 @@ export default function BookingPage({ staff = false, embedded = false, prefill, 
           </div>
           {from && <p className="-mt-3 text-xs text-ink-400">{t("form.flight.hint")}</p>}
           {date && <p className="-mt-2 text-xs text-ink-400">{fmtLocalDate(date, locale)}</p>}
+          {!from && (
+            <div className="rounded-2xl border border-sky-500/30 bg-sky-500/5 p-4" data-testid="departure-box">
+              <p className="text-sm font-semibold text-white">✈️ {t("dep.title")}</p>
+              <p className="mb-3 text-xs text-ink-400">{t("dep.hint")}</p>
+              <div className="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+                <Field label={t("dep.flight")}>
+                  <Input value={depFlight} onChange={(e) => { setDepFlight(e.target.value.toUpperCase()); setSugg(null); }} placeholder="AR1302" data-testid="dep-flight" />
+                </Field>
+                <Field label={t("dep.time")}>
+                  <Input type="time" value={depTime} onChange={(e) => { setDepTime(e.target.value); setSugg(null); }} data-testid="dep-time" />
+                </Field>
+                <Button type="button" variant="outline" disabled={suggBusy || !zoneCode || !date || (!depFlight && !depTime)} onClick={suggest} data-testid="dep-suggest">
+                  {suggBusy ? "…" : t("dep.calc")}
+                </Button>
+              </div>
+              {sugg && !sugg.found && <p className="mt-3 text-sm text-amber-200" role="status">{t("dep.needTime")}</p>}
+              {sugg?.found && (() => {
+                const chosen = sugg.pickupLocalTime === time && sugg.pickupLocalDate === date;
+                return (
+                  <div className="mt-3 rounded-xl bg-ink-950/60 p-3" data-testid="dep-result">
+                    {sugg.flight && <p className="text-xs text-ink-400">{t("dep.found", { flight: sugg.flight.number, city: sugg.flight.destinationCity || sugg.flight.destination || "", time: fmtTime(sugg.flight.scheduled, locale) })}</p>}
+                    <p className="text-base font-semibold text-white">
+                      {sugg.pickupLocalDate === date ? t("dep.suggest", { time: sugg.pickupLocalTime! }) : t("dep.suggestDay", { date: fmtLocalDate(sugg.pickupLocalDate!, locale), time: sugg.pickupLocalTime! })}
+                    </p>
+                    <p className="text-xs text-ink-400">
+                      {[t(sugg.international ? "dep.intl" : "dep.dom"), t("dep.drive", { min: sugg.driveMin! }), sugg.trafficMin ? t("dep.traffic", { min: sugg.trafficMin }) : ""].filter(Boolean).join(" · ")}
+                    </p>
+                    <Button type="button" className="mt-2 py-2 text-sm" disabled={chosen} data-testid="dep-use"
+                      onClick={() => { setDate(sugg.pickupLocalDate!); setTime(sugg.pickupLocalTime!); }}>
+                      {chosen ? t("dep.used") : t("dep.use")}
+                    </Button>
+                  </div>
+                );
+              })()}
+            </div>
+          )}
 
           <div className="grid gap-4 sm:grid-cols-3">
             <Counter label={t("form.passengers")} value={passengers} min={1} max={15} onChange={setPassengers} error={errs.passengers} />

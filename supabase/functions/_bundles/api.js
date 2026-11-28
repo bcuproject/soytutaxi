@@ -438,14 +438,93 @@ function randomId() {
 
 // supabase/functions/_shared/api/store.ts
 var ApiError = class extends Error {
-  constructor(status, code, message, fields, extra) {
+  constructor(status2, code, message, fields, extra) {
     super(message ?? code);
-    this.status = status;
+    this.status = status2;
     this.code = code;
     this.fields = fields;
     this.extra = extra;
   }
 };
+
+// supabase/functions/_shared/domain/pickupSuggest.ts
+var AR_AIRPORTS = /* @__PURE__ */ new Set([
+  "AEP",
+  "EZE",
+  "COR",
+  "MDZ",
+  "BRC",
+  "IGR",
+  "FTE",
+  "USH",
+  "SLA",
+  "TUC",
+  "NQN",
+  "REL",
+  "CRD",
+  "RGL",
+  "MDQ",
+  "BHI",
+  "ROS",
+  "SFN",
+  "PSS",
+  "JUJ",
+  "CTC",
+  "LUQ",
+  "RES",
+  "CNQ",
+  "PRA",
+  "SDE",
+  "VDM",
+  "PMY",
+  "EQS",
+  "AFA",
+  "RCU",
+  "RGA",
+  "UAQ",
+  "IRJ",
+  "RSA",
+  "ESQ",
+  "CPC",
+  "VLG",
+  "SST",
+  "OYA",
+  "CVH",
+  "TDL",
+  "GPO",
+  "LGS",
+  "VME"
+]);
+var DEFAULT_PICKUP_CFG = { checkinDomesticMin: 120, checkinInternationalMin: 180, marginMin: 10, peakExtraPercent: 35 };
+function isPeak(utc, tz) {
+  const local = utcToLocalTime(utc, tz);
+  const day = (/* @__PURE__ */ new Date(`${utcToLocalDate(utc, tz)}T12:00:00Z`)).getUTCDay();
+  if (day === 0 || day === 6) return false;
+  return local >= "07:00" && local < "10:00" || local >= "17:00" && local < "20:00";
+}
+function suggestPickup(departureAt, international, driveMin, cfg = DEFAULT_PICKUP_CFG, tz) {
+  const checkinMin = international ? cfg.checkinInternationalMin : cfg.checkinDomesticMin;
+  const arriveBy = departureAt.getTime() - checkinMin * 6e4;
+  const plain = new Date(arriveBy - (driveMin + cfg.marginMin) * 6e4);
+  const trafficMin = isPeak(plain, tz) || isPeak(new Date(arriveBy), tz) ? Math.ceil(driveMin * cfg.peakExtraPercent / 100 / 5) * 5 : 0;
+  let pickup = arriveBy - (driveMin + trafficMin + cfg.marginMin) * 6e4;
+  pickup = Math.floor(pickup / 3e5) * 3e5;
+  const at = new Date(pickup);
+  return {
+    pickupAt: at.toISOString(),
+    pickupLocalDate: utcToLocalDate(at, tz),
+    pickupLocalTime: utcToLocalTime(at, tz),
+    departureAt: departureAt.toISOString(),
+    international,
+    checkinMin,
+    driveMin,
+    trafficMin,
+    marginMin: cfg.marginMin
+  };
+}
+function departureFromLocal(date, time, tz) {
+  return localToUtc(date, time, tz);
+}
 
 // supabase/functions/_shared/api/handler.ts
 var RateLimiter = class {
@@ -481,8 +560,8 @@ function cors(req, ctx) {
     vary: "origin"
   };
 }
-function json(status, body, headers) {
-  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", ...headers } });
+function json(status2, body, headers) {
+  return new Response(JSON.stringify(body), { status: status2, headers: { "content-type": "application/json; charset=utf-8", ...headers } });
 }
 async function readJson(req) {
   const ct = req.headers.get("content-type") ?? "";
@@ -603,6 +682,56 @@ async function postQuote(req, ctx, now) {
     isDemo: cfg.demoMode || cfg.policy.isDemo
   };
 }
+async function postPickupSuggestion(req, ctx, now) {
+  const body = await readJson(req);
+  const cfg = await loadCfg(ctx);
+  const airport = cfg.airports.find((a) => a.iata === String(body.airport ?? "").toUpperCase() && a.active);
+  if (!airport) throw new ApiError(422, "invalid_airport");
+  const zone = cfg.zones.find((z) => z.code === String(body.zoneCode ?? "") && z.active) ?? null;
+  const date = String(body.date ?? "");
+  if (!isValidLocalDate(date)) throw new ApiError(422, "invalid_date");
+  const flightNo = typeof body.flightDesignator === "string" ? body.flightDesignator.toUpperCase().replace(/\s+/g, "") : "";
+  let departure = null, international = typeof body.international === "boolean" ? body.international : null;
+  let flight = null;
+  if (flightNo && /^[A-Z0-9]{2}\d{1,4}[A-Z]?$/.test(flightNo)) {
+    const p = ctx.flights?.() ?? null;
+    if (p?.departure) {
+      const d = await p.departure(flightNo, airport.iata, date).catch(() => null);
+      if (d) {
+        departure = new Date(d.estimated ?? d.scheduled);
+        if (d.destination) international = !AR_AIRPORTS.has(d.destination.toUpperCase());
+        flight = {
+          number: d.number,
+          airline: d.airline,
+          destination: d.destination,
+          destinationCity: d.destinationCity,
+          terminal: d.terminal,
+          scheduled: d.scheduled,
+          estimated: d.estimated
+        };
+      }
+    }
+  }
+  if (!departure) {
+    const time = String(body.departureTime ?? "");
+    if (!isValidLocalTime(time)) {
+      return { found: false, needTime: true, flightLookup: !!ctx.flights?.()?.departure };
+    }
+    departure = departureFromLocal(date, time, cfg.timezone);
+  }
+  if (departure.getTime() < now.getTime()) throw new ApiError(422, "departure_in_past");
+  if (international === null) international = airport.iata === "EZE";
+  const rules = cfg.fareRules.filter((r) => r.active && r.direction === "to_airport" && r.airportId === airport.id && (r.zoneId === (zone?.id ?? null) || r.zoneId === null));
+  const driveMin = rules.length ? Math.max(...rules.map((r) => r.estDurationMin)) : 60;
+  const pc = cfg.policy.config;
+  const pcfg = {
+    checkinDomesticMin: Number(pc.checkin_domestic_minutes ?? DEFAULT_PICKUP_CFG.checkinDomesticMin),
+    checkinInternationalMin: Number(pc.checkin_international_minutes ?? DEFAULT_PICKUP_CFG.checkinInternationalMin),
+    marginMin: Number(pc.pickup_margin_minutes ?? DEFAULT_PICKUP_CFG.marginMin),
+    peakExtraPercent: Number(pc.peak_traffic_percent ?? DEFAULT_PICKUP_CFG.peakExtraPercent)
+  };
+  return { found: true, flight, ...suggestPickup(departure, international, driveMin, pcfg, cfg.timezone) };
+}
 async function postBooking(req, ctx, requestId) {
   const session = requireSession(req);
   const idempotencyKey = req.headers.get("idempotency-key") ?? "";
@@ -647,6 +776,10 @@ async function postBooking(req, ctx, requestId) {
     flightExceptionReason,
     requestId
   });
+  const hotel = typeof body.hotel === "string" && /^[a-z0-9]{6,24}$/i.test(body.hotel) ? body.hotel : null;
+  if (hotel && !result.replay && result.bookingId && ctx.store.tagReferral) {
+    await ctx.store.tagReferral(result.bookingId, hotel).catch(() => false);
+  }
   const statusUrl = `${ctx.publicAppUrl.replace(/\/$/, "")}/reserva/${result.reference}?t=${token}`;
   return {
     status: result.replay ? 200 : 201,
@@ -676,6 +809,13 @@ async function handle(req, ctx) {
     }
     if (req.method === "GET" && path === "/config") return json(200, await getConfig(ctx), headers);
     if (req.method === "POST" && path === "/quotes") return json(201, await postQuote(req, ctx, now), headers);
+    if (req.method === "POST" && path === "/pickup-suggestion") return json(200, await postPickupSuggestion(req, ctx, now), headers);
+    const hm = /^\/hotels\/([A-Za-z0-9]{6,24})$/.exec(path);
+    if (req.method === "GET" && hm) {
+      const h = ctx.store.hotelByCode ? await ctx.store.hotelByCode(hm[1].toLowerCase()) : null;
+      if (!h) throw new ApiError(404, "hotel_not_found");
+      return json(200, h, headers);
+    }
     if (req.method === "POST" && path === "/bookings") {
       const r = await postBooking(req, ctx, requestId);
       return json(r.status, r.body, headers);
@@ -844,6 +984,16 @@ var SupabaseStore = class {
     if (error) throw mapPgError(error);
     return { bookingId: data.booking_id, reference: data.reference, state: data.state, replay: data.replay };
   }
+  async hotelByCode(code) {
+    const { data, error } = await this.db.rpc("hotel_by_code", { p_code: code });
+    if (error) throw mapPgError(error);
+    return data ?? null;
+  }
+  async tagReferral(bookingId, code) {
+    const { data, error } = await this.db.rpc("booking_set_referral", { p_booking: bookingId, p_code: code });
+    if (error) throw mapPgError(error);
+    return data === true;
+  }
   async getBookingStatus(reference, tokenHash) {
     const { data, error } = await this.db.rpc("get_booking_status", { p_reference: reference, p_status_token_hash: tokenHash });
     if (error) throw mapPgError(error);
@@ -874,8 +1024,8 @@ var SupabaseStore = class {
 };
 function mapPgError(e) {
   if (e.code === "P0001" && e.message) {
-    const status = Number(e.details) || 422;
-    return new ApiError(status, e.message, e.hint ?? e.message);
+    const status2 = Number(e.details) || 422;
+    return new ApiError(status2, e.message, e.hint ?? e.message);
   }
   if (e.code === "23P01") return new ApiError(409, "schedule_conflict", "Driver or vehicle already has an overlapping job.");
   return new Error(`db_error:${e.code ?? "unknown"}`);
@@ -904,6 +1054,143 @@ function secretSource(db, env, ttlMs = 3e4) {
   };
 }
 
+// supabase/functions/_shared/flights/aviationstack.ts
+function localWallToUtc(stamp, tz) {
+  if (!stamp) return null;
+  const m = String(stamp).match(/^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)(?::(\d\d))?/);
+  if (!m) return null;
+  const wall = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] ?? 0));
+  if (!tz) return new Date(wall).toISOString();
+  try {
+    const f = new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    const off = (t2) => {
+      const p = Object.fromEntries(f.formatToParts(new Date(t2)).map((x) => [x.type, x.value]));
+      return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - t2;
+    };
+    let t = wall - off(wall);
+    t = wall - off(t);
+    return new Date(t).toISOString();
+  } catch {
+    return new Date(wall).toISOString();
+  }
+}
+var localDate = (stamp) => String(stamp ?? "").slice(0, 10);
+function status(f, side) {
+  const s = String(f?.flight_status ?? "");
+  const leg = side === "arr" ? f?.arrival : f?.departure;
+  if (s === "cancelled") return "cancelled";
+  if (s === "diverted") return "diverted";
+  if (s === "landed") return side === "arr" ? "landed" : "departed";
+  if (s === "active") return side === "arr" ? "en_route" : "departed";
+  if (s === "scheduled") return (leg?.delay ?? 0) >= 15 ? "delayed" : "scheduled";
+  return "unknown";
+}
+function normaliseAs(f, side) {
+  const leg = side === "arr" ? f?.arrival : f?.departure;
+  const far = side === "arr" ? f?.departure : f?.arrival;
+  const scheduled = localWallToUtc(leg?.scheduled, leg?.timezone);
+  const code = f?.flight?.iata ?? (f?.airline?.iata && f?.flight?.number ? `${f.airline.iata}${f.flight.number}` : null);
+  if (!code || !scheduled) return null;
+  const estimated = localWallToUtc(leg?.estimated_runway ?? leg?.estimated, leg?.timezone);
+  const actual = localWallToUtc(leg?.actual_runway ?? leg?.actual, leg?.timezone);
+  const pretty = String(code).toUpperCase().replace(/^([A-Z0-9]{2})(\d+[A-Z]?)$/, "$1 $2");
+  return {
+    number: pretty,
+    airline: String(f?.airline?.name ?? "").trim(),
+    other: { iata: far?.iata ?? null, city: String(far?.airport ?? "") },
+    scheduled,
+    estimated: estimated && estimated !== scheduled ? estimated : null,
+    actual,
+    status: status(f, side),
+    terminal: leg?.terminal ?? null,
+    gate: leg?.gate ?? null,
+    belt: side === "arr" ? leg?.baggage ?? null : null
+  };
+}
+function parseBoardAs(body, dir, from, to) {
+  const seen = /* @__PURE__ */ new Set();
+  return (body?.data ?? []).filter((f) => !f?.flight?.codeshared).map((f) => normaliseAs(f, dir)).filter((x) => {
+    if (!x) return false;
+    const t = new Date(x.estimated ?? x.scheduled).getTime();
+    const k = `${x.number}|${x.scheduled}`;
+    if (t < from || t > to || seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  }).sort((a, b) => a.scheduled.localeCompare(b.scheduled));
+}
+function parseFlightAs(body, wantDate) {
+  return (body?.data ?? []).map((f) => {
+    const n = normaliseAs(f, "arr");
+    if (!n) return null;
+    return { ...n, airport: f?.arrival?.iata ?? "", date: localDate(f?.arrival?.scheduled) || f?.flight_date || "" };
+  }).filter((x) => !!x && (!wantDate || x.date === wantDate));
+}
+function parseDepartureAs(body, airport, wantDate) {
+  for (const f of body?.data ?? []) {
+    if (String(f?.departure?.iata ?? "").toUpperCase() !== airport.toUpperCase()) continue;
+    if (wantDate && localDate(f?.departure?.scheduled) !== wantDate) continue;
+    const n = normaliseAs(f, "dep");
+    if (!n) continue;
+    return {
+      number: n.number,
+      airline: n.airline,
+      scheduled: n.scheduled,
+      estimated: n.estimated,
+      destination: f?.arrival?.iata ?? null,
+      destinationCity: String(f?.arrival?.airport ?? ""),
+      terminal: n.terminal
+    };
+  }
+  return null;
+}
+function aviationStack(cfg, fetchImpl = fetch, now = () => Date.now()) {
+  let scheme = "https";
+  async function get(path, params) {
+    const q = new URLSearchParams({ access_key: cfg.key, ...params });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const r = await fetchImpl(`${scheme}://api.aviationstack.com/v1/${path}?${q}`, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(1e4) });
+      const body = await r.json().catch(() => null);
+      const code = body?.error?.code;
+      if (code === "https_access_restricted" && scheme === "https") {
+        scheme = "http";
+        continue;
+      }
+      if (code) throw new Error(`flights_provider_${code}`);
+      if (!r.ok) throw new Error(`flights_provider_${r.status}`);
+      return body;
+    }
+    throw new Error("flights_provider_unreachable");
+  }
+  return {
+    async board(iata, dir, offsetMinutes, durationMinutes) {
+      const body = await get("flights", { [dir === "arr" ? "arr_iata" : "dep_iata"]: iata.toUpperCase(), limit: "100" });
+      const from = now() + offsetMinutes * 6e4, to = from + durationMinutes * 6e4;
+      return parseBoardAs(body, dir, from, to);
+    },
+    async flight(number, date) {
+      const code = number.toUpperCase().replace(/\s+/g, "");
+      const body = await get("flights", { flight_iata: code, limit: "10" });
+      const hit = parseFlightAs(body, date);
+      if (hit.length) return hit;
+      try {
+        return parseFlightAs(await get("flights", { flight_iata: code, flight_date: date, limit: "10" }), date);
+      } catch {
+        return [];
+      }
+    },
+    async departure(number, airport, date) {
+      const code = number.toUpperCase().replace(/\s+/g, "");
+      const hit = parseDepartureAs(await get("flights", { flight_iata: code, limit: "10" }), airport, date);
+      if (hit) return hit;
+      try {
+        return parseDepartureAs(await get("flights", { flight_iata: code, flight_date: date, limit: "10" }), airport, date);
+      } catch {
+        return null;
+      }
+    }
+  };
+}
+
 // supabase/functions/api/index.ts
 function serviceKey() {
   const legacy = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -924,6 +1211,23 @@ var statusTokenSecret = Deno.env.get("STATUS_TOKEN_SECRET") ?? `status:${key}`;
 var SEC = secretSource(createClient2(url, key, { auth: { persistSession: false } }), (k) => Deno.env.get(k) ?? "");
 var geoKey = "";
 var geo = null;
+var avKey = "";
+var flights = null;
+var depCache = /* @__PURE__ */ new Map();
+function cachedFlights(p) {
+  return {
+    ...p,
+    async departure(number, airport, date) {
+      const k = `${number}|${airport}|${date}`;
+      const hit = depCache.get(k);
+      if (hit && Date.now() - hit.at < 30 * 6e4) return hit.v;
+      const v = await p.departure?.(number, airport, date) ?? null;
+      if (depCache.size > 500) depCache.clear();
+      depCache.set(k, { at: Date.now(), v });
+      return v;
+    }
+  };
+}
 Deno.serve(async (req) => {
   await SEC.refresh();
   const gk = SEC.get("GOOGLE_MAPS_API_KEY");
@@ -931,8 +1235,15 @@ Deno.serve(async (req) => {
     geoKey = gk;
     geo = gk ? googleGeocoder(gk) : null;
   }
+  const ak = SEC.get("AVIATIONSTACK_API_KEY");
+  if (ak !== avKey) {
+    avKey = ak;
+    flights = ak ? cachedFlights(aviationStack({ key: ak })) : null;
+    depCache.clear();
+  }
   return handle(req, {
     geocoder: geo,
+    flights: () => flights,
     store,
     statusTokenSecret,
     operatorSlug: Deno.env.get("OPERATOR_SLUG") ?? "soytutaxi",

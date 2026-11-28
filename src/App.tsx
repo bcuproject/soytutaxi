@@ -12,6 +12,7 @@ import DispatchPage from "./pages/DispatchPage";
 import DriverApp from "./pages/DriverApp";
 import StatusPage from "./pages/StatusPage";
 import TestCheckoutPage from "./pages/TestCheckoutPage";
+import HotelBookingPage from "./pages/HotelBookingPage";
 
 function initialLocale(): Locale {
   try {
@@ -69,6 +70,7 @@ export default function App() {
         <Route path="/" element={<PassengerShell><BookingPage /></PassengerShell>} />
         <Route path="/reserva/:ref" element={<PassengerShell><StatusPage /></PassengerShell>} />
         <Route path="/pago-prueba" element={<PassengerShell><TestCheckoutPage /></PassengerShell>} />
+        <Route path="/h/:code" element={<PassengerShell><HotelBookingPage /></PassengerShell>} />
         <Route path="/despacho" element={<StaffLangProvider><DispatchPage /></StaffLangProvider>} />
         <Route path="/chofer" element={<StaffLangProvider storageKey="stt_driver_lang"><DriverApp /></StaffLangProvider>} />
         <Route path="/central" element={<StaffLangProvider><CentralPage /></StaffLangProvider>} />

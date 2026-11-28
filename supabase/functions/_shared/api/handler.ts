@@ -3,9 +3,12 @@
 
 import { quoteWithPlace, type Geocoder } from "../geo/google.ts";
 import { canonicalJson, deriveStatusToken, randomId, sessionHash, sha256Hex } from "../domain/crypto.ts";
-import { addMinutes } from "../domain/time.ts";
+import { addMinutes, isValidLocalDate, isValidLocalTime } from "../domain/time.ts";
 import type { BookingSource, ContactInput, JourneyInput, Locale, OperatorConfig, PaymentMode } from "../domain/types.ts";
 import { ApiError, type Actor, type Store } from "./store.ts";
+
+import type { FlightProvider } from "../flights/aerodatabox.ts";
+import { AR_AIRPORTS, DEFAULT_PICKUP_CFG, departureFromLocal, suggestPickup } from "../domain/pickupSuggest.ts";
 
 export interface HandlerContext {
   store: Store;
@@ -19,6 +22,8 @@ export interface HandlerContext {
   rateLimiter?: RateLimiter;
   /** Google Maps address check: saves the exact point of the address (never blocks a web quote). */
   geocoder?: Geocoder | null;
+  /** Flight lookups for the to-airport pickup suggestion (optional: without it the passenger types the time). */
+  flights?: (() => FlightProvider | null) | null;
 }
 
 // --- rate limiting (per isolate, best effort; put a gateway limit in front in production) ----------
@@ -186,6 +191,54 @@ async function postQuote(req: Request, ctx: HandlerContext, now: Date) {
   };
 }
 
+/** To-airport trips: the pickup time we suggest from the passenger's departure (flight number, or a typed time). */
+async function postPickupSuggestion(req: Request, ctx: HandlerContext, now: Date) {
+  const body = await readJson(req);
+  const cfg = await loadCfg(ctx);
+  const airport = cfg.airports.find((a) => a.iata === String(body.airport ?? "").toUpperCase() && a.active);
+  if (!airport) throw new ApiError(422, "invalid_airport");
+  const zone = cfg.zones.find((z) => z.code === String(body.zoneCode ?? "") && z.active) ?? null;
+  const date = String(body.date ?? "");
+  if (!isValidLocalDate(date)) throw new ApiError(422, "invalid_date");
+  const flightNo = typeof body.flightDesignator === "string" ? body.flightDesignator.toUpperCase().replace(/\s+/g, "") : "";
+  let departure: Date | null = null, international: boolean | null = typeof body.international === "boolean" ? body.international : null;
+  let flight: Record<string, unknown> | null = null;
+  if (flightNo && /^[A-Z0-9]{2}\d{1,4}[A-Z]?$/.test(flightNo)) {
+    const p = ctx.flights?.() ?? null;
+    if (p?.departure) {
+      const d = await p.departure(flightNo, airport.iata, date).catch(() => null);
+      if (d) {
+        departure = new Date(d.estimated ?? d.scheduled);
+        if (d.destination) international = !AR_AIRPORTS.has(d.destination.toUpperCase());
+        flight = { number: d.number, airline: d.airline, destination: d.destination, destinationCity: d.destinationCity,
+                   terminal: d.terminal, scheduled: d.scheduled, estimated: d.estimated };
+      }
+    }
+  }
+  if (!departure) {
+    const time = String(body.departureTime ?? "");
+    if (!isValidLocalTime(time)) {
+      // flight not found (or no flight lookup): ask for the time instead
+      return { found: false, needTime: true, flightLookup: !!ctx.flights?.()?.departure };
+    }
+    departure = departureFromLocal(date, time, cfg.timezone);
+  }
+  if (departure.getTime() < now.getTime()) throw new ApiError(422, "departure_in_past");
+  if (international === null) international = airport.iata === "EZE";   // EZE is mostly international, AEP mostly domestic
+  // Drive time: the longest the fares give for this zone → airport (any vehicle); 60 min if unknown.
+  const rules = cfg.fareRules.filter((r) => r.active && r.direction === "to_airport" && r.airportId === airport.id
+    && (r.zoneId === (zone?.id ?? null) || r.zoneId === null));
+  const driveMin = rules.length ? Math.max(...rules.map((r) => r.estDurationMin)) : 60;
+  const pc = cfg.policy.config as unknown as Record<string, unknown>;
+  const pcfg = {
+    checkinDomesticMin: Number(pc.checkin_domestic_minutes ?? DEFAULT_PICKUP_CFG.checkinDomesticMin),
+    checkinInternationalMin: Number(pc.checkin_international_minutes ?? DEFAULT_PICKUP_CFG.checkinInternationalMin),
+    marginMin: Number(pc.pickup_margin_minutes ?? DEFAULT_PICKUP_CFG.marginMin),
+    peakExtraPercent: Number(pc.peak_traffic_percent ?? DEFAULT_PICKUP_CFG.peakExtraPercent),
+  };
+  return { found: true, flight, ...suggestPickup(departure, international, driveMin, pcfg, cfg.timezone) };
+}
+
 async function postBooking(req: Request, ctx: HandlerContext, requestId: string) {
   const session = requireSession(req);
   const idempotencyKey = req.headers.get("idempotency-key") ?? "";
@@ -237,6 +290,12 @@ async function postBooking(req: Request, ctx: HandlerContext, requestId: string)
     requestId,
   });
 
+  // Booked from a hotel's QR code: tag it (never blocks the booking).
+  const hotel = typeof body.hotel === "string" && /^[a-z0-9]{6,24}$/i.test(body.hotel) ? body.hotel : null;
+  if (hotel && !result.replay && result.bookingId && ctx.store.tagReferral) {
+    await ctx.store.tagReferral(result.bookingId, hotel).catch(() => false);
+  }
+
   const statusUrl = `${ctx.publicAppUrl.replace(/\/$/, "")}/reserva/${result.reference}?t=${token}`;
   return {
     status: result.replay ? 200 : 201,
@@ -274,6 +333,13 @@ export async function handle(req: Request, ctx: HandlerContext): Promise<Respons
 
     if (req.method === "GET" && path === "/config") return json(200, await getConfig(ctx), headers);
     if (req.method === "POST" && path === "/quotes") return json(201, await postQuote(req, ctx, now), headers);
+    if (req.method === "POST" && path === "/pickup-suggestion") return json(200, await postPickupSuggestion(req, ctx, now), headers);
+    const hm = /^\/hotels\/([A-Za-z0-9]{6,24})$/.exec(path);
+    if (req.method === "GET" && hm) {
+      const h = ctx.store.hotelByCode ? await ctx.store.hotelByCode(hm[1].toLowerCase()) : null;
+      if (!h) throw new ApiError(404, "hotel_not_found");
+      return json(200, h, headers);
+    }
     if (req.method === "POST" && path === "/bookings") {
       const r = await postBooking(req, ctx, requestId);
       return json(r.status, r.body, headers);

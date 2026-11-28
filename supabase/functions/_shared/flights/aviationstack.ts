@@ -2,7 +2,7 @@
 // Quirk: AviationStack writes each airport's LOCAL time with a "+00:00" suffix; the real offset comes from
 // the airport's `timezone`, so times are converted here. The free plan has no HTTPS: we try HTTPS first and
 // fall back to HTTP only when the API says HTTPS isn't in the plan.
-import type { BoardFlight, FlightInfo, FlightProvider, FlightStatus } from "./aerodatabox.ts";
+import type { DepartureInfo, BoardFlight, FlightInfo, FlightProvider, FlightStatus } from "./aerodatabox.ts";
 
 // deno-lint-ignore no-explicit-any
 type Any = any;
@@ -89,6 +89,19 @@ export function parseFlightAs(body: Any, wantDate: string): FlightInfo[] {
   }).filter((x: FlightInfo | null): x is FlightInfo => !!x && (!wantDate || x.date === wantDate));
 }
 
+/** The flight leaving `airport` on `wantDate` (local), from an AviationStack flights answer. */
+export function parseDepartureAs(body: Any, airport: string, wantDate: string): DepartureInfo | null {
+  for (const f of body?.data ?? []) {
+    if (String(f?.departure?.iata ?? "").toUpperCase() !== airport.toUpperCase()) continue;
+    if (wantDate && localDate(f?.departure?.scheduled) !== wantDate) continue;
+    const n = normaliseAs(f, "dep");
+    if (!n) continue;
+    return { number: n.number, airline: n.airline, scheduled: n.scheduled, estimated: n.estimated,
+             destination: f?.arrival?.iata ?? null, destinationCity: String(f?.arrival?.airport ?? ""), terminal: n.terminal };
+  }
+  return null;
+}
+
 export function aviationStack(cfg: { key: string }, fetchImpl: typeof fetch = fetch, now = () => Date.now()): FlightProvider {
   let scheme: "https" | "http" = "https";
   async function get(path: string, params: Record<string, string>) {
@@ -120,6 +133,16 @@ export function aviationStack(cfg: { key: string }, fetchImpl: typeof fetch = fe
         return parseFlightAs(await get("flights", { flight_iata: code, flight_date: date, limit: "10" }), date);
       } catch {
         return [];
+      }
+    },
+    async departure(number, airport, date) {
+      const code = number.toUpperCase().replace(/\s+/g, "");
+      const hit = parseDepartureAs(await get("flights", { flight_iata: code, limit: "10" }), airport, date);
+      if (hit) return hit;
+      try {
+        return parseDepartureAs(await get("flights", { flight_iata: code, flight_date: date, limit: "10" }), airport, date);
+      } catch {
+        return null;
       }
     },
   };
