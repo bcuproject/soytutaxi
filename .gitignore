@@ -3,3 +3,5 @@ dist
 .env
 .env*.local
 supabase/.temp
+__pycache__/
+*.pyc
