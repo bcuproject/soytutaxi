@@ -1,0 +1,48 @@
+// Driver WhatsApp line: GPS = on shift + position, END = off; recognised by WhatsApp number (both Argentine forms).
+import { execFileSync } from "node:child_process";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { DEMO_OPERATOR_ID } from "@shared/domain/fixtures.ts";
+import { DB_URL } from "./pgStore.ts";
+
+const OP = DEMO_OPERATOR_ID;
+let pool: pg.Pool;
+const q = (sql: string, params: unknown[] = []) => pool.query(sql, params).then((r) => r.rows);
+const ev = async (wa: string, e: string, lat: number | null = null, lng: number | null = null) =>
+  (await q("select public.wa_driver_line($1, $2, $3, $4, $5) r", [OP, wa, e, lat, lng]))[0].r;
+
+beforeAll(async () => {
+  execFileSync("bash", ["scripts/db-reset.sh"], { stdio: "pipe" });
+  pool = new pg.Pool({ connectionString: DB_URL, max: 5 });
+  await q(`insert into drivers (operator_id, full_name, whatsapp_e164, approval_status, active, on_shift)
+           values ($1, 'Ana Ruiz', '+5491155550101', 'approved', true, false), ($1, 'Pepe Pendiente', '+5491155550102', 'pending', true, false)`, [OP]);
+});
+afterAll(async () => { await pool?.end(); });
+
+describe("driver WhatsApp line", () => {
+  it("GPS puts an approved driver on shift with their position; END takes them off", async () => {
+    const on = await ev("5491155550101", "location", -34.58, -58.43);
+    expect(on).toMatchObject({ known: true, allowed: true, name: "Ana Ruiz", wasOnShift: false, onShift: true });
+    const [d] = await q("select on_shift, whatsapp_verified_at is not null v, wa_line_seen_at is not null s from drivers where full_name = 'Ana Ruiz'");
+    expect(d).toEqual({ on_shift: true, v: true, s: true });
+    const [loc] = await q("select lat, lng from driver_locations where driver_id = $1", [on.driverId]);
+    expect(loc).toEqual({ lat: -34.58, lng: -58.43 });
+    const seen = (await q("select public.wa_driver_line_seen($1, $2) t", [OP, "+54 9 11 5555-0101"]))[0].t;
+    expect(seen).not.toBeNull();
+    expect(await ev("541155550101", "end")).toMatchObject({ allowed: true, wasOnShift: true, onShift: false });   // number without the 9
+    expect((await q("select on_shift from drivers where full_name = 'Ana Ruiz'"))[0].on_shift).toBe(false);
+  });
+
+  it("unknown numbers and drivers under review get nothing switched on", async () => {
+    expect(await ev("5491199999999", "location", -34.6, -58.4)).toEqual({ known: false });
+    expect(await ev("5491155550102", "location", -34.6, -58.4)).toMatchObject({ known: true, allowed: false, status: "pending" });
+    expect((await q("select on_shift from drivers where full_name = 'Pepe Pendiente'"))[0].on_shift).toBe(false);
+  });
+
+  it("only the server can use it", async () => {
+    for (const role of ["anon", "authenticated"]) {
+      const ok = (await q("select has_function_privilege($1, 'public.wa_driver_line(uuid, text, text, double precision, double precision)', 'execute') x", [role]))[0].x;
+      expect(ok).toBe(false);
+    }
+  });
+});

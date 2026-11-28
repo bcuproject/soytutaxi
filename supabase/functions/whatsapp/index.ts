@@ -101,6 +101,8 @@ const waDb: WaDb = {
   inboxDone: (key) => rpc("wa_inbox_done", { p_event_key: key }),
   bookingsForPhone: (op, phone) => rpc("wa_bookings_for_phone", { p_operator: op, p_phone: phone }),
   driverRespond: (d, o, a) => rpc("wa_driver_respond", { p_driver: d, p_offer: o, p_accept: a }),
+  driverLineEvent: (op, wa, ev, lat, lng) => rpc("wa_driver_line", { p_operator: op, p_wa: wa, p_event: ev, p_lat: lat ?? null, p_lng: lng ?? null }),
+  driverLineSeen: (op, wa) => rpc<string | null>("wa_driver_line_seen", { p_operator: op, p_wa: wa }),
   customerContext: (op, phone) => rpc("wa_customer_context", { p_operator: op, p_phone: phone }),
   callTranscript: (id, t) => rpc("wa_call_transcript", { p_call_id: id, p_transcript: t }),
   callTransferRequest: (id, reason) => rpc("wa_call_transfer_request", { p_call_id: id, p_reason: reason }),
@@ -212,6 +214,10 @@ const deps: ServiceDeps = {
       : undefined;
   },
   geocoder: () => geocoderNow(),
+  get driverLine() {
+    const id = RT.templates["line.driver"]?.name;
+    return id && sec("WHATSAPP_ACCESS_TOKEN") ? { phoneId: id, sender: graphSender(id, sec("WHATSAPP_ACCESS_TOKEN")) } : null;
+  },
   voiceSecret: env("VOICE_TOKEN_SECRET") || `voice:${KEY}`,
   voiceToolUrl: `${SUPABASE_URL.replace(/\/$/, "")}/functions/v1/whatsapp/voice-tool`,
   async config() {
@@ -320,9 +326,26 @@ Deno.serve(async (req) => {
     } else {
       const keyOk = await rpc<boolean>("wa_outbox_key_ok", { p_key: req.headers.get("x-outbox-key") ?? "" }).catch(() => false);
       if (!keyOk) return json(401, { error: { code: "unauthenticated" } });
-      if (!["status", "use_number", "webhook", "calling", "templates", "test_send", "flows", "fish_agent", "fish_engine"].includes(action)) return json(403, { error: { code: "admin_required" } });
+      if (!["status", "use_number", "webhook", "calling", "templates", "test_send", "flows", "fish_agent", "fish_engine", "driver_line"].includes(action)) return json(403, { error: { code: "admin_required" } });
     }
     await Promise.all([refreshRuntime(true), SEC.refresh(true)]);
+    // Driver line: send this number's webhooks to SoyTuTaxi and remember it as the drivers' number.
+    if (action === "driver_line") {
+      const phone = String(body?.args?.phoneNumberId ?? "").replace(/\D/g, ""), waba = String(body?.args?.wabaId ?? "").replace(/\D/g, "");
+      if (!phone || !waba) return json(422, { error: { code: "phone_and_waba_required" } });
+      if (phone === RT.phoneId) return json(422, { error: { code: "same_as_passenger_line" } });
+      const g = graph(sec("WHATSAPP_ACCESS_TOKEN"));
+      const sub = await g("POST", `${waba}/subscribed_apps`);
+      if (!sub.ok) return json(400, { error: { code: "meta_error", step: "subscribe_app", meta: sub.data?.error ?? null } });
+      if (!sec("WHATSAPP_VERIFY_TOKEN")) { await rpc("secrets_ensure_verify_token", {}).catch(() => false); await SEC.refresh(true); }
+      const hook = await g("POST", phone, { webhook_configuration: { override_callback_uri: `${SUPABASE_URL.replace(/\/$/, "")}/functions/v1/whatsapp`, verify_token: sec("WHATSAPP_VERIFY_TOKEN") } });
+      if (!hook.ok) return json(400, { error: { code: "meta_error", step: "override_callback", meta: hook.data?.error ?? null } });
+      const info = await g("GET", `${phone}?fields=display_phone_number,verified_name,status,webhook_configuration`);
+      await rpc("wa_runtime_set", { p_phone: null, p_waba: null, p_templates: { "line.driver": { name: phone, language: waba } }, p_user: userId });
+      await refreshRuntime(true);
+      log({ level: "info", setup: "driver_line", phone, by: userId ? "admin" : "server" });
+      return json(200, { ok: true, driverLine: { phoneNumberId: phone, wabaId: waba, number: info.data?.display_phone_number ?? null, webhook: info.data?.webhook_configuration ?? null } });
+    }
     // Sofía on Fish: create/refresh the agent (voice copied from BCU's BA agent), or switch it off/on.
     if (action === "fish_agent" || action === "fish_engine") {
       const cur = RT.templates["fish.agent"];
@@ -555,8 +578,8 @@ Deno.serve(async (req) => {
       (e.changes ?? []).map((c) => [c.field, ...(c.value?.messages ?? []).map((m) => m.type)].filter(Boolean).join(":")));
     log({ level: "info", webhookIn: fields, msgs: parsed.messages.length, statuses: parsed.statuses.length, calls: parsed.calls.length });
   } catch { /* logging only */ }
-  const expected = RT.phoneId;
-  if (expected && parsed.phoneNumberId && parsed.phoneNumberId !== expected) return json(200, { ignored: "other_number" });
+  const expected = RT.phoneId, driverLineId = RT.templates["line.driver"]?.name;
+  if (expected && parsed.phoneNumberId && parsed.phoneNumberId !== expected && parsed.phoneNumberId !== driverLineId) return json(200, { ignored: "other_number" });
 
   // Acknowledge fast (Meta retries slow webhooks); work continues in the background.
   background(processWebhook(parsed, deps).then((r) => r.handled && log({ level: "info", webhook: r }))

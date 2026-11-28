@@ -8,7 +8,7 @@
 import { GRAPH_VERSION } from "./meta.ts";
 
 export type SetupAction = "status" | "add_number" | "request_code" | "verify_code" | "register" | "use_number"
-  | "webhook" | "calling" | "templates" | "test_send" | "flows" | "fish_agent" | "fish_engine";
+  | "webhook" | "calling" | "templates" | "test_send" | "flows" | "fish_agent" | "fish_engine" | "driver_line";
 
 export interface SetupEnv {
   token: string;

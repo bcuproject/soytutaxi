@@ -6,6 +6,7 @@ import type { CancelTerms, Store } from "../api/store.ts";
 import type { Assistant, Extractor } from "./ai.ts";
 import type { CustomerContext } from "./facts.ts";
 import type { Geocoder } from "../geo/google.ts";
+import { handleDriverLine, type DriverLineState } from "./driverLine.ts";
 import { handleMessage, type BookingSummary, type ConversationState, type Draft, type Step } from "./engine.ts";
 import { previewOf, type CallApi, type InboundMessage, type Outbound, type ParsedWebhook, type Sender, type StatusUpdate } from "./meta.ts";
 import { composeNotification, type NotificationContext, type TemplateMap } from "./notify.ts";
@@ -40,6 +41,8 @@ export interface WaDb {
   outboxClaim(limit: number): Promise<OutboxJob[]>;
   outboxFinish(jobId: string, ok: boolean, error: string | null, final: boolean): Promise<void>;
   notificationContext(kind: string, payload: Record<string, unknown>): Promise<NotificationContext | null>;
+  driverLineEvent?(operatorId: string, waId: string, event: "location" | "end" | "message", lat?: number, lng?: number): Promise<DriverLineState>;
+  driverLineSeen?(operatorId: string, waId: string): Promise<string | null>;
   callIncoming(operatorId: string, callId: string, waId: string, name: string | null, sdp: string): Promise<string | null>;
   callTerminated(callId: string, status: string, duration: number | null, error: string | null): Promise<void>;
   callGet(id: string): Promise<CallRow | null>;
@@ -77,6 +80,8 @@ export interface ServiceDeps {
   voiceToolUrl?: string;
   config(): Promise<OperatorConfig>;
   ai?: Extractor | null;
+  /** Driver WhatsApp line (GPS = available, END = off); offers go out from it while its 24 h window is open. */
+  driverLine?: { phoneId: string; sender: Sender } | null;
   /** Google Maps address check; returns null while GOOGLE_MAPS_API_KEY isn't set. */
   geocoder?(): Geocoder | null;
   /** Answers free questions from the facts and the customer's memory (needs AI_API_KEY). */
@@ -103,6 +108,32 @@ export async function sendAndRecord(deps: ServiceDeps, conversationId: string, t
 export async function processWebhook(parsed: ParsedWebhook, deps: ServiceDeps): Promise<{ handled: number; skipped: number }> {
   const log = deps.log ?? (() => {});
   for (const s of parsed.statuses) await applyStatus(deps, s);
+  // Driver line: only drivers' GPS / END / offer answers (no calls, no passenger bot).
+  const line = deps.driverLine;
+  if (line && parsed.phoneNumberId === line.phoneId) {
+    let handled = 0, skipped = 0;
+    const cfg = parsed.messages.length ? await deps.config() : null;
+    for (const msg of parsed.messages) {
+      if (!(await deps.db.inboxClaim(cfg!.operatorId, `dl:${msg.id}`))) { skipped++; continue; }
+      try {
+        const replies = await handleDriverLine(msg, {
+          event: (wa, ev, lat, lng) => deps.db.driverLineEvent!(cfg!.operatorId, wa, ev, lat, lng),
+          respond: (d, o, a) => deps.db.driverRespond(d, o, a),
+          appUrl: deps.publicAppUrl,
+        });
+        for (const r of replies) {
+          const s = await line.sender.send(msg.from, r);
+          if (s.error) log({ level: "warn", where: "driver-line-send", error: s.error });
+        }
+        handled++;
+      } catch (e) {
+        log({ level: "error", where: "driver-line", msg: msg.id, error: String((e as Error)?.message ?? e).slice(0, 300) });
+      } finally {
+        await deps.db.inboxDone(`dl:${msg.id}`);
+      }
+    }
+    return { handled, skipped };
+  }
   if (parsed.calls.length) {
     const cfg = await deps.config();
     for (const c of parsed.calls) {
@@ -200,12 +231,19 @@ export async function processOutbox(deps: ServiceDeps, limit = 20): Promise<{ se
   for (const job of jobs) {
     try {
       const ctx = await deps.db.notificationContext(job.kind, job.payload);
+      // A driver who wrote on the driver line in the last 24 h gets it from there (buttons, no template needed).
+      let viaLine = false;
+      const drv = ctx?.offer?.driver ?? (job.kind.startsWith("notify.driver.") ? ctx?.driver : null);
+      if (drv?.phone && deps.driverLine && deps.db.driverLineSeen) {
+        const seen = await deps.db.driverLineSeen(cfg.operatorId, drv.phone).catch(() => null);
+        if (seen && now.getTime() - new Date(seen).getTime() < 23.5 * 3600_000) { drv.lastInboundAt = seen; viaLine = true; }
+      }
       const c = await composeNotification(job.kind, ctx, {
         now, timezone: cfg.timezone, publicAppUrl: deps.publicAppUrl, statusTokenSecret: deps.statusTokenSecret, templates: deps.templates ?? {},
       });
       if (!c.send) { await deps.db.outboxFinish(job.id, true, c.reason, false); skipped++; continue; }   // nothing to send: close the job, keep the reason
-      const conv = await deps.db.openConversationForNotify(cfg.operatorId, c.to);
-      const r = conv
+      const conv = viaLine ? null : await deps.db.openConversationForNotify(cfg.operatorId, c.to);
+      const r = viaLine ? await deps.driverLine!.sender.send(c.to, c.message) : conv
         ? await sendAndRecord(deps, conv, c.to, c.message)
         : await deps.sender.send(c.to, c.message);
       if (r.error) {

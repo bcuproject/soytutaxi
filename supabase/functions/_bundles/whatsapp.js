@@ -2209,6 +2209,58 @@ function aviationStack(cfg, fetchImpl = fetch, now = () => Date.now()) {
   };
 }
 
+// supabase/functions/_shared/whatsapp/driverLine.ts
+var END_RE = /^\W*(end|fin|finish|stop|salir|terminar|termin[eé]|basta|off)\W*$/i;
+var first = (name) => (name ?? "").trim().split(/\s+/)[0] ?? "";
+function isEnd(text) {
+  return END_RE.test(String(text ?? "").trim());
+}
+async function handleDriverLine(msg, deps2) {
+  const text = (s) => ({ type: "text", text: s });
+  const app = `${deps2.appUrl.replace(/\/$/, "")}/chofer`;
+  const reply = msg.type === "reply" ? String(msg.replyId ?? "") : "";
+  const offer = /^offer:([0-9a-f-]{36}):(a|d)$/.exec(reply);
+  const loc = msg.type === "location" && msg.location && Number.isFinite(msg.location.lat) && Number.isFinite(msg.location.lng) ? msg.location : null;
+  const event = loc ? "location" : isEnd(msg.text) ? "end" : "message";
+  const st = await deps2.event(msg.from, event, loc?.lat, loc?.lng);
+  if (!st.known) {
+    return [text(`\u{1F695} Este n\xFAmero no est\xE1 registrado como chofer de SoyTuTaxi.
+Anotate ac\xE1 y te avisamos cuando te aprobemos: ${app}
+
+This number isn't registered as a SoyTuTaxi driver. Sign up here: ${app}`)];
+  }
+  if (!st.allowed) {
+    return [text(st.status === "pending" ? "\u23F3 Tu solicitud de chofer todav\xEDa est\xE1 en revisi\xF3n. Te avisamos por WhatsApp cuando te aprueben.\n\nYour driver application is still under review." : "\u26D4 Tu cuenta de chofer no est\xE1 activa. Escribile a la central.\n\nYour driver account isn't active. Please contact the office.")];
+  }
+  const name = first(st.name);
+  if (offer && st.driverId) {
+    try {
+      const r = await deps2.respond(st.driverId, offer[1], offer[2] === "a");
+      return [text(r.outcome === "accepted" ? `\u2705 \xA1El viaje ${r.reference ?? ""} es tuyo! Detalles en la app: ${app}
+
+The trip is yours!` : r.outcome === "declined" ? "Listo, rechazaste la oferta. / Offer declined." : r.outcome === "expired" ? "\u231B Esa oferta ya venci\xF3. / That offer has expired." : "Otro chofer tom\xF3 ese viaje primero. / Another driver took it first.")];
+    } catch {
+      return [text("No se pudo responder la oferta; prob\xE1 de nuevo o abr\xED la app. / Couldn't answer the offer; try again.")];
+    }
+  }
+  if (event === "location") {
+    return [text(`\u2705 \xA1Listo${name ? ", " + name : ""}! Est\xE1s *disponible para trabajar*: te mandamos las ofertas de viaje por ac\xE1.
+Mand\xE1 *FIN* cuando quieras dejar de recibir ofertas. Si te mov\xE9s mucho, mand\xE1 tu ubicaci\xF3n \u{1F4CD} de nuevo.
+
+You're *available to work*: job offers will arrive here. Send *END* to stop receiving job offers.`)];
+  }
+  if (event === "end") {
+    return [text(st.wasOnShift ? `\u23F8\uFE0F Listo${name ? ", " + name : ""}: ya no vas a recibir ofertas. Mand\xE1 tu ubicaci\xF3n \u{1F4CD} cuando quieras volver a trabajar.
+
+You won't receive any more job offers. Send your location \u{1F4CD} to start again.` : "Ya estabas fuera de turno. Mand\xE1 tu ubicaci\xF3n \u{1F4CD} para empezar a trabajar.\n\nYou were already off. Send your location \u{1F4CD} to start.")];
+  }
+  return [text(st.onShift ? `Est\xE1s disponible \u2705. Las ofertas llegan por ac\xE1. Mand\xE1 *FIN* para dejar de recibirlas.
+
+You're available \u2705. Send *END* to stop receiving job offers.` : `Para empezar a trabajar mand\xE1 tu *ubicaci\xF3n* \u{1F4CD} (clip \u{1F4CE} \u2192 Ubicaci\xF3n \u2192 Enviar tu ubicaci\xF3n actual).
+
+To start working, send your *location* \u{1F4CD} (\u{1F4CE} \u2192 Location \u2192 Send your current location).`)];
+}
+
 // supabase/functions/_shared/whatsapp/copy.ts
 var es = {
   welcome: '\xA1Hola{name}! \u{1F695} Soy el asistente de *SoyTuTaxi*. Reservo traslados entre Ezeiza o Aeroparque y la ciudad, con tarifa fija.\n\nPod\xE9s escribirme todo junto, por ejemplo: _"Llego a Ezeiza ma\xF1ana 10:30 en AR1303, voy a Palermo, somos 2 con 2 valijas"_.\n\nO toc\xE1 un bot\xF3n (o escrib\xED *1* reservar \xB7 *2* mi reserva \xB7 *3* hablar con alguien).',
@@ -3839,6 +3891,34 @@ async function processWebhook(parsed, deps2) {
   const log2 = deps2.log ?? (() => {
   });
   for (const s of parsed.statuses) await applyStatus(deps2, s);
+  const line = deps2.driverLine;
+  if (line && parsed.phoneNumberId === line.phoneId) {
+    let handled2 = 0, skipped2 = 0;
+    const cfg2 = parsed.messages.length ? await deps2.config() : null;
+    for (const msg of parsed.messages) {
+      if (!await deps2.db.inboxClaim(cfg2.operatorId, `dl:${msg.id}`)) {
+        skipped2++;
+        continue;
+      }
+      try {
+        const replies = await handleDriverLine(msg, {
+          event: (wa, ev, lat, lng) => deps2.db.driverLineEvent(cfg2.operatorId, wa, ev, lat, lng),
+          respond: (d, o, a) => deps2.db.driverRespond(d, o, a),
+          appUrl: deps2.publicAppUrl
+        });
+        for (const r of replies) {
+          const s = await line.sender.send(msg.from, r);
+          if (s.error) log2({ level: "warn", where: "driver-line-send", error: s.error });
+        }
+        handled2++;
+      } catch (e) {
+        log2({ level: "error", where: "driver-line", msg: msg.id, error: String(e?.message ?? e).slice(0, 300) });
+      } finally {
+        await deps2.db.inboxDone(`dl:${msg.id}`);
+      }
+    }
+    return { handled: handled2, skipped: skipped2 };
+  }
   if (parsed.calls.length) {
     const cfg2 = await deps2.config();
     for (const c of parsed.calls) {
@@ -3944,6 +4024,15 @@ async function processOutbox(deps2, limit = 20) {
   for (const job of jobs) {
     try {
       const ctx = await deps2.db.notificationContext(job.kind, job.payload);
+      let viaLine = false;
+      const drv = ctx?.offer?.driver ?? (job.kind.startsWith("notify.driver.") ? ctx?.driver : null);
+      if (drv?.phone && deps2.driverLine && deps2.db.driverLineSeen) {
+        const seen = await deps2.db.driverLineSeen(cfg.operatorId, drv.phone).catch(() => null);
+        if (seen && now.getTime() - new Date(seen).getTime() < 23.5 * 36e5) {
+          drv.lastInboundAt = seen;
+          viaLine = true;
+        }
+      }
       const c = await composeNotification(job.kind, ctx, {
         now,
         timezone: cfg.timezone,
@@ -3956,8 +4045,8 @@ async function processOutbox(deps2, limit = 20) {
         skipped++;
         continue;
       }
-      const conv = await deps2.db.openConversationForNotify(cfg.operatorId, c.to);
-      const r = conv ? await sendAndRecord(deps2, conv, c.to, c.message) : await deps2.sender.send(c.to, c.message);
+      const conv = viaLine ? null : await deps2.db.openConversationForNotify(cfg.operatorId, c.to);
+      const r = viaLine ? await deps2.driverLine.sender.send(c.to, c.message) : conv ? await sendAndRecord(deps2, conv, c.to, c.message) : await deps2.sender.send(c.to, c.message);
       if (r.error) {
         const permanent = /^4\d\d /.test(r.error) && !/^429 /.test(r.error);
         await deps2.db.outboxFinish(job.id, false, r.error, permanent);
@@ -4067,8 +4156,8 @@ function serviceKey() {
   if (legacy) return legacy;
   const keys = Deno.env.get("SUPABASE_SECRET_KEYS");
   if (keys) {
-    const first = Object.values(JSON.parse(keys))[0];
-    if (first) return first;
+    const first2 = Object.values(JSON.parse(keys))[0];
+    if (first2) return first2;
   }
   throw new Error("missing service role / secret key");
 }
@@ -4130,6 +4219,8 @@ var waDb = {
   inboxDone: (key) => rpc("wa_inbox_done", { p_event_key: key }),
   bookingsForPhone: (op, phone) => rpc("wa_bookings_for_phone", { p_operator: op, p_phone: phone }),
   driverRespond: (d, o, a) => rpc("wa_driver_respond", { p_driver: d, p_offer: o, p_accept: a }),
+  driverLineEvent: (op, wa, ev, lat, lng) => rpc("wa_driver_line", { p_operator: op, p_wa: wa, p_event: ev, p_lat: lat ?? null, p_lng: lng ?? null }),
+  driverLineSeen: (op, wa) => rpc("wa_driver_line_seen", { p_operator: op, p_wa: wa }),
   customerContext: (op, phone) => rpc("wa_customer_context", { p_operator: op, p_phone: phone }),
   callTranscript: (id, t) => rpc("wa_call_transcript", { p_call_id: id, p_transcript: t }),
   callTransferRequest: (id, reason) => rpc("wa_call_transfer_request", { p_call_id: id, p_reason: reason }),
@@ -4276,6 +4367,10 @@ var deps = {
     }) : void 0;
   },
   geocoder: () => geocoderNow(),
+  get driverLine() {
+    const id = RT.templates["line.driver"]?.name;
+    return id && sec("WHATSAPP_ACCESS_TOKEN") ? { phoneId: id, sender: graphSender(id, sec("WHATSAPP_ACCESS_TOKEN")) } : null;
+  },
   voiceSecret: env("VOICE_TOKEN_SECRET") || `voice:${KEY}`,
   voiceToolUrl: `${SUPABASE_URL.replace(/\/$/, "")}/functions/v1/whatsapp/voice-tool`,
   async config() {
@@ -4372,9 +4467,28 @@ Deno.serve(async (req) => {
     } else {
       const keyOk = await rpc("wa_outbox_key_ok", { p_key: req.headers.get("x-outbox-key") ?? "" }).catch(() => false);
       if (!keyOk) return json(401, { error: { code: "unauthenticated" } });
-      if (!["status", "use_number", "webhook", "calling", "templates", "test_send", "flows", "fish_agent", "fish_engine"].includes(action)) return json(403, { error: { code: "admin_required" } });
+      if (!["status", "use_number", "webhook", "calling", "templates", "test_send", "flows", "fish_agent", "fish_engine", "driver_line"].includes(action)) return json(403, { error: { code: "admin_required" } });
     }
     await Promise.all([refreshRuntime(true), SEC.refresh(true)]);
+    if (action === "driver_line") {
+      const phone = String(body2?.args?.phoneNumberId ?? "").replace(/\D/g, ""), waba = String(body2?.args?.wabaId ?? "").replace(/\D/g, "");
+      if (!phone || !waba) return json(422, { error: { code: "phone_and_waba_required" } });
+      if (phone === RT.phoneId) return json(422, { error: { code: "same_as_passenger_line" } });
+      const g = graph(sec("WHATSAPP_ACCESS_TOKEN"));
+      const sub = await g("POST", `${waba}/subscribed_apps`);
+      if (!sub.ok) return json(400, { error: { code: "meta_error", step: "subscribe_app", meta: sub.data?.error ?? null } });
+      if (!sec("WHATSAPP_VERIFY_TOKEN")) {
+        await rpc("secrets_ensure_verify_token", {}).catch(() => false);
+        await SEC.refresh(true);
+      }
+      const hook = await g("POST", phone, { webhook_configuration: { override_callback_uri: `${SUPABASE_URL.replace(/\/$/, "")}/functions/v1/whatsapp`, verify_token: sec("WHATSAPP_VERIFY_TOKEN") } });
+      if (!hook.ok) return json(400, { error: { code: "meta_error", step: "override_callback", meta: hook.data?.error ?? null } });
+      const info = await g("GET", `${phone}?fields=display_phone_number,verified_name,status,webhook_configuration`);
+      await rpc("wa_runtime_set", { p_phone: null, p_waba: null, p_templates: { "line.driver": { name: phone, language: waba } }, p_user: userId });
+      await refreshRuntime(true);
+      log({ level: "info", setup: "driver_line", phone, by: userId ? "admin" : "server" });
+      return json(200, { ok: true, driverLine: { phoneNumberId: phone, wabaId: waba, number: info.data?.display_phone_number ?? null, webhook: info.data?.webhook_configuration ?? null } });
+    }
     if (action === "fish_agent" || action === "fish_engine") {
       const cur = RT.templates["fish.agent"];
       let agentId = cur?.name ?? null, on = cur ? cur.language !== "fish-off" : false, result = {};
@@ -4553,18 +4667,18 @@ Deno.serve(async (req) => {
     if (!convId) return json(500, { error: { code: "conversation_failed" } });
     const { data: c } = await db.from("wa_conversations").select("wa_id, last_inbound_at").eq("id", convId).maybeSingle();
     const open = !!c?.last_inbound_at && Date.now() - new Date(c.last_inbound_at).getTime() < 24 * 36e5;
-    const first = String(d.full_name).split(" ")[0];
+    const first2 = String(d.full_name).split(" ")[0];
     let m;
     if (open) {
-      m = { type: "text", text: kind === "invite" ? `Hola ${first} \u{1F44B} Te sumamos como chofer de *SoyTuTaxi*. Cre\xE1 tu acceso a la app de choferes ac\xE1:
+      m = { type: "text", text: kind === "invite" ? `Hola ${first2} \u{1F44B} Te sumamos como chofer de *SoyTuTaxi*. Cre\xE1 tu acceso a la app de choferes ac\xE1:
 ${link}
 
-El link vence en 7 d\xEDas.` : `\xA1Hola ${first}! \u{1F389} Tu solicitud para manejar con *SoyTuTaxi* fue aprobada. Entr\xE1 a la app de choferes y activ\xE1 tu turno para recibir viajes:
+El link vence en 7 d\xEDas.` : `\xA1Hola ${first2}! \u{1F389} Tu solicitud para manejar con *SoyTuTaxi* fue aprobada. Entr\xE1 a la app de choferes y activ\xE1 tu turno para recibir viajes:
 ${link}` };
     } else {
       const tpl = RT.templates[kind === "invite" ? "notify.driver.invite" : "notify.driver.approved"];
       if (!tpl) return json(409, { error: { code: "template_missing" } });
-      m = { type: "template", name: tpl.name, language: tpl.language, params: [first, link] };
+      m = { type: "template", name: tpl.name, language: tpl.language, params: [first2, link] };
     }
     const r = await sendAndRecord(deps, convId, c?.wa_id ?? wa, m, user.id);
     if (r.error) return json(502, { error: { code: /template/i.test(r.error) && !open ? "template_not_approved" : "send_failed", message: r.error } });
@@ -4639,8 +4753,8 @@ ${link}` };
     log({ level: "info", webhookIn: fields, msgs: parsed.messages.length, statuses: parsed.statuses.length, calls: parsed.calls.length });
   } catch {
   }
-  const expected = RT.phoneId;
-  if (expected && parsed.phoneNumberId && parsed.phoneNumberId !== expected) return json(200, { ignored: "other_number" });
+  const expected = RT.phoneId, driverLineId = RT.templates["line.driver"]?.name;
+  if (expected && parsed.phoneNumberId && parsed.phoneNumberId !== expected && parsed.phoneNumberId !== driverLineId) return json(200, { ignored: "other_number" });
   background(processWebhook(parsed, deps).then((r) => r.handled && log({ level: "info", webhook: r })).catch((e) => log({ level: "error", msg: String(e?.message ?? e) })));
   return json(200, { ok: true });
 });
