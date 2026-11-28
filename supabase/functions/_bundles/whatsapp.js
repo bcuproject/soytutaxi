@@ -2212,9 +2212,13 @@ function aviationStack(cfg, fetchImpl = fetch, now = () => Date.now()) {
 
 // supabase/functions/_shared/whatsapp/driverLine.ts
 var END_RE = /^\W*(end|fin|finish|stop|salir|terminar|termin[eé]|basta|off)\W*$/i;
+var START_RE = /^\W*(start|inicio|iniciar|empezar|empiezo|comenzar|on|arranco|disponible)\W*$/i;
 var first = (name) => (name ?? "").trim().split(/\s+/)[0] ?? "";
 function isEnd(text) {
   return END_RE.test(String(text ?? "").trim());
+}
+function isStart(text) {
+  return START_RE.test(String(text ?? "").trim());
 }
 async function handleDriverLine(msg, deps2) {
   const text = (s) => ({ type: "text", text: s });
@@ -2222,7 +2226,7 @@ async function handleDriverLine(msg, deps2) {
   const reply = msg.type === "reply" ? String(msg.replyId ?? "") : "";
   const offer = /^offer:([0-9a-f-]{36}):(a|d)$/.exec(reply);
   const loc = msg.type === "location" && msg.location && Number.isFinite(msg.location.lat) && Number.isFinite(msg.location.lng) ? msg.location : null;
-  const event = loc ? "location" : isEnd(msg.text) ? "end" : "message";
+  const event = loc ? "location" : isEnd(msg.text) ? "end" : isStart(msg.text) ? "start" : "message";
   const st = await deps2.event(msg.from, event, loc?.lat, loc?.lng, msg.profileName ?? void 0);
   if (!st.known) {
     return [text(`\u{1F695} Este n\xFAmero no est\xE1 registrado como chofer de SoyTuTaxi.
@@ -2253,6 +2257,12 @@ Mand\xE1 *FIN* cuando quieras dejar de recibir ofertas. Si te mov\xE9s mucho, ma
 
 You're *available to work*: job offers will arrive here. Send *END* to stop receiving job offers.`)];
   }
+  if (event === "start") {
+    return [text(`${welcome}\u2705 \xA1Listo${name ? ", " + name : ""}! Est\xE1s *disponible para trabajar*: te mandamos las ofertas de viaje por ac\xE1.
+Para aparecer en el mapa mand\xE1 tu ubicaci\xF3n \u{1F4CD} desde el tel\xE9fono. Mand\xE1 *FIN* para dejar de recibir ofertas.
+
+You're *available to work*. Send your location \u{1F4CD} from your phone to show on the map. Send *END* to stop receiving job offers.`)];
+  }
   if (event === "end") {
     return [text(st.wasOnShift ? `\u23F8\uFE0F Listo${name ? ", " + name : ""}: ya no vas a recibir ofertas. Mand\xE1 tu ubicaci\xF3n \u{1F4CD} cuando quieras volver a trabajar.
 
@@ -2260,9 +2270,9 @@ You won't receive any more job offers. Send your location \u{1F4CD} to start aga
   }
   return [text(welcome + (st.onShift ? `Est\xE1s disponible \u2705. Las ofertas llegan por ac\xE1. Mand\xE1 *FIN* para dejar de recibirlas.
 
-You're available \u2705. Send *END* to stop receiving job offers.` : `Para empezar a trabajar mand\xE1 tu *ubicaci\xF3n* \u{1F4CD} (clip \u{1F4CE} \u2192 Ubicaci\xF3n \u2192 Enviar tu ubicaci\xF3n actual).
+You're available \u2705. Send *END* to stop receiving job offers.` : `Para empezar a trabajar mand\xE1 tu *ubicaci\xF3n* \u{1F4CD} (clip \u{1F4CE} \u2192 Ubicaci\xF3n \u2192 Enviar tu ubicaci\xF3n actual), o escrib\xED *START*.
 
-To start working, send your *location* \u{1F4CD} (\u{1F4CE} \u2192 Location \u2192 Send your current location).`))];
+To start working, send your *location* \u{1F4CD} (\u{1F4CE} \u2192 Location \u2192 Send your current location), or type *START*.`))];
 }
 
 // supabase/functions/_shared/whatsapp/copy.ts

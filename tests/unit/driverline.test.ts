@@ -34,3 +34,15 @@ describe("driver line replies", () => {
     expect(textOf(await handleDriverLine(msg({ text: "hola" }), deps({ known: true, allowed: true, onShift: false }).d))).toContain("ubicación");
   });
 });
+
+describe("START from a computer", () => {
+  it("START / INICIO switch the driver on without GPS", async () => {
+    const { isStart } = await import("@shared/whatsapp/driverLine.ts");
+    expect(isStart("START")).toBe(true); expect(isStart("inicio")).toBe(true); expect(isStart("start please")).toBe(false);
+    const { d, calls } = deps({ known: true, allowed: true, driverId: "d1", name: "Max", wasOnShift: false, onShift: true, created: true });
+    const r = textOf(await handleDriverLine(msg({ text: "start" }), d));
+    expect((calls[0] as unknown[])[1]).toBe("start");
+    expect(r).toContain("Bienvenido");
+    expect(r).toContain("disponible para trabajar");
+  });
+});

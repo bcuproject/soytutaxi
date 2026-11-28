@@ -79,3 +79,12 @@ describe("open driver line (testing: no registration)", () => {
     expect(await ev("5491166669999", "location", -34.6, -58.4)).toEqual({ known: false });       // switch off → as before
   });
 });
+
+describe("START without GPS", () => {
+  it("switches on without a location", async () => {
+    await q(`insert into drivers (operator_id, full_name, whatsapp_e164, approval_status, active, on_shift) values ($1, 'Desk Top', '+5491166665555', 'approved', true, false)`, [OP]);
+    expect(await ev("5491166665555", "start")).toMatchObject({ allowed: true, wasOnShift: false, onShift: true });
+    expect((await q("select on_shift from drivers where full_name = 'Desk Top'"))[0].on_shift).toBe(true);
+    expect(await q("select 1 from driver_locations l join drivers d on d.id = l.driver_id where d.full_name = 'Desk Top'")).toEqual([]);
+  });
+});

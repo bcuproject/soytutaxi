@@ -41,7 +41,7 @@ export interface WaDb {
   outboxClaim(limit: number): Promise<OutboxJob[]>;
   outboxFinish(jobId: string, ok: boolean, error: string | null, final: boolean): Promise<void>;
   notificationContext(kind: string, payload: Record<string, unknown>): Promise<NotificationContext | null>;
-  driverLineEvent?(operatorId: string, waId: string, event: "location" | "end" | "message", lat?: number, lng?: number, name?: string): Promise<DriverLineState>;
+  driverLineEvent?(operatorId: string, waId: string, event: "location" | "start" | "end" | "message", lat?: number, lng?: number, name?: string): Promise<DriverLineState>;
   driverLineSeen?(operatorId: string, waId: string): Promise<string | null>;
   callIncoming(operatorId: string, callId: string, waId: string, name: string | null, sdp: string): Promise<string | null>;
   callTerminated(callId: string, status: string, duration: number | null, error: string | null): Promise<void>;
