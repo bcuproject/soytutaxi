@@ -886,6 +886,63 @@ function PaymentBox({ r, onChanged }: { r: DispatchRow; onChanged: () => void })
   );
 }
 
+// Mercado Pago keys, right where payments are set up (admins only). Saved write-only, like on the Conexiones page.
+const MP_WEBHOOK = "https://sxjhtsyguacfyixaeydz.supabase.co/functions/v1/payments/webhook";
+const MP_KEYS: [string, string, string][] = [
+  ["MP_ACCESS_TOKEN", "Access token", "APP_USR-… (real) o TEST-… (prueba)"],
+  ["MP_WEBHOOK_SECRET", "Clave secreta del webhook", "la muestra Mercado Pago al guardar el webhook"],
+  ["MP_COLLECTOR_ID", "User ID / Collector ID (opcional)", "número de tu cuenta, ej. 123456789"],
+];
+function MercadoPagoKeys() {
+  const [status, setStatus] = useState<Record<string, boolean> | null>(null);
+  const [vals, setVals] = useState<Record<string, string>>({});
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const toMap = (l: { name: string; set: boolean }[]) => Object.fromEntries(l.filter((x) => x.name.startsWith("MP_")).map((x) => [x.name, x.set]));
+  useEffect(() => { backend.secretStatus().then((l) => setStatus(toMap(l)), () => setStatus(null)); }, []);
+  if (!status) return null;   // only admins can see or change the keys
+  const ready = status.MP_ACCESS_TOKEN && status.MP_WEBHOOK_SECRET;
+  return (
+    <div className="mt-5 border-t border-ink-700 pt-4" data-testid="mp-keys">
+      <h3 className="font-semibold text-white">Conectar Mercado Pago</h3>
+      <p className={cx("mt-1 rounded-lg px-3 py-2 text-xs", ready ? "bg-emerald-500/10 text-emerald-200" : "bg-amber-500/10 text-amber-200")}>
+        {ready ? "✓ Conectado: los pagos online van por Mercado Pago." : "Sin conectar: los pasajeros ven el checkout de prueba. Cargá el access token y la clave del webhook."}
+      </p>
+      <ol className="mt-3 list-decimal space-y-1 pl-5 text-xs text-ink-300">
+        <li>En Mercado Pago Developers → Tus integraciones → tu aplicación → <b>Credenciales</b>: copiá el <b>Access token</b>.</li>
+        <li>En <b>Webhooks</b>, pegá esta URL y marcá el evento <b>Pagos</b>:
+          <span className="mt-1 flex items-center gap-2"><code className="select-all break-all rounded bg-ink-950 px-2 py-1 text-[11px] text-ink-100">{MP_WEBHOOK}</code>
+            <button type="button" className="shrink-0 rounded border border-ink-600 px-2 py-1 text-[11px] hover:border-cab-500"
+              onClick={() => navigator.clipboard?.writeText(MP_WEBHOOK).then(() => setCopied(true), () => {})}>{copied ? "Copiada ✓" : "Copiar"}</button></span></li>
+        <li>Guardá el webhook y copiá la <b>clave secreta</b> que aparece.</li>
+        <li>Pegá los datos acá abajo y tocá <b>Guardar claves</b>. En 30 segundos ya funciona.</li>
+      </ol>
+      <form className="mt-3 grid gap-2" onSubmit={async (e) => {
+        e.preventDefault(); setBusy(true); setMsg(null);
+        try {
+          const clean = Object.fromEntries(Object.entries(vals).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v));
+          setStatus(toMap(await backend.setSecrets(clean))); setVals({});
+          setMsg({ ok: true, text: "Guardado ✓ Las claves quedan cifradas y ya no se pueden ver." });
+        } catch (x) { setMsg({ ok: false, text: errText(x) }); } finally { setBusy(false); }
+      }}>
+        {MP_KEYS.map(([k, label, hint]) => (
+          <label key={k} className="grid gap-1 text-xs text-ink-400">
+            <span className="flex items-center justify-between">{label}<span className={status[k] ? "text-emerald-300" : "text-ink-600"}>{status[k] ? "✓ guardada" : "falta"}</span></span>
+            <input type={k === "MP_COLLECTOR_ID" ? "text" : "password"} autoComplete="off" spellCheck={false} aria-label={k} data-testid={`mp-${k}`}
+              value={vals[k] ?? ""} onChange={(e) => setVals({ ...vals, [k]: e.target.value })}
+              placeholder={status[k] ? "✓ guardada: escribí para reemplazar" : hint}
+              className="w-full rounded-lg border border-ink-700 bg-ink-950 px-2 py-2 font-mono text-[13px] text-white" />
+          </label>
+        ))}
+        <Button type="submit" className="mt-1 py-1.5 text-sm" disabled={busy || !Object.values(vals).some((v) => v.trim())} data-testid="mp-save">{busy ? "…" : "Guardar claves"}</Button>
+      </form>
+      {msg && <p className={cx("mt-2 rounded-lg px-3 py-2 text-xs", msg.ok ? "bg-emerald-500/10 text-emerald-200" : "bg-red-500/10 text-red-200")} role="status">{msg.text}</p>}
+      <p className="mt-2 text-[11px] text-ink-500">Empezá con credenciales TEST-… y una tarjeta de prueba; pasá a APP_USR-… cuando las tarifas reales estén cargadas.</p>
+    </div>
+  );
+}
+
 function PaymentSettingsButton() {
   const [open, setOpen] = useState(false);
   const [currency, setCurrency] = useState("ARS");
@@ -900,7 +957,7 @@ function PaymentSettingsButton() {
       <button onClick={() => setOpen(true)} className="text-ink-300 hover:text-white">Cobros</button>
       {open && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-black/60" onClick={() => setOpen(false)} role="dialog" aria-modal="true" aria-label="Cobros">
-          <div className="w-full max-w-sm rounded-2xl border border-ink-700 bg-ink-900 p-5 text-sm" onClick={(e) => e.stopPropagation()}>
+          <div className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-ink-700 bg-ink-900 p-5 text-sm" onClick={(e) => e.stopPropagation()}>
             <h2 className="text-lg font-semibold">Cobros con Mercado Pago</h2>
             <p className="mt-1 text-xs text-ink-400">Mercado Pago Argentina cobra en pesos. Las tarifas en dólares se convierten con este tipo de cambio al generar el link de pago (queda fijo en ese link).</p>
             <label className="mt-4 block text-xs text-ink-400">Moneda de cobro
@@ -917,6 +974,7 @@ function PaymentSettingsButton() {
             </div>
             {msg && <p className="mt-2 text-xs text-ink-200">{msg}</p>}
             <p className="mt-3 text-[11px] text-ink-500">Solo administración y finanzas pueden cambiarlo.</p>
+            <MercadoPagoKeys />
           </div>
         </div>
       )}
