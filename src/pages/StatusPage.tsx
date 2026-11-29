@@ -7,6 +7,7 @@ import { backend } from "../lib/backend";
 import { fmtLocalDate, fmtTime, formatMoney } from "../lib/format";
 import { useI18n } from "../lib/i18n";
 import { TripSummary, useConfig } from "./BookingPage";
+import { rememberTrip, WHATSAPP_NUMBER } from "../lib/myTrips";
 
 const STEPS = ["needs_driver", "held", "confirmed"] as const;
 const PassengerTrackMap = lazy(() => import("../components/PassengerTrackMap"));
@@ -21,7 +22,7 @@ export default function StatusPage() {
   const [tick, setTick] = useState(0);
   useEffect(() => {
     backend.api<BookingStatusView>("GET", `/bookings/${encodeURIComponent(ref)}`, undefined, { "x-status-token": sp.get("t") ?? "" })
-      .then(setView).catch(() => setView((v) => (v && v !== "missing" ? v : "missing")));
+      .then((v) => { setView(v); if (v && sp.get("t")) rememberTrip({ ref: v.reference, token: sp.get("t")!, pickupAt: v.agreedPickupAt }); }).catch(() => setView((v) => (v && v !== "missing" ? v : "missing")));
   }, [ref, sp, tick]);
   // Back from Mercado Pago (?pago=1): the payment is confirmed by Mercado Pago's server notification,
   // never by this page, so re-read the status for a minute until it shows as paid.
@@ -119,7 +120,7 @@ export default function StatusPage() {
         {view.allowedActions.includes("cancel") && <CancelBox view={view} token={sp.get("t") ?? ""} locale={locale} onDone={() => setTick((x) => x + 1)} />}
 
         {view.allowedActions.includes("contact_staff") && (
-          <a href={`https://wa.me/5491163692528?text=${encodeURIComponent(view.reference)}`} target="_blank" rel="noreferrer"
+          <a href={`https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(view.reference)}`} target="_blank" rel="noreferrer"
             className="mt-6 block text-center text-sm text-cab-400 hover:text-cab-500">{t("status.help")} →</a>
         )}
       </div>

@@ -11,6 +11,7 @@ import { FlightsPanel } from "../components/FlightsPanel";
 import { DriversAdmin } from "../components/DriversAdmin";
 import { ReportsPanel } from "../components/ReportsPanel";
 import { AccountsPanel } from "../components/AccountsPanel";
+import { PickupPointsPanel } from "../components/PickupPointsPanel";
 import { WhatsAppSetup } from "../components/WhatsAppSetup";
 import { NewBookingsBell } from "../components/NewBookings";
 import { CallDesk, CallModeSwitch, useCallSettings } from "../components/CallDesk";
@@ -255,7 +256,7 @@ function Dispatch({ session, onSignOut }: { session: StaffSession; onSignOut: ()
         {tab === "bookings" && <BookingsGrid rows={filtered} onSelect={setSelected} />}
         {tab === "flights" && <FlightsPanel />}
         {tab === "drivers" && <DriversAdmin />}
-        {tab === "accounts" && <AccountsPanel />}
+        {tab === "accounts" && <><AccountsPanel /><PickupPointsPanel /></>}
         {tab === "reports" && <ReportsPanel />}
         {tab === "whatsapp" && <WhatsAppConnection />}
         {tab === "whatsapp" && <WhatsAppInbox onCount={setWaPending} onOpenBooking={(ref) => {
@@ -624,8 +625,8 @@ function BookingDrawer({ row: r, drivers, board, onChanged, onClose }: { row: Di
           <div className={item}><dt className="text-ink-400">Hasta</dt><dd>{r.dropoffPlace.label} <a className="ml-1 text-xs text-cab-400" href={mapsUrl(r.dropoffPlace.label)} target="_blank" rel="noreferrer">mapa</a></dd></div>
           <div className={item}><dt className="text-ink-400">{L.flight}</dt><dd><span className="font-mono">{r.flightDesignator ? `${r.flightDesignator} · llegada ${r.flightLocalArrivalDate}` : r.flightExceptionReason ? `Excepción: ${r.flightExceptionReason}` : "—"}</span>
             {r.flightDesignator && <FlightLine r={r} />}</dd></div>
-          {r.direction === "from_airport" && ["needs_driver", "held", "confirmed"].includes(r.state) && (
-            <div className={item}><dt className="text-ink-400">Llegada</dt><dd><StaffArrival bookingId={r.id} key={r.id + r.version} /></dd></div>
+          {["needs_driver", "held", "confirmed"].includes(r.state) && (
+            <div className={item}><dt className="text-ink-400">{r.direction === "from_airport" ? "Llegada" : "Pasajero"}</dt><dd><StaffArrival bookingId={r.id} airport={r.direction === "from_airport"} key={r.id + r.version} /></dd></div>
           )}
           <div className={item}><dt className="text-ink-400">{L.vehicle}</dt><dd>{VC_ES[r.vehicleClass]} · {r.passengers} pax · {r.largeBags} valijas · {r.carryOn} mano</dd></div>
           <div className={item}><dt className="text-ink-400">{L.passenger}</dt><dd>
@@ -680,8 +681,9 @@ const REVIEW_ES: Record<string, string> = {
 // Airport pickups: what the passenger told us after landing, and where the driver waits. Staff can enter it
 // for the passenger (e.g. after a phone call); the driver is told straight away.
 const ARR_STAFF: [("immigration" | "baggage" | "outside"), string][] = [["immigration", "🛂 Pasó migraciones"], ["baggage", "🧳 Equipaje"], ["outside", "🚪 Salió"]];
-function StaffArrival({ bookingId }: { bookingId: string }) {
-  const [a, setA] = useState<{ status: string | null; door: string | null; updatedAt: string | null; spot: string | null } | null>(null);
+function StaffArrival({ bookingId, airport }: { bookingId: string; airport: boolean }) {
+  const [a, setA] = useState<{ status: string | null; door: string | null; updatedAt: string | null; spot: string | null;
+    pin?: { lat: number; lng: number; place: string | null; at: string } | null } | null>(null);
   const [door, setDoor] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const load = useCallback(() => { backend.dispatchArrivals().then((m) => setA(m[bookingId] ?? null)).catch(() => {}); }, [bookingId]);
@@ -694,10 +696,12 @@ function StaffArrival({ bookingId }: { bookingId: string }) {
     <div className="text-xs" data-testid="staff-arrival">
       <div className="text-sm">{label}{a?.door ? ` · 🚪 ${a.door}` : ""}{a?.updatedAt ? <span className="text-ink-500"> · {fmtTime(a.updatedAt)}</span> : null}</div>
       {a?.spot && <div className="text-emerald-300">Chofer espera en: {a.spot}</div>}
-      <div className="mt-1.5 flex flex-wrap gap-1">
+      {a?.pin && <div>📍 Pasajero en: <a className="text-cab-400 underline" target="_blank" rel="noreferrer"
+        href={`https://www.google.com/maps/search/?api=1&query=${a.pin.lat},${a.pin.lng}`}>{a.pin.place ?? "ver en el mapa"}</a> <span className="text-ink-500">· {fmtTime(a.pin.at)}</span></div>}
+      {airport && <div className="mt-1.5 flex flex-wrap gap-1">
         {ARR_STAFF.map(([k, l]) => <button key={k} onClick={() => send(k)} className="rounded-lg border border-ink-700 px-2 py-1 hover:border-cab-500">{l}</button>)}
         <input value={door} onChange={(e) => setDoor(e.target.value)} maxLength={40} placeholder="Puerta…" className="w-24 rounded-lg border border-ink-700 bg-ink-950 px-2 py-1" />
-      </div>
+      </div>}
       {err && <div className="mt-1 text-red-300">{err}</div>}
     </div>
   );

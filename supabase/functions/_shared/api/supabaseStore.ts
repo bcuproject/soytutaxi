@@ -3,7 +3,7 @@
 
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import type { OperatorConfig } from "../domain/types.ts";
-import type { HotelInfo } from "./store.ts";
+import type { HotelInfo, PickupPoint } from "./store.ts";
 import { ApiError, type Actor, type BookingStatusView, type CreateBookingArgs, type QuoteRow, type Store } from "./store.ts";
 import { rowsToConfig } from "./configMapping.ts";
 
@@ -119,6 +119,18 @@ export class SupabaseStore implements Store {
     const { data, error } = await this.db.rpc("passenger_rate", { p_reference: reference, p_token_hash: tokenHash, p_score: score, p_comment: comment });
     if (error) throw mapPgError(error);
     return data;
+  }
+
+  async pointByCode(code: string) {
+    const { data, error } = await this.db.rpc("pickup_point_public", { p_code: code });
+    if (error) throw mapPgError(error);
+    return (data ?? null) as PickupPoint | null;
+  }
+
+  async atPoint(reference: string, tokenHash: string, code: string) {
+    const { data, error } = await this.db.rpc("passenger_at_point", { p_reference: reference, p_token_hash: tokenHash, p_code: code });
+    if (error) throw mapPgError(error);
+    return data as { place: string | null; driverTold: boolean };
   }
 
   async arrivalUpdate(reference: string, tokenHash: string, status: string, door: string | null) {

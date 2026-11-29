@@ -90,6 +90,9 @@ export const TEMPLATES: { kind: string; name: string; category: "UTILITY"; body:
     body: "Cambió el horario del viaje {{1}}: nueva búsqueda {{2}}. Revisalo en la app de choferes.", example: ["STT-AB12CD", "sábado 28/11, 11:15"] },
   { kind: "notify.driver.arrival", name: "stt_driver_arrival", category: "UTILITY",
     body: "🛬 Novedad del viaje {{1}}: {{2}}. Revisá la app de choferes.", example: ["STT-AB12CD", "Emma ya salió · Puerta 5"] },
+  { kind: "notify.driver.passenger_pin", name: "stt_driver_passenger_pin", category: "UTILITY",
+    body: "📍 Ubicación del pasajero del viaje {{1}}: {{2}}. Abrí el mapa: {{3}} Gracias.",
+    example: ["STT-AB12CD", "Emma · Bahía A3, Terminal A", "https://www.google.com/maps/search/?api=1&query=-34.8155,-58.5348"] },
   { kind: "notify.driver.released", name: "stt_driver_released", category: "UTILITY",
     body: "El viaje {{1}} del {{2}} ya no está asignado a vos. Gracias.", example: ["STT-AB12CD", "sábado 28/11, 10:30"] },
 ];

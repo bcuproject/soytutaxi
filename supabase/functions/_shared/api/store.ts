@@ -85,6 +85,11 @@ export interface BookingStatusView {
   arrival?: PassengerArrival | null;
 }
 
+export interface PickupPoint {
+  code: string; kind: "airport_bay" | "hotel" | "public"; name: string; detail: string | null;
+  lat: number | null; lng: number | null; zoneCode: string | null; airport: string | null;
+}
+
 export type ArrivalStep = "immigration" | "baggage" | "outside";
 export interface PassengerArrival {
   status: "landed" | ArrivalStep | null; door: string | null; updatedAt: string | null;
@@ -114,6 +119,10 @@ export interface Store {
   cancelBooking(reference: string, statusTokenHash: string, reason: string | null): Promise<CancelTerms & { cancelled: true }>;
   rateBooking(reference: string, statusTokenHash: string, score: number, comment: string | null): Promise<{ score: number }>;
   /** Passenger arrival update from the status page (told to the driver). */
+  /** Pickup-point / hotel QR code → public info, or null. */
+  pointByCode?(code: string): Promise<PickupPoint | null>;
+  /** "I'm here" from a scanned QR, with the booking's status link. */
+  atPoint?(reference: string, statusTokenHash: string, code: string): Promise<{ place: string | null; driverTold: boolean }>;
   arrivalUpdate?(reference: string, statusTokenHash: string, status: ArrivalStep, door: string | null): Promise<{ status: string; door: string | null }>;
   /** Resolve a bearer token to a staff actor for the operator, or null. */
   resolveActor(bearer: string, operatorId: string): Promise<Actor | null>;

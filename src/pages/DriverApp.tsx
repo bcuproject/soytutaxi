@@ -405,7 +405,7 @@ function MyPay() {
 
 const active = (j: DriverJob) => j.tripStage !== "complete" && j.tripStage !== "no_show";
 
-const ARR_ES: Record<string, string> = { landed: "🛬 Vuelo aterrizado", immigration: "🛂 Ya pasó migraciones", baggage: "🧳 Retirando equipaje", outside: "🚪 Ya salió" };
+const ARR_ES: Record<string, string> = { landed: "🛬 Aterrizó", immigration: "🛂 Ya pasó migraciones", baggage: "🧳 Retirando equipaje", outside: "🚪 Ya salió" };
 
 function JobCard({ job: j, now, busy, act, arrival, primary = false }: {
   job: DriverJob; now: number; busy: boolean; act: (fn: () => Promise<unknown>, ok?: string) => void; arrival?: DriverArrival; primary?: boolean;
@@ -428,6 +428,13 @@ function JobCard({ job: j, now, busy, act, arrival, primary = false }: {
           {j.claimSource === "board" && <span className="text-[10px] text-ink-500">de la bolsa</span>}
         </div>
       </div>
+      {arrival?.pin && (
+        <a className="mt-3 block rounded-xl border border-emerald-500/50 bg-emerald-500/15 px-3 py-2" data-testid="job-pin" target="_blank" rel="noreferrer"
+          href={`https://www.google.com/maps/search/?api=1&query=${arrival.pin.lat},${arrival.pin.lng}`}>
+          <div className="font-semibold">📍 El pasajero está en: {arrival.pin.place ?? "ubicación enviada"}</div>
+          <div className="text-[11px] text-ink-300">A las {fmtTime(arrival.pin.at)} · tocá para abrir el mapa</div>
+        </a>
+      )}
       {arrival?.status && (
         <div className="mt-3 rounded-xl border border-cab-500/50 bg-cab-500/15 px-3 py-2" data-testid="job-arrival">
           <div className="font-semibold">{ARR_ES[arrival.status]}{arrival.status === "outside" && arrival.door ? ` · 🚪 ${arrival.door}` : ""}</div>

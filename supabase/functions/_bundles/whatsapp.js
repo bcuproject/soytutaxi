@@ -416,6 +416,16 @@ var SupabaseStore = class {
     if (error) throw mapPgError(error);
     return data;
   }
+  async pointByCode(code) {
+    const { data, error } = await this.db.rpc("pickup_point_public", { p_code: code });
+    if (error) throw mapPgError(error);
+    return data ?? null;
+  }
+  async atPoint(reference, tokenHash, code) {
+    const { data, error } = await this.db.rpc("passenger_at_point", { p_reference: reference, p_token_hash: tokenHash, p_code: code });
+    if (error) throw mapPgError(error);
+    return data;
+  }
   async arrivalUpdate(reference, tokenHash, status2, door) {
     const { data, error } = await this.db.rpc("passenger_arrival", { p_reference: reference, p_token_hash: tokenHash, p_status: status2, p_door: door });
     if (error) throw mapPgError(error);
@@ -1858,6 +1868,13 @@ var TEMPLATES = [
     example: ["STT-AB12CD", "Emma ya sali\xF3 \xB7 Puerta 5"]
   },
   {
+    kind: "notify.driver.passenger_pin",
+    name: "stt_driver_passenger_pin",
+    category: "UTILITY",
+    body: "\u{1F4CD} Ubicaci\xF3n del pasajero del viaje {{1}}: {{2}}. Abr\xED el mapa: {{3}} Gracias.",
+    example: ["STT-AB12CD", "Emma \xB7 Bah\xEDa A3, Terminal A", "https://www.google.com/maps/search/?api=1&query=-34.8155,-58.5348"]
+  },
+  {
     kind: "notify.driver.released",
     name: "stt_driver_released",
     category: "UTILITY",
@@ -2523,6 +2540,15 @@ var es = {
   nArr_baggage: "{name} est\xE1 retirando el equipaje",
   nArr_outside: "{name} ya sali\xF3",
   nArrDoor: " \xB7 \u{1F6AA} {door}",
+  landedThanks: "\u{1F6EC} *\xA1Bienvenido!* Le avisamos a {driver} que aterrizaste ({ref}).\n\nAvisale c\xF3mo ven\xEDs con los botones \u{1F447} \u2014 o mand\xE1 tu ubicaci\xF3n \u{1F4CD} cuando est\xE9s afuera.",
+  noCurrentTrip: "No encontramos un viaje tuyo para ahora con este n\xFAmero. Si reservaste con otro tel\xE9fono, escrib\xED *operador* y te ayudamos.",
+  pinSent: "\u{1F4CD} Le mandamos tu ubicaci\xF3n a {driver} ({ref}). Quedate cerca de ese punto; si te mov\xE9s, mand\xE1 la ubicaci\xF3n de nuevo.",
+  pinSaved: "\u{1F4CD} Guardamos tu ubicaci\xF3n para el viaje {ref}. En cuanto tengas chofer, la va a ver.",
+  pointSent: "\u2705 Le avisamos a tu chofer que est\xE1s en: *{place}*. Esper\xE1 ah\xED, ya va.",
+  pointSaved: "\u2705 Guardamos que est\xE1s en: *{place}*. En cuanto tengas chofer, lo va a ver.",
+  pointUnknown: "No reconocemos ese c\xF3digo QR. Mand\xE1 tu ubicaci\xF3n \u{1F4CD} o escrib\xED *operador*.",
+  nDriverPin: "\u{1F4CD} *{ref}*: {name} est\xE1 ac\xE1{place}\nhttps://www.google.com/maps/search/?api=1&query={lat},{lng}",
+  nArr_landed: "{name} avisa que aterriz\xF3",
   nOnTheWay: "\u{1F698} *{driver} ya sali\xF3 a buscarte* ({ref})\n{car}\n\nSegu\xED el auto en vivo: {url}",
   nArrived: "\u{1F4CD} *{driver} lleg\xF3 al punto de encuentro* ({ref})\n{car}\n\nEstado y mapa: {url}",
   nRating: "\u{1F64F} \xA1Gracias por viajar con SoyTuTaxi! \xBFC\xF3mo estuvo tu viaje *{ref}*?",
@@ -2692,6 +2718,15 @@ Or tap a button (or type *1* book \xB7 *2* my booking \xB7 *3* talk to a person)
   nArr_baggage: "{name} is collecting their luggage",
   nArr_outside: "{name} is outside",
   nArrDoor: " \xB7 \u{1F6AA} {door}",
+  landedThanks: "\u{1F6EC} *Welcome!* We told {driver} you've landed ({ref}).\n\nLet them know how you're doing with the buttons \u{1F447} \u2014 or send your location \u{1F4CD} once you're outside.",
+  noCurrentTrip: "We can't find a trip for you right now with this number. If you booked with another phone, type *agent* and we'll help.",
+  pinSent: "\u{1F4CD} We sent your location to {driver} ({ref}). Stay close to that spot; if you move, send your location again.",
+  pinSaved: "\u{1F4CD} We saved your location for trip {ref}. Your driver will see it as soon as one is assigned.",
+  pointSent: "\u2705 We told your driver you're at: *{place}*. Wait there, they're on their way.",
+  pointSaved: "\u2705 We saved that you're at: *{place}*. Your driver will see it as soon as one is assigned.",
+  pointUnknown: "We don't recognise that QR code. Send your location \u{1F4CD} or type *agent*.",
+  nDriverPin: "\u{1F4CD} *{ref}*: {name} is here{place}\nhttps://www.google.com/maps/search/?api=1&query={lat},{lng}",
+  nArr_landed: "{name} says they've landed",
   nOnTheWay: "\u{1F698} *{driver} is on the way to pick you up* ({ref})\n{car}\n\nFollow the car live: {url}",
   nArrived: "\u{1F4CD} *{driver} has arrived at the pickup point* ({ref})\n{car}\n\nStatus and map: {url}",
   nRating: "\u{1F64F} Thanks for riding with SoyTuTaxi! How was your trip *{ref}*?",
@@ -2935,6 +2970,8 @@ function extractAll(text, zones, today, locale) {
 }
 
 // supabase/functions/_shared/whatsapp/engine.ts
+var LANDED_RE = /^(ya\s+)?(aterrice|aterrizamos|aterrizo el (vuelo|avion)|llegue|llegamos)\b|^((i|we)\s*(have|'ve|ve)?\s*)?(just\s+)?landed\b/;
+var POINT_RE = /\b(?:punto|point)\s+([a-z0-9]{6,24})\b/i;
 var FIELD_ORDER = ["direction", "airport", "zoneCode", "placeText", "date", "time", "flight", "passengers", "largeBags", "carryOn"];
 var QUOTE_FIELDS = ["direction", "airport", "zoneCode", "placeText", "lat", "lng", "date", "time", "flight", "passengers", "largeBags", "carryOn", "vehicleClass"];
 function typedPayment(text, allowed) {
@@ -3019,6 +3056,22 @@ var Turn = class {
     if (this.step === "arrival_door" && this.text && this.draft.arrivalBooking && this.deps.arrival && !wantsStaff(this.text)) {
       const unknown = /^(no s[eé]|nose|no lo s[eé]|ni idea|don'?t know|dont know|no idea|skip)\.?$/i.test(this.text.trim());
       return this.arrival(this.draft.arrivalBooking, "outside", unknown ? null : this.text.trim().slice(0, 40));
+    }
+    if (!this.id && this.deps.currentTrip) {
+      const inBooking = !["menu", "done", "handoff", "rate_comment", "arrival_door"].includes(this.step);
+      const pm = POINT_RE.exec(this.text);
+      if (pm && this.deps.atPoint) return this.atPoint(pm[1].toLowerCase());
+      const landed = !!this.text && LANDED_RE.test(strip(this.text));
+      const pin = this.msg.type === "location" && this.msg.location && !inBooking;
+      if (landed || pin) {
+        const trip = await this.deps.currentTrip(this.phone).catch(() => null);
+        if (trip && pin && this.deps.passengerPin) return this.pin(trip);
+        if (trip && landed && trip.direction === "from_airport" && this.deps.arrival) return this.landed(trip);
+        if (landed && !trip) {
+          this.textOut(this.t("noCurrentTrip"));
+          return;
+        }
+      }
     }
     const rm = /^rate:([0-9a-f-]{36}):([1-5])$/.exec(this.id);
     if (rm && this.deps.rate) return this.rate(rm[1], +rm[2], null);
@@ -3250,6 +3303,41 @@ ${lines.join("\n\n")}`);
     } catch (e) {
       const code = e instanceof ApiError ? e.code : "error";
       this.textOut(this.t("cancelRefused", { ref: reference, why: this.t(`why_${code}`) || code }));
+    }
+  }
+  async landed(trip) {
+    const driver = trip.driverName ?? (this.locale === "en" ? "your driver" : "tu chofer");
+    try {
+      await this.deps.arrival(this.phone, trip.bookingId, "landed", null);
+      this.replies.push({
+        type: "buttons",
+        text: this.t("landedThanks", { driver, ref: trip.reference }),
+        buttons: ["immigration", "baggage", "outside"].map((st) => ({ id: `arr:${trip.bookingId}:${st}`, title: this.t(`arr_${st}`) }))
+      });
+      this.step = "done";
+    } catch (e) {
+      this.textOut(this.t("arrError", { reason: e instanceof ApiError ? e.code : "error" }));
+    }
+  }
+  async pin(trip) {
+    const { lat, lng, name, address } = this.msg.location;
+    const place = [name, address].filter(Boolean).join(", ").slice(0, 160) || null;
+    try {
+      const r = await this.deps.passengerPin(this.phone, trip.bookingId, lat, lng, place);
+      this.textOut(this.t(r.driverTold ? "pinSent" : "pinSaved", { driver: trip.driverName ?? (this.locale === "en" ? "your driver" : "tu chofer"), ref: trip.reference }));
+      this.step = "done";
+    } catch (e) {
+      this.textOut(this.t("arrError", { reason: e instanceof ApiError ? e.code : "error" }));
+    }
+  }
+  async atPoint(code) {
+    try {
+      const r = await this.deps.atPoint(this.phone, code);
+      this.textOut(this.t(r.driverTold ? "pointSent" : "pointSaved", { place: r.place ?? "" }));
+      this.step = "done";
+    } catch (e) {
+      const c = e instanceof ApiError ? e.code : "error";
+      this.textOut(c === "no_current_trip" ? this.t("noCurrentTrip") : c === "point_not_found" ? this.t("pointUnknown") : this.t("arrError", { reason: c }));
     }
   }
   async arrival(bookingId, status2, door) {
@@ -4045,7 +4133,7 @@ async function composeNotification(kind, ctx, opts) {
       if (!d) return { send: false, reason: "no_driver", final: true };
       if (!d.verified) return { send: false, reason: "driver_whatsapp_unverified", final: true };
       const st = ctx.arrival?.status;
-      if (!st || st === "landed") return { send: false, reason: "no_update", final: true };
+      if (!st) return { send: false, reason: "no_update", final: true };
       to = digits(d.phone);
       lastInbound = d.lastInboundAt;
       const who = ctx.passenger.name.split(" ")[0] || "El pasajero";
@@ -4110,6 +4198,19 @@ async function composeNotification(kind, ctx, opts) {
         buttons: [{ id: `offer:${o.id}:a`, title: say(locale, "btnAccept") }, { id: `offer:${o.id}:d`, title: say(locale, "btnDecline") }]
       };
       params = [ctx.reference, when2(ctx.pickupAt, locale), earn];
+      break;
+    }
+    case "notify.driver.passenger_pin": {
+      const d = ctx.driver, pin = ctx.arrival?.pin;
+      if (!d) return { send: false, reason: "no_driver", final: true };
+      if (!pin) return { send: false, reason: "no_pin", final: true };
+      if (!d.verified) return { send: false, reason: "driver_whatsapp_unverified", final: true };
+      to = digits(d.phone);
+      lastInbound = d.lastInboundAt;
+      const who = ctx.passenger.name.split(" ")[0] || "El pasajero";
+      const ll = { lat: pin.lat.toFixed(6), lng: pin.lng.toFixed(6) };
+      message = { type: "text", text: say("es-AR", "nDriverPin", { ref: ctx.reference, name: who, place: pin.place ? `: ${pin.place}` : "", ...ll }) };
+      params = [ctx.reference, `${who}${pin.place ? ` \xB7 ${pin.place}` : ""}`, `https://www.google.com/maps/search/?api=1&query=${ll.lat},${ll.lng}`];
       break;
     }
     case "notify.driver.assigned":
@@ -4265,6 +4366,9 @@ async function handleOne(msg, cfg, deps2) {
       cancelBooking: deps2.db.passengerCancel ? (phone, ref, ok) => deps2.db.passengerCancel(cfg.operatorId, phone, ref, ok, "whatsapp") : void 0,
       rate: deps2.db.rate ? (phone, id, n, c) => deps2.db.rate(cfg.operatorId, phone, id, n, c) : void 0,
       arrival: deps2.db.arrival ? (phone, id, st, door) => deps2.db.arrival(cfg.operatorId, phone, id, st, door) : void 0,
+      currentTrip: deps2.db.currentTrip ? (phone) => deps2.db.currentTrip(cfg.operatorId, phone) : void 0,
+      passengerPin: deps2.db.passengerPin ? (phone, id, lat, lng, place) => deps2.db.passengerPin(cfg.operatorId, phone, id, lat, lng, place) : void 0,
+      atPoint: deps2.db.atPoint ? (phone, code) => deps2.db.atPoint(cfg.operatorId, phone, code) : void 0,
       assistant: deps2.assistant ?? null,
       customerContext: deps2.db.customerContext ? (phone) => deps2.db.customerContext(cfg.operatorId, phone) : void 0,
       dateFlowId: deps2.templates?.["flow.datetime"]?.name ?? null,
@@ -4523,6 +4627,9 @@ var waDb = {
   passengerCancel: (op, phone, ref, ok, via) => rpc("wa_passenger_cancel", { p_operator: op, p_phone: phone, p_reference: ref, p_confirm: ok, p_via: via }),
   rate: (op, phone, id, n, c) => rpc("wa_rate", { p_operator: op, p_phone: phone, p_booking: id, p_score: n, p_comment: c }),
   arrival: (op, phone, id, st, door) => rpc("wa_arrival", { p_operator: op, p_phone: phone, p_booking: id, p_status: st, p_door: door }),
+  currentTrip: (op, phone) => rpc("wa_current_trip", { p_operator: op, p_phone: phone }),
+  passengerPin: (op, phone, id, lat, lng, place) => rpc("wa_passenger_pin", { p_operator: op, p_phone: phone, p_booking: id, p_lat: lat, p_lng: lng, p_place: place }),
+  atPoint: (op, phone, code) => rpc("wa_at_point", { p_operator: op, p_phone: phone, p_code: code }),
   outboxClaim: (limit) => rpc("wa_outbox_claim", { p_limit: limit }),
   outboxFinish: (job, ok, error, final) => rpc("wa_outbox_finish", { p_job: job, p_ok: ok, p_error: error, p_final: final }),
   notificationContext: (kind, payload) => rpc("wa_notification_context", { p_kind: kind, p_payload: payload }),

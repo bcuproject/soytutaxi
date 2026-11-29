@@ -16,7 +16,8 @@ export interface NotificationContext {
   offer: { id: string; status: string; expiresAt: string; earningsMinor: number | null; currency: string | null;
            driver: { id: string; name: string; phone: string | null; verified: boolean; lastInboundAt: string | null } } | null;
   /** Airport pickups: what the passenger told us (immigration / baggage / outside + door) and where the driver waits. */
-  arrival?: { status: string | null; door: string | null; driverSpot: string | null; meetingPoint: string | null; meetingPointEn: string | null } | null;
+  arrival?: { status: string | null; door: string | null; driverSpot: string | null; meetingPoint: string | null; meetingPointEn: string | null;
+              pin?: { lat: number; lng: number; place: string | null } | null } | null;
 }
 
 /** Button ids for the passenger's arrival updates (WhatsApp buttons and template quick replies). */
@@ -139,7 +140,7 @@ export async function composeNotification(
       if (!d) return { send: false, reason: "no_driver", final: true };
       if (!d.verified) return { send: false, reason: "driver_whatsapp_unverified", final: true };
       const st = ctx.arrival?.status;
-      if (!st || st === "landed") return { send: false, reason: "no_update", final: true };
+      if (!st) return { send: false, reason: "no_update", final: true };
       to = digits(d.phone); lastInbound = d.lastInboundAt;
       const who = ctx.passenger.name.split(" ")[0] || "El pasajero";
       const news = say("es-AR", `nArr_${st}` as "nArr_immigration", { name: who, door: ctx.arrival?.door ?? "" })
@@ -187,6 +188,18 @@ export async function composeNotification(
           pax: ctx.passengers, bags: ctx.largeBags, earn, expires: time(o.expiresAt) }),
         buttons: [{ id: `offer:${o.id}:a`, title: say(locale, "btnAccept") }, { id: `offer:${o.id}:d`, title: say(locale, "btnDecline") }] };
       params = [ctx.reference, when(ctx.pickupAt, locale), earn];
+      break;
+    }
+    case "notify.driver.passenger_pin": {
+      const d = ctx.driver, pin = ctx.arrival?.pin;
+      if (!d) return { send: false, reason: "no_driver", final: true };
+      if (!pin) return { send: false, reason: "no_pin", final: true };
+      if (!d.verified) return { send: false, reason: "driver_whatsapp_unverified", final: true };
+      to = digits(d.phone); lastInbound = d.lastInboundAt;
+      const who = ctx.passenger.name.split(" ")[0] || "El pasajero";
+      const ll = { lat: pin.lat.toFixed(6), lng: pin.lng.toFixed(6) };
+      message = { type: "text", text: say("es-AR", "nDriverPin", { ref: ctx.reference, name: who, place: pin.place ? `: ${pin.place}` : "", ...ll }) };
+      params = [ctx.reference, `${who}${pin.place ? ` · ${pin.place}` : ""}`, `https://www.google.com/maps/search/?api=1&query=${ll.lat},${ll.lng}`];
       break;
     }
     case "notify.driver.assigned":

@@ -94,6 +94,14 @@ await page.waitForFunction(() => /Door 5/.test(document.querySelector('[data-tes
 await page.waitForSelector('[data-testid="driver-spot"]', { timeout: 30000 });
 assert(await page.$eval('[data-testid="arrival"]', (e) => /waiting at/i.test(e.innerText) && /Door 5/.test(e.innerText)), "passenger arrival updates reach the driver and the driver's spot comes back");
 await page.screenshot({ path: `${SHOTS}/4g-arrival.png`, fullPage: true });
+// Pickup-point QR at the airport bay: the trip opened on this phone → one tap tells the driver "I'm here"
+await page.evaluate(() => { history.pushState({}, "", "/p/ezebaya3"); dispatchEvent(new PopStateEvent("popstate")); });
+await page.waitForSelector('[data-testid="at-point-trip"]', { timeout: 15000 });
+await page.screenshot({ path: `${SHOTS}/4h-point.png`, fullPage: true });
+await page.click('[data-testid="at-point-trip"]');
+await page.waitForSelector('[data-testid="at-point-done"]', { timeout: 15000 });
+assert(await page.$eval('[data-testid="at-point-done"]', (e) => /driver knows|chofer ya sabe/i.test(e.innerText)), "pickup-point QR tells the driver the passenger is at the bay");
+await page.screenshot({ path: `${SHOTS}/4i-point-done.png`, fullPage: true });
 
 // Dispatch (client-side navigation keeps the in-memory demo store)
 await page.evaluate(() => { history.pushState({}, "", "/despacho"); dispatchEvent(new PopStateEvent("popstate")); });
@@ -233,6 +241,16 @@ await clickText('[data-testid="invoice-row"] button', "Emitir");
 await page.waitForFunction(() => document.querySelector('[data-testid="invoice-row"]').innerText.includes("Emitida"));
 assert(true, "invoice issued");
 await page.screenshot({ path: `${SHOTS}/18-accounts.png`, fullPage: true });
+// Pickup points: create one for a hotel door with coordinates, listed with its QR link
+await page.waitForSelector('[data-testid="pp-name"]', { timeout: 15000 });
+await page.type('[data-testid="pp-name"]', "Hotel Faena · entrada");
+await page.type('[data-testid="pp-lat"]', "-34.6118");
+await page.type('[data-testid="pp-lng"]', "-58.3629");
+await page.click('[data-testid="pp-save"]');
+await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="pp-row"]')].some((r) => r.innerText.includes("Hotel Faena")));
+assert(await page.$$eval('[data-testid="pp-row"]', (rs) => rs.length >= 3 && rs.some((r) => /\/p\/[a-z0-9]{10}/.test(r.innerText))), "pickup-point QR codes listed and created from Despacho");
+await page.$eval('[data-testid="pickup-points"]', (e) => e.scrollIntoView());
+await page.screenshot({ path: `${SHOTS}/18b-pickup-points.png` });
 await clickText('[role="tab"]', "Informes");
 await page.waitForSelector('[data-testid="reports"] [role="img"]');
 assert(await page.$eval('[data-testid="reports"]', (e) => /por canal/i.test(e.innerText) && /reservas/i.test(e.innerText)), "reports dashboard");

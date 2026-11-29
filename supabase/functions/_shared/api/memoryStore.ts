@@ -9,7 +9,7 @@ import type {
   Vehicle, BookingSource, AssignmentState, TripStage,
 } from "../domain/types.ts";
 import {
-  ApiError, type Actor, type BookingStatusView, type CancelTerms, type PassengerTrip, type PassengerArrival, type ArrivalStep, type CreateBookingArgs, type CreateBookingResult, type QuoteRow, type Store,
+  ApiError, type Actor, type BookingStatusView, type CancelTerms, type PassengerTrip, type PassengerArrival, type ArrivalStep, type PickupPoint, type CreateBookingArgs, type CreateBookingResult, type QuoteRow, type Store,
 } from "./store.ts";
 
 interface MemQuote extends QuoteRow {
@@ -132,6 +132,12 @@ export interface DispatchRow {
 /** Demo hotel for the QR booking page (/h/demohotel1). */
 export const DEMO_HOTELS = [{ code: "demohotel1", name: "Hotel Alvear (demo)", kind: "hotel", address: "Av. Alvear 1891, Recoleta",
   zoneCode: "recoleta", lat: -34.5875, lng: -58.3895 }];
+
+/** Demo pickup points (/p/<code>): an arrivals bay at Ezeiza and a public spot in Palermo. */
+export const DEMO_POINTS: PickupPoint[] = [
+  { code: "ezebaya3", kind: "airport_bay", name: "Bahía A3 · Ezeiza", detail: "Terminal A, salida de Arribos, puerta 5", lat: -34.8155, lng: -58.5348, zoneCode: null, airport: "EZE" },
+  { code: "plazaserrano", kind: "public", name: "Plaza Serrano", detail: "Esquina Borges y Honduras", lat: -34.5886, lng: -58.4302, zoneCode: "palermo", airport: null },
+];
 
 let seq = 0;
 const uuid = () => (typeof globalThis.crypto?.randomUUID === "function" ? crypto.randomUUID() : `00000000-0000-4000-8000-${(++seq).toString(16).padStart(12, "0")}`);
@@ -259,6 +265,26 @@ export class MemoryStore implements Store {
       pickupPoint: pick, startedAt: started !== null ? new Date(started).toISOString() : null, driver, etaMin: eta };
   }
   private arrivals = new Map<string, Partial<PassengerArrival>>();
+  async pointByCode(code: string): Promise<PickupPoint | null> {
+    const c = code.toLowerCase();
+    const p = DEMO_POINTS.find((x) => x.code === c);
+    if (p) return p;
+    const h = DEMO_HOTELS.find((x) => x.code === c);
+    return h ? { code: h.code, kind: "hotel", name: h.name, detail: h.address, lat: h.lat, lng: h.lng, zoneCode: h.zoneCode, airport: null } : null;
+  }
+  async atPoint(reference: string, tokenHash: string, code: string) {
+    const b = this.byToken(reference, tokenHash);
+    const p = await this.pointByCode(code);
+    if (!p) throw new ApiError(404, "point_not_found");
+    const place = [p.name, p.detail].filter(Boolean).join(" · ");
+    if (b.journey.direction === "from_airport") {
+      const cur = this.arrivals.get(b.id) ?? {};
+      this.arrivals.set(b.id, { ...cur, status: "outside", door: place.slice(0, 40), updatedAt: this.clock().toISOString() });
+      if (!cur.driverSpot) setTimeout(() => { this.arrivals.set(b.id, { ...this.arrivals.get(b.id), driverSpot: `${p.name} · cartel con tu nombre` }); }, 3000);
+    }
+    this.events.push({ bookingId: b.id, kind: "passenger.pin", fromValue: null, toValue: place, actor: "passenger", at: this.clock().toISOString(), payload: { lat: p.lat, lng: p.lng, via: "qr" } });
+    return { place, driverTold: this.assignments.some((s) => s.bookingId === b.id && s.state === "confirmed") };
+  }
   async arrivalUpdate(reference: string, tokenHash: string, status: ArrivalStep, door: string | null) {
     const b = this.byToken(reference, tokenHash);
     if (b.journey.direction !== "from_airport") throw new ApiError(422, "not_airport_pickup");

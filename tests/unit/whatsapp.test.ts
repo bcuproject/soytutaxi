@@ -255,6 +255,29 @@ describe("WhatsApp booking — people and edge cases", () => {
     await send("no sé");
     expect(calls.at(-1)).toEqual(["+447700900123", id, "outside", null]);
   });
+
+  it("'aterricé', a GPS pin and a scanned pickup-point code reach the driver for the trip happening now", async () => {
+    const id = "0ae3d3b4-226e-4a3e-af67-db244cf9d348";
+    const calls: unknown[][] = [];
+    deps.currentTrip = async () => ({ bookingId: id, reference: "STT-ABC234", direction: "from_airport", state: "confirmed", arrivalStatus: null, driverName: "Lucía" });
+    deps.arrival = async (...a) => { calls.push(["arrival", ...a]); return { status: a[2], door: a[3] }; };
+    deps.passengerPin = async (...a) => { calls.push(["pin", ...a]); return { driverTold: true }; };
+    deps.atPoint = async (...a) => { calls.push(["point", ...a]); return { place: "Bahía A3 · Terminal A", driverTold: true }; };
+
+    const l = await send("Ya aterricé!");
+    expect(l[0].type === "buttons" && l[0].buttons.map((b) => b.id)).toEqual(["immigration", "baggage", "outside"].map((x) => `arr:${id}:${x}`));
+    expect(all(l)).toMatch(/Lucía/);
+    expect(all(await send({ lat: -34.8156, lng: -58.5349, name: "Terminal A" }))).toMatch(/ubicación a Lucía/);
+    expect(all(await send("📍 PUNTO ezebaya3 — Estoy acá: Bahía A3"))).toMatch(/Bahía A3 · Terminal A/);
+    expect(calls).toEqual([["arrival", "+447700900123", id, "landed", null], ["pin", "+447700900123", id, -34.8156, -58.5349, "Terminal A"], ["point", "+447700900123", "ezebaya3"]]);
+
+    // No trip now: 'landed' gets a clear answer; a pin falls back to booking (pickup address).
+    deps.currentTrip = async () => null;
+    expect(all(await send("landed"))).toMatch(/No encontramos un viaje/);
+    calls.length = 0;
+    await send({ lat: -34.5875, lng: -58.3895, name: "Hotel" });
+    expect(calls).toEqual([]);
+  });
 });
 
 describe("parsers", () => {

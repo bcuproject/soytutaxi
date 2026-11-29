@@ -3,7 +3,7 @@
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { handle } from "@shared/api/handler.ts";
-import { MemoryStore, type DispatchRow, type MemEvent } from "@shared/api/memoryStore.ts";
+import { DEMO_POINTS, MemoryStore, type DispatchRow, type MemEvent } from "@shared/api/memoryStore.ts";
 import { DEMO_DRIVERS, DEMO_VEHICLES } from "@shared/domain/fixtures.ts";
 import { addDaysLocal } from "@shared/domain/time.ts";
 import { sha256Hex } from "@shared/domain/crypto.ts";
@@ -126,8 +126,11 @@ export interface Backend {
   driverArrivals(): Promise<Record<string, DriverArrival>>;
   /** Tell the passenger where I'm waiting (door, bay, parking level). */
   setDriverSpot(assignmentId: string, spot: string): Promise<void>;
+  /** Despacho: pickup-point QR codes (airport bays, hotel doors, public spots). */
+  pickupPoints(): Promise<PickupPointRow[]>;
+  savePickupPoint(p: Partial<PickupPointRow> & { kind: PickupPointRow["kind"]; name: string; lat: number; lng: number }): Promise<{ id: string; code: string }>;
   /** Despacho: arrival news for today's airport pickups, keyed by booking id. */
-  dispatchArrivals(): Promise<Record<string, { status: string | null; door: string | null; updatedAt: string | null; spot: string | null }>>;
+  dispatchArrivals(): Promise<Record<string, { status: string | null; door: string | null; updatedAt: string | null; spot: string | null; pin?: DriverArrival["pin"] }>>;
   /** Despacho: enter an arrival update for the passenger (e.g. after a phone call). */
   dispatchArrival(bookingId: string, status: "immigration" | "baggage" | "outside", door: string | null): Promise<void>;
   progress(assignmentId: string, stage: TripStage, version: number): Promise<void>;
@@ -220,9 +223,15 @@ export interface DriverPrivate {
   kinName?: string | null; kinPhone?: string | null; kinRelation?: string | null; updatedAt?: string | null;
 }
 /** Weekly hours (weekday 0 = Sunday; end ≤ start runs past midnight) and time off. */
+export interface PickupPointRow {
+  id: string; code: string; kind: "airport_bay" | "hotel" | "public"; name: string; detail: string | null;
+  airport: string | null; zoneCode: string | null; lat: number; lng: number; active: boolean; scans30d: number;
+}
+
 export interface DriverArrival {
   status: "landed" | "immigration" | "baggage" | "outside" | null; door: string | null; updatedAt: string | null;
   spot: string | null; flightStatus: string | null; flightEta: string | null; meetingPoint: string | null;
+  pin?: { lat: number; lng: number; place: string | null; at: string } | null;
 }
 
 export interface Timetable {
@@ -506,6 +515,16 @@ class DemoBackend implements Backend {
   async respondOffer(): Promise<{ outcome: string }> { throw LIVE_ONLY(); }
   async driverJobs(): Promise<DriverJob[]> { throw LIVE_ONLY(); }
   async driverArrivals() { return {}; }
+  private demoPoints: PickupPointRow[] = DEMO_POINTS.map((p, i) => ({ ...p, id: `demo-point-${i}`, lat: p.lat!, lng: p.lng!, active: true, scans30d: 3 + i * 4 }));
+  async pickupPoints() { return this.demoPoints; }
+  async savePickupPoint(p: Parameters<Backend["savePickupPoint"]>[0]) {
+    const cur = p.id ? this.demoPoints.find((x) => x.id === p.id) : undefined;
+    if (cur) { Object.assign(cur, p); return { id: cur.id, code: cur.code }; }
+    const row: PickupPointRow = { id: `demo-point-${Date.now()}`, code: Math.random().toString(36).slice(2, 12).padEnd(10, "x"), detail: null, airport: null, zoneCode: null,
+      active: true, scans30d: 0, ...p };
+    this.demoPoints.push(row);
+    return { id: row.id, code: row.code };
+  }
   async setDriverSpot(): Promise<void> { throw LIVE_ONLY(); }
   async dispatchArrivals() { return {}; }
   async dispatchArrival(): Promise<void> { throw LIVE_ONLY(); }
@@ -966,9 +985,11 @@ class SupabaseBackend implements Backend {
   async driverOffers() { return this.rpc<DriverOffer[]>("driver_offers"); }
   async respondOffer(offerId: string, accept: boolean) { return this.rpc<{ outcome: string }>("driver_respond_offer", { p_offer: offerId, p_accept: accept }); }
   async driverJobs() { return this.rpc<DriverJob[]>("driver_jobs"); }
+  async pickupPoints() { return (await this.rpc<PickupPointRow[]>("pickup_points_list")) ?? []; }
+  async savePickupPoint(p: Parameters<Backend["savePickupPoint"]>[0]) { return this.rpc<{ id: string; code: string }>("pickup_point_save", { p }); }
   async driverArrivals() { return (await this.rpc<Record<string, DriverArrival>>("driver_arrivals")) ?? {}; }
   async setDriverSpot(assignmentId: string, spot: string) { await this.rpc("driver_set_spot", { p_assignment: assignmentId, p_spot: spot }); }
-  async dispatchArrivals() { return (await this.rpc<Record<string, { status: string | null; door: string | null; updatedAt: string | null; spot: string | null }>>("dispatch_arrivals")) ?? {}; }
+  async dispatchArrivals() { return (await this.rpc<Record<string, { status: string | null; door: string | null; updatedAt: string | null; spot: string | null; pin?: DriverArrival["pin"] }>>("dispatch_arrivals")) ?? {}; }
   async dispatchArrival(bookingId: string, status: string, door: string | null) { await this.rpc("dispatch_arrival", { p_booking: bookingId, p_status: status, p_door: door }); }
   async progress(assignmentId: string, stage: TripStage, version: number) {
     await this.rpc("driver_trip_progress", { p_assignment: assignmentId, p_stage: stage, p_expected_version: version });

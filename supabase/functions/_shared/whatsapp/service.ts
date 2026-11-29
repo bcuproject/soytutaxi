@@ -7,7 +7,7 @@ import type { Assistant, Extractor } from "./ai.ts";
 import type { CustomerContext } from "./facts.ts";
 import type { Geocoder } from "../geo/google.ts";
 import { handleDriverLine, type DriverLineState } from "./driverLine.ts";
-import { handleMessage, type BookingSummary, type ConversationState, type Draft, type Step } from "./engine.ts";
+import { handleMessage, type BookingSummary, type CurrentTrip, type ConversationState, type Draft, type Step } from "./engine.ts";
 import { previewOf, type CallApi, type InboundMessage, type Outbound, type ParsedWebhook, type Sender, type StatusUpdate } from "./meta.ts";
 import { composeNotification, type NotificationContext, type TemplateMap } from "./notify.ts";
 import { VOICE_ASSISTANT, voiceToken, type VoiceBot, type VoiceCall } from "./voice.ts";
@@ -39,6 +39,9 @@ export interface WaDb {
   passengerCancel?(operatorId: string, phone: string, reference: string, confirm: boolean, via: "whatsapp" | "voice"): Promise<CancelTerms & { cancelled?: boolean }>;
   rate?(operatorId: string, phone: string, bookingId: string, score: number, comment: string | null): Promise<{ score: number }>;
   arrival?(operatorId: string, phone: string, bookingId: string, status: string, door: string | null): Promise<{ status: string; door: string | null }>;
+  currentTrip?(operatorId: string, phone: string): Promise<CurrentTrip | null>;
+  passengerPin?(operatorId: string, phone: string, bookingId: string, lat: number, lng: number, place: string | null): Promise<{ driverTold: boolean }>;
+  atPoint?(operatorId: string, phone: string, code: string): Promise<{ place: string | null; driverTold: boolean }>;
   outboxClaim(limit: number): Promise<OutboxJob[]>;
   outboxFinish(jobId: string, ok: boolean, error: string | null, final: boolean): Promise<void>;
   notificationContext(kind: string, payload: Record<string, unknown>): Promise<NotificationContext | null>;
@@ -210,6 +213,9 @@ async function handleOne(msg: InboundMessage, cfg: OperatorConfig, deps: Service
       cancelBooking: deps.db.passengerCancel ? (phone, ref, ok) => deps.db.passengerCancel!(cfg.operatorId, phone, ref, ok, "whatsapp") : undefined,
       rate: deps.db.rate ? (phone, id, n, c) => deps.db.rate!(cfg.operatorId, phone, id, n, c) : undefined,
       arrival: deps.db.arrival ? (phone, id, st, door) => deps.db.arrival!(cfg.operatorId, phone, id, st, door) : undefined,
+      currentTrip: deps.db.currentTrip ? (phone) => deps.db.currentTrip!(cfg.operatorId, phone) : undefined,
+      passengerPin: deps.db.passengerPin ? (phone, id, lat, lng, place) => deps.db.passengerPin!(cfg.operatorId, phone, id, lat, lng, place) : undefined,
+      atPoint: deps.db.atPoint ? (phone, code) => deps.db.atPoint!(cfg.operatorId, phone, code) : undefined,
       assistant: deps.assistant ?? null,
       customerContext: deps.db.customerContext ? (phone) => deps.db.customerContext!(cfg.operatorId, phone) : undefined,
       dateFlowId: deps.templates?.["flow.datetime"]?.name ?? null,

@@ -71,6 +71,15 @@ export interface BookingSummary {
   reference: string; state: string; pickupAt: string; direction: Direction; airport: string; zone: string | null; idempotencyKey: string;
 }
 
+export interface CurrentTrip {
+  bookingId: string; reference: string; direction: Direction; state: string; arrivalStatus: string | null; driverName: string | null;
+}
+
+// "Aterricé" / "landed" (after strip(): lower case, no accents).
+const LANDED_RE = /^(ya\s+)?(aterrice|aterrizamos|aterrizo el (vuelo|avion)|llegue|llegamos)\b|^((i|we)\s*(have|'ve|ve)?\s*)?(just\s+)?landed\b/;
+// Text WhatsApp pre-fills when a pickup-point QR is scanned: "📍 PUNTO k3x9a2b7c1" / "POINT …".
+const POINT_RE = /\b(?:punto|point)\s+([a-z0-9]{6,24})\b/i;
+
 export interface EngineDeps {
   cfg: OperatorConfig;
   now: Date;
@@ -84,7 +93,13 @@ export interface EngineDeps {
   cancelBooking?(phone: string, reference: string, confirm: boolean): Promise<CancelTerms & { cancelled?: boolean }>;
   rate?(phone: string, bookingId: string, score: number, comment: string | null): Promise<{ score: number }>;
   /** Airport arrival update from the passenger (immigration / baggage / outside + door) → told to the driver. */
-  arrival?(phone: string, bookingId: string, status: "immigration" | "baggage" | "outside", door: string | null): Promise<{ status: string; door: string | null }>;
+  arrival?(phone: string, bookingId: string, status: "landed" | "immigration" | "baggage" | "outside", door: string | null): Promise<{ status: string; door: string | null }>;
+  /** The passenger's trip happening now (pickup between 3 h ago and 4 h ahead), or null. */
+  currentTrip?(phone: string): Promise<CurrentTrip | null>;
+  /** GPS pin for the trip → stored and sent to the driver. */
+  passengerPin?(phone: string, bookingId: string, lat: number, lng: number, place: string | null): Promise<{ driverTold: boolean }>;
+  /** Scanned pickup-point QR code (sent from WhatsApp) → "I'm here" for the current trip. */
+  atPoint?(phone: string, code: string): Promise<{ place: string | null; driverTold: boolean }>;
   /** Free questions (rides, bookings, policies) answered by AI from the facts and this number's memory. */
   assistant?: Assistant | null;
   customerContext?(phone: string): Promise<CustomerContext | null>;
@@ -190,6 +205,21 @@ class Turn {
     if (this.step === "arrival_door" && this.text && this.draft.arrivalBooking && this.deps.arrival && !wantsStaff(this.text)) {
       const unknown = /^(no s[eé]|nose|no lo s[eé]|ni idea|don'?t know|dont know|no idea|skip)\.?$/i.test(this.text.trim());
       return this.arrival(this.draft.arrivalBooking, "outside", unknown ? null : this.text.trim().slice(0, 40));
+    }
+
+    // "I'm here" for a trip happening now: typed "aterricé", a scanned pickup-point QR, or a GPS pin.
+    if (!this.id && this.deps.currentTrip) {
+      const inBooking = !["menu", "done", "handoff", "rate_comment", "arrival_door"].includes(this.step);
+      const pm = POINT_RE.exec(this.text);
+      if (pm && this.deps.atPoint) return this.atPoint(pm[1].toLowerCase());
+      const landed = !!this.text && LANDED_RE.test(strip(this.text));
+      const pin = this.msg.type === "location" && this.msg.location && !inBooking;
+      if (landed || pin) {
+        const trip = await this.deps.currentTrip(this.phone).catch(() => null);
+        if (trip && pin && this.deps.passengerPin) return this.pin(trip);
+        if (trip && landed && trip.direction === "from_airport" && this.deps.arrival) return this.landed(trip);
+        if (landed && !trip) { this.textOut(this.t("noCurrentTrip")); return; }
+      }
     }
 
     // Ratings and self-service cancellation
@@ -390,6 +420,41 @@ class Turn {
     } catch (e) {
       const code = e instanceof ApiError ? e.code : "error";
       this.textOut(this.t("cancelRefused", { ref: reference, why: this.t(`why_${code}` as never) || code }));
+    }
+  }
+
+  private async landed(trip: CurrentTrip) {
+    const driver = trip.driverName ?? (this.locale === "en" ? "your driver" : "tu chofer");
+    try {
+      await this.deps.arrival!(this.phone, trip.bookingId, "landed", null);
+      this.replies.push({ type: "buttons", text: this.t("landedThanks", { driver, ref: trip.reference }),
+        buttons: (["immigration", "baggage", "outside"] as const).map((st) => ({ id: `arr:${trip.bookingId}:${st}`, title: this.t(`arr_${st}`) })) });
+      this.step = "done";
+    } catch (e) {
+      this.textOut(this.t("arrError", { reason: e instanceof ApiError ? e.code : "error" }));
+    }
+  }
+
+  private async pin(trip: CurrentTrip) {
+    const { lat, lng, name, address } = this.msg.location!;
+    const place = [name, address].filter(Boolean).join(", ").slice(0, 160) || null;
+    try {
+      const r = await this.deps.passengerPin!(this.phone, trip.bookingId, lat, lng, place);
+      this.textOut(this.t(r.driverTold ? "pinSent" : "pinSaved", { driver: trip.driverName ?? (this.locale === "en" ? "your driver" : "tu chofer"), ref: trip.reference }));
+      this.step = "done";
+    } catch (e) {
+      this.textOut(this.t("arrError", { reason: e instanceof ApiError ? e.code : "error" }));
+    }
+  }
+
+  private async atPoint(code: string) {
+    try {
+      const r = await this.deps.atPoint!(this.phone, code);
+      this.textOut(this.t(r.driverTold ? "pointSent" : "pointSaved", { place: r.place ?? "" }));
+      this.step = "done";
+    } catch (e) {
+      const c = e instanceof ApiError ? e.code : "error";
+      this.textOut(c === "no_current_trip" ? this.t("noCurrentTrip") : c === "point_not_found" ? this.t("pointUnknown") : this.t("arrError", { reason: c }));
     }
   }
 

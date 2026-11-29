@@ -810,6 +810,12 @@ async function handle(req, ctx) {
     if (req.method === "GET" && path === "/config") return json(200, await getConfig(ctx), headers);
     if (req.method === "POST" && path === "/quotes") return json(201, await postQuote(req, ctx, now), headers);
     if (req.method === "POST" && path === "/pickup-suggestion") return json(200, await postPickupSuggestion(req, ctx, now), headers);
+    const pm = /^\/points\/([A-Za-z0-9]{6,24})$/.exec(path);
+    if (req.method === "GET" && pm) {
+      const p = ctx.store.pointByCode ? await ctx.store.pointByCode(pm[1].toLowerCase()) : null;
+      if (!p) throw new ApiError(404, "point_not_found");
+      return json(200, p, headers);
+    }
     const hm = /^\/hotels\/([A-Za-z0-9]{6,24})$/.exec(path);
     if (req.method === "GET" && hm) {
       const h = ctx.store.hotelByCode ? await ctx.store.hotelByCode(hm[1].toLowerCase()) : null;
@@ -822,7 +828,7 @@ async function handle(req, ctx) {
     }
     const m = /^\/bookings\/([A-Za-z0-9-]+)$/.exec(path);
     if (req.method === "GET" && m) return json(200, await getBooking(req, ctx, m[1].toUpperCase(), url2), headers);
-    const sm = /^\/bookings\/([A-Za-z0-9-]+)\/(cancel|rating|arrival)$/.exec(path);
+    const sm = /^\/bookings\/([A-Za-z0-9-]+)\/(cancel|rating|arrival|at-point)$/.exec(path);
     if (sm) {
       const reference = sm[1].toUpperCase();
       const token = req.headers.get("x-status-token") ?? "";
@@ -838,6 +844,12 @@ async function handle(req, ctx) {
         const body = await readJson(req);
         const comment = typeof body.comment === "string" ? body.comment.trim().slice(0, 1e3) || null : null;
         return json(200, await ctx.store.rateBooking(reference, hash, Number(body.score), comment), headers);
+      }
+      if (sm[2] === "at-point" && req.method === "POST" && ctx.store.atPoint) {
+        const body = await readJson(req);
+        const code = String(body.code ?? "").toLowerCase();
+        if (!/^[a-z0-9]{6,24}$/.test(code)) throw new ApiError(404, "point_not_found");
+        return json(200, await ctx.store.atPoint(reference, hash, code), headers);
       }
       if (sm[2] === "arrival" && req.method === "POST" && ctx.store.arrivalUpdate) {
         const body = await readJson(req);
@@ -1018,6 +1030,16 @@ var SupabaseStore = class {
   }
   async rateBooking(reference, tokenHash, score, comment) {
     const { data, error } = await this.db.rpc("passenger_rate", { p_reference: reference, p_token_hash: tokenHash, p_score: score, p_comment: comment });
+    if (error) throw mapPgError(error);
+    return data;
+  }
+  async pointByCode(code) {
+    const { data, error } = await this.db.rpc("pickup_point_public", { p_code: code });
+    if (error) throw mapPgError(error);
+    return data ?? null;
+  }
+  async atPoint(reference, tokenHash, code) {
+    const { data, error } = await this.db.rpc("passenger_at_point", { p_reference: reference, p_token_hash: tokenHash, p_code: code });
     if (error) throw mapPgError(error);
     return data;
   }

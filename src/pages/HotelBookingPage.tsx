@@ -4,12 +4,14 @@ import { useParams } from "react-router-dom";
 import { backend } from "../lib/backend";
 import { useI18n } from "../lib/i18n";
 import BookingPage from "./BookingPage";
+import { AtPointCard } from "../components/AtPointCard";
+import { myTrips } from "../lib/myTrips";
 
 interface Hotel { code: string; name: string; address: string | null; zoneCode: string | null }
 
 export default function HotelBookingPage() {
   const { code = "" } = useParams();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [hotel, setHotel] = useState<Hotel | null | "missing">(null);
   useEffect(() => {
     backend.api<Hotel>("GET", `/hotels/${encodeURIComponent(code)}`).then(setHotel, () => setHotel("missing"));
@@ -23,5 +25,11 @@ export default function HotelBookingPage() {
       </>
     );
   }
-  return <BookingPage hotel={hotel} />;
+  // A guest with a trip today (opened on this phone) can also tell the driver they're waiting at the door.
+  return (
+    <>
+      {myTrips().length > 0 && <div className="mx-auto mt-6 max-w-3xl px-5"><AtPointCard code={hotel.code} name={hotel.name} locale={locale} /></div>}
+      <BookingPage hotel={hotel} />
+    </>
+  );
 }
