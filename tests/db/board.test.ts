@@ -35,6 +35,14 @@ const board = (i: number) => one(DU[i], "select driver_board() as r");
 
 let seq = 0;
 /** New needs_driver booking cloned from a demo booking, picked up `hours` from now. */
+/** Hours from now to the first 12:00 Buenos Aires time at least `min` hours ahead (inside the demo drivers' 05:00–23:59 hours). */
+function hoursToNoonAfter(min: number) {
+  const t = new Date(Date.now() + min * 3600_000);
+  const noon = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate(), 15, 0));   // 12:00 in Buenos Aires (UTC-3)
+  if (noon < t) noon.setUTCDate(noon.getUTCDate() + 1);
+  return (noon.getTime() - Date.now()) / 3600_000;
+}
+
 async function job(fromRef: string, hours: number) {
   const ref = `STT-BRD${String(++seq).padStart(3, "0")}`;
   const b = await booking(fromRef);
@@ -65,8 +73,9 @@ afterAll(async () => { await pool?.end(); });
 
 describe("job board listing", () => {
   it("lists advance jobs (beyond 12 h) to eligible drivers only, without passenger contact or address", async () => {
-    const sedanJob = await job("STT-DEM001", 40);
-    const minivanJob = await job("STT-DEM002", 41);
+    const at = hoursToNoonAfter(36);                        // a daytime pickup, whatever time the tests run
+    const sedanJob = await job("STT-DEM001", at);
+    const minivanJob = await job("STT-DEM002", at + 1);
     const urgent = await job("STT-DEM004", 5);
     const b0 = await board(0);
     const refs = (r: any) => r.jobs.map((j: any) => j.bookingId);
