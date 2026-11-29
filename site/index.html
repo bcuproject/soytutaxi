@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SoyTuTaxi Airport Transfers</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE occasion: a product website for taxi operators, confident and practical
+   IDEA a Buenos Aires black-and-yellow taxi, and an airport departures board: the journey as a route of stops
+   PICTURE the explainer video itself, large, then a yellow route line of the journey's stops
+   COLOUR taxi black ground, taxi yellow #f5c400 fields, white text; light sections in warm white
+   TYPE Archivo 800 display + Inter text
+   LAYOUT laptop: title band over a full-width video; phone: title, video (vertical cut), buttons */
+:root{color-scheme:light dark;--y:#f5c400;--k:#0c0c0d;--k2:#17171a;--k3:#26262b;--paper:light-dark(#fbfaf6,#111113);--ink:light-dark(#121214,#efeee9);--mute:light-dark(#57575e,#a5a5ad);--line:light-dark(#e4e1d6,#2a2a30);--card:light-dark(#fff,#18181b)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:72px}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+img,video{max-width:100%;display:block}
+a{color:inherit}
+h1,h2,h3{font-family:Archivo,Inter,sans-serif;letter-spacing:-.02em;line-height:1.05;text-wrap:balance;margin:0}
+h1{font-size:clamp(36px,5.6vw,64px);font-weight:800}
+h2{font-size:clamp(30px,3.6vw,44px);font-weight:800}
+h3{font-size:22px;font-weight:600;line-height:1.2}
+p{margin:0}
+.wrap{max-width:1240px;margin:0 auto}
+.band{padding-block:clamp(40px,6vw,88px);padding-inline:max(5vw,16px)}
+.dark{background:var(--k);color:#f3f2ee}
+.dark .mute{color:#b4b3ad}
+.mute{color:var(--mute)}
+.btn{display:inline-flex;align-items:center;gap:10px;min-height:48px;padding:12px 22px;border-radius:12px;font-weight:600;text-decoration:none;border:2px solid transparent;cursor:pointer;font-size:16px}
+.btn.y{background:var(--y);color:#111}
+.btn.y:hover{background:#ffd326}
+.btn.o{border-color:#4a4a52;color:#f3f2ee;background:transparent}
+.btn.o:hover{border-color:var(--y)}
+.btn:focus-visible,a:focus-visible{outline:3px solid var(--y);outline-offset:3px}
+/* header */
+header{position:sticky;top:0;z-index:20;background:rgba(12,12,13,.92);backdrop-filter:blur(8px);color:#f3f2ee;border-bottom:1px solid #222}
+.nav{display:flex;align-items:center;gap:20px;padding:12px max(5vw,16px);max-width:1340px;margin:0 auto;flex-wrap:wrap}
+.logo{display:flex;align-items:center;gap:10px;font:800 22px Archivo,sans-serif;text-decoration:none}
+.logo i{width:32px;height:32px;border-radius:8px;background:var(--y);display:grid;place-items:center}
+.logo b{color:var(--y);font-weight:800}
+.nav nav{display:flex;gap:18px;margin-left:auto;flex-wrap:wrap}
+.nav nav a{text-decoration:none;color:#c9c8c2;font-size:15px}
+.nav nav a:hover{color:#fff}
+/* hero */
+.hero{background:var(--k);color:#f3f2ee;padding-top:clamp(28px,4vw,56px);padding-bottom:0;position:relative}
+.hero::after{content:"";position:absolute;left:0;right:0;bottom:0;height:22%;background:var(--paper)}
+.hero .top{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:28px 48px;align-items:end}
+.hero p.lead{font-size:18px;color:#c9c8c2;max-width:34em}
+.ctas{display:flex;gap:12px;flex-wrap:wrap;margin-top:22px}
+.player{position:relative;z-index:1;margin-top:36px;border-radius:18px;overflow:hidden;background:#000;box-shadow:0 30px 60px -30px rgba(0,0,0,.7);border:1px solid #2b2b31}
+.player video{width:100%;aspect-ratio:16/9;background:#000}
+.facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;border-top:1px solid #2b2b31;margin-top:4px}
+.facts div{padding:14px 4px 0;font-size:15px;color:var(--mute)}
+.facts b{display:block;font:800 26px Archivo,sans-serif;color:var(--ink);text-decoration:underline 4px var(--y);text-underline-offset:6px;margin-bottom:6px}
+/* route */
+.route{background:var(--y);color:#111}
+.route h2{max-width:16em}
+.stops{list-style:none;padding:0;margin:36px 0 0;display:grid;grid-template-columns:repeat(9,minmax(0,1fr));position:relative}
+.stops::before{content:"";position:absolute;left:4%;right:4%;top:15px;height:8px;background:#111;border-radius:4px}
+.stops li{position:relative;padding:44px 6px 0;text-align:center}
+.stops li::before{content:"";position:absolute;top:5px;left:50%;width:28px;height:28px;margin-left:-14px;border-radius:50%;background:var(--y);border:6px solid #111}
+.stops li.big::before{background:#fff}
+.stops b{display:block;font:700 16px/1.2 Archivo,sans-serif}
+.stops span{display:block;font-size:13px;line-height:1.35;margin-top:4px;color:#3a3200}
+/* features */
+.feat{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:clamp(28px,5vw,72px);align-items:center;padding-block:clamp(36px,5vw,64px);border-top:1px solid var(--line)}
+.feat:first-of-type{border-top:0}
+.feat.flip .txt{order:2}
+.txt h3{font-size:clamp(26px,2.8vw,34px);font-family:Archivo,sans-serif;font-weight:800;letter-spacing:-.02em}
+.txt p{margin-top:14px;font-size:17px;color:var(--mute);max-width:32em}
+.txt ul{margin:18px 0 0;padding:0;list-style:none;display:grid;gap:10px}
+.txt li{padding-left:28px;position:relative}
+.txt li::before{content:"";position:absolute;left:0;top:.45em;width:14px;height:14px;border-radius:4px;background:var(--y);border:3px solid var(--k)}
+.shots{display:flex;gap:18px;justify-content:center;align-items:flex-start}
+.phone{flex:0 1 270px;border-radius:30px;padding:8px;background:var(--k);box-shadow:0 24px 40px -24px rgba(0,0,0,.55)}
+.phone img{border-radius:23px;width:100%}
+.phone:nth-child(2){margin-top:44px}
+.sheet{border-radius:16px;overflow:hidden;border:1px solid var(--line);box-shadow:0 24px 40px -28px rgba(0,0,0,.5);background:#000}
+.poster{flex:0 1 230px;background:#fff;border-radius:10px;padding:6px;box-shadow:0 24px 40px -24px rgba(0,0,0,.45);transform:rotate(-2deg)}
+/* office */
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin-top:34px}
+.card{background:var(--k2);border:1px solid var(--k3);border-radius:16px;padding:22px}
+.card h3{color:#fff}
+.card p{margin-top:8px;color:#b4b3ad;font-size:15px}
+.card .k{display:inline-grid;place-items:center;width:40px;height:40px;border-radius:10px;background:var(--y);margin-bottom:14px}
+.card .k svg{width:22px;height:22px}
+/* payments + hotels */
+.duo{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:clamp(22px,3vw,36px)}
+.panel p{margin-top:12px;color:var(--mute)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+.chips span{padding:7px 13px;border-radius:999px;border:1px solid var(--line);font-size:14px;font-weight:500;white-space:nowrap}
+.chips span.on{background:var(--y);border-color:var(--y);color:#111}
+/* closing */
+.close{background:var(--y);color:#111}
+.close .row{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:32px;align-items:center}
+.close .btn.o{color:#111;border-color:#111}
+.close .btn.k{background:#111;color:#fff}
+footer{background:var(--k);color:#b4b3ad;font-size:15px}
+footer .wrap{display:flex;flex-wrap:wrap;gap:12px 28px;justify-content:space-between;align-items:center}
+footer a{color:#f3f2ee}
+.note{font-size:13px;margin-top:10px}
+@media(max-width:900px){.hero .top{grid-template-columns:minmax(0,1fr)}.stops{grid-template-columns:repeat(3,minmax(0,1fr));row-gap:12px}.stops::before{display:none}.grid3{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:720px){.feat,.close .row,.duo{grid-template-columns:minmax(0,1fr)}.feat.flip .txt{order:0}.nav nav{display:none}}
+@media(max-width:600px){.player video{aspect-ratio:9/16;max-height:78svh}.player{max-width:420px;margin-inline:auto}.facts{grid-template-columns:minmax(0,1fr)}.facts div{padding-top:10px}.grid3{grid-template-columns:minmax(0,1fr)}.phone{flex-basis:46%}.phone:nth-child(2){margin-top:24px}.stops{grid-template-columns:repeat(2,minmax(0,1fr))}.hero::after{display:none}.hero{padding-bottom:28px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<header>
+  <div class="nav">
+    <a class="logo" href="#top" aria-label="SoyTuTaxi home"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="#111"><path d="M5 11l1.6-4.2A2 2 0 0 1 8.5 5.5h7a2 2 0 0 1 1.9 1.3L19 11h.5a1.5 1.5 0 0 1 1.5 1.5V17h-2v1.5a1 1 0 0 1-2 0V17H7v1.5a1 1 0 0 1-2 0V17H3v-4.5A1.5 1.5 0 0 1 4.5 11zm2.2 0h9.6l-1.2-3.3a.6.6 0 0 0-.6-.4H9a.6.6 0 0 0-.6.4zM6.5 15a1.2 1.2 0 1 0 0-2.4 1.2 1.2 0 0 0 0 2.4zm11 0a1.2 1.2 0 1 0 0-2.4 1.2 1.2 0 0 0 0 2.4z"/></svg></i>SoyTu<b>Taxi</b></a>
+    <nav aria-label="Sections">
+      <a href="#video">Video</a><a href="#journey">The journey</a><a href="#features">Features</a><a href="#office">For the office</a><a href="#hotels">Hotels &amp; payments</a><a href="#contact">Contact</a>
+    </nav>
+  </div>
+</header>
+
+<section class="band hero" id="top">
+  <div class="wrap">
+    <div class="top">
+      <div>
+        <h1>Airport transfers, from booking to drop-off, without the chasing.</h1>
+      </div>
+      <div>
+        <p class="lead">Passengers book on the web, on WhatsApp or by phone. Drivers get the job, the flight and the passenger's every step. The office watches it all happen instead of sending messages by hand.</p>
+        <div class="ctas">
+          <a class="btn y" href="#video">▶&nbsp; Watch the 6-minute tour</a>
+          <a class="btn o" href="https://bcuproject.github.io/soytutaxi/demo/">Try the live demo</a>
+        </div>
+        <p class="note" style="color:#b4b3ad">The demo uses sample data: no real bookings, payments or messages.</p>
+      </div>
+    </div>
+    <div class="player" id="video">
+      <video controls playsinline preload="metadata" poster="poster.jpg" id="tour">
+        <source src="journey-mobile.mp4" type="video/mp4" media="(max-width: 600px)">
+        <source src="journey.mp4" type="video/mp4">
+      </video>
+    </div>
+  </div>
+</section>
+
+<section class="band" style="padding-top:28px">
+  <div class="wrap">
+    <div class="facts" style="border-color:var(--line)">
+      <div class="mute"><b>3 ways to book</b>Website, WhatsApp chat or voice note, and calls answered by Sofía, the AI assistant.</div>
+      <div class="mute"><b>Every step messaged</b>Confirmation, reminder, driver on the way, landed, at the bay, rating.</div>
+      <div class="mute"><b>Out and back</b>The return trip in the same booking, with a pickup time worked out from the flight home.</div>
+    </div>
+  </div>
+</section>
+
+<section class="band route" id="journey">
+  <div class="wrap">
+    <h2>One trip, nine stops, nobody chasing anybody.</h2>
+    <ol class="stops">
+      <li><b>Book</b><span>web, WhatsApp, call or QR</span></li>
+      <li><b>Pay</b><span>secure link or cash</span></li>
+      <li><b>Driver</b><span>nearest one on shift accepts</span></li>
+      <li><b>Reminder</b><span>the day before</span></li>
+      <li class="big"><b>On the way</b><span>live tracking link</span></li>
+      <li class="big"><b>Landed</b><span>immigration, luggage, outside</span></li>
+      <li class="big"><b>At the bay</b><span>QR scan or GPS pin</span></li>
+      <li><b>Ride &amp; rate</b><span>stages in the driver app</span></li>
+      <li><b>Return</b><span>hotel to departures</span></li>
+    </ol>
+  </div>
+</section>
+
+<section class="band" id="features">
+  <div class="wrap">
+    <h2>What the passenger sees</h2>
+
+    <div class="feat">
+      <div class="txt">
+        <h3>Book any way they like</h3>
+        <p>A clean booking form with fixed fares, a WhatsApp bot that understands a whole trip in one message or a voice note, and Sofía, an AI voice assistant who answers calls and books while the caller is on the line.</p>
+        <ul><li>Only vehicles that fit the group and the luggage can be chosen</li><li>Details and a status link arrive on WhatsApp straight away</li><li>English and Spanish, switched automatically</li></ul>
+      </div>
+      <div class="shots"><div class="phone"><img src="ph-whatsapp.jpg" alt="WhatsApp chat adding a return trip"></div><div class="phone"><img src="ph-call.jpg" alt="Transcript of a call with Sofía booking both trips"></div></div>
+    </div>
+
+    <div class="feat flip">
+      <div class="txt">
+        <h3>The return trip in the same booking</h3>
+        <p>Tick "Add the return trip", tap the WhatsApp button, or just say yes when Sofía asks. The address, people and bags are reused, and the pickup time is suggested from the flight home.</p>
+        <ul><li>Two linked bookings, each with its own driver and reminders</li><li>Both fares and the total shown before booking</li><li>Linked automatically in the office view</li></ul>
+      </div>
+      <div class="sheet"><img src="web-return.jpg" alt="Booking form with the return trip added and a suggested pickup time"></div>
+    </div>
+
+    <div class="feat">
+      <div class="txt">
+        <h3>A live tracking link when the driver sets off</h3>
+        <p>The moment the driver taps "Leaving for pickup", the passenger gets a WhatsApp message with a link: the car moving on the map and roughly how many minutes away it is. Another message follows when the driver arrives.</p>
+        <ul><li>Position shared only while on the way, never after pickup</li><li>Updates itself every 10 seconds</li></ul>
+      </div>
+      <div class="shots"><div class="phone"><img src="ph-tracking.jpg" alt="Status page with the car on the map and a 10 minute estimate"></div><div class="phone"><img src="ph-landed.jpg" alt="WhatsApp messages: driver on the way, landed buttons"></div></div>
+    </div>
+
+    <div class="feat flip">
+      <div class="txt">
+        <h3>Landed, through immigration, outside</h3>
+        <p>When the flight lands the passenger gets three buttons. Each tap reaches the driver at once, on WhatsApp and in the driver app. Typing "landed" or sending a GPS pin works too, and the driver replies with where they are waiting.</p>
+        <ul><li>Driver told: landed, through immigration, collecting luggage, outside at door 5</li><li>The passenger sees "Lucía is waiting at Bay A3, blue sign"</li></ul>
+      </div>
+      <div class="shots"><div class="phone"><img src="ph-arrival.jpg" alt="Status page with the arrival buttons"></div><div class="phone"><img src="ph-driver.jpg" alt="Driver WhatsApp: passenger updates and map link"></div></div>
+    </div>
+
+    <div class="feat">
+      <div class="txt">
+        <h3>QR codes at every pickup point</h3>
+        <p>Print a poster for each airport bay, hotel entrance, station or square. A passenger with a trip scans it and the driver gets the exact spot on the map. Anyone else scans it to book a taxi from there.</p>
+        <ul><li>Created and printed from the office in a minute</li><li>Works without the trip link too: it opens WhatsApp with the point filled in</li></ul>
+      </div>
+      <div class="shots"><div class="poster"><img src="poster-bay.jpg" alt="Printed QR poster for Bay A3 at Ezeiza"></div><div class="phone"><img src="ph-bay.jpg" alt="Pickup point page: your driver knows you're here"></div></div>
+    </div>
+  </div>
+</section>
+
+<section class="band dark" id="office">
+  <div class="wrap">
+    <h2>What the office and drivers get</h2>
+    <p class="mute" style="margin-top:12px;max-width:40em;font-size:17px">Despacho is the control room: a schedule per driver, a live map, every booking's full story, and alerts only when a person is really needed.</p>
+    <div class="grid3">
+      <div class="card"><span class="k"><svg viewBox="0 0 24 24" fill="none" stroke="#111" stroke-width="2.2"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></span><h3>Automatic dispatch</h3><p>Each trip goes to the three nearest drivers on shift with the right vehicle; first to accept gets it. Early mornings are planned the night before from where drivers live.</p></div>
+      <div class="card"><span class="k"><svg viewBox="0 0 24 24" fill="none" stroke="#111" stroke-width="2.2"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg></span><h3>Timetables and time off</h3><p>Drivers set their hours and days off in the app. A trip only goes to someone free for the whole ride, including the drive to the pickup.</p></div>
+      <div class="card"><span class="k"><svg viewBox="0 0 24 24" fill="none" stroke="#111" stroke-width="2.2"><path d="M2 16l20-8-5 11-4-4-4 3z"/></svg></span><h3>Flights tracked</h3><p>Delays propose a new pickup time; one click approves it and tells the passenger and the driver. Pickup times for departures are suggested from the flight.</p></div>
+      <div class="card"><span class="k"><svg viewBox="0 0 24 24" fill="none" stroke="#111" stroke-width="2.2"><path d="M12 21s-7-6.1-7-11a7 7 0 0 1 14 0c0 4.9-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/></svg></span><h3>Live map</h3><p>Every driver's position and status: free, heading to a pickup or with a passenger. Drivers on WhatsApp only appear when they share their location.</p></div>
+      <div class="card"><span class="k"><svg viewBox="0 0 24 24" fill="none" stroke="#111" stroke-width="2.2"><path d="M4 5h16v11H8l-4 4z"/></svg></span><h3>Driver line on WhatsApp</h3><p>Offers with Accept and Decline buttons, passenger updates, map links, START and END for shifts. A driver app with the route, stages, earnings and a radio channel.</p></div>
+      <div class="card"><span class="k"><svg viewBox="0 0 24 24" fill="none" stroke="#111" stroke-width="2.2"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></span><h3>Accounts and reports</h3><p>Driver documents and expiry warnings, payouts, cash to hand in, hotel accounts with monthly invoices, and reports by channel.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="hotels">
+  <div class="wrap duo">
+    <div class="panel">
+      <h3 style="font-size:28px;font-family:Archivo,sans-serif;font-weight:800">Payments through the provider you choose</h3>
+      <p>Once a driver is reserved, the passenger gets a secure payment link. It can come from whichever provider suits you, for example to avoid high fees, or the passenger pays the driver in cash. Each trip of an out-and-back booking is paid when its own driver is reserved.</p>
+      <div class="chips"><span class="on">Mercado Pago (connected)</span><span>Stripe</span><span>PayPal</span><span>Your provider</span><span>Cash to the driver</span></div>
+      <p class="note">Other providers are added on request; Mercado Pago is the one connected today.</p>
+    </div>
+    <div class="panel">
+      <h3 style="font-size:28px;font-family:Archivo,sans-serif;font-weight:800">Hotels and partners</h3>
+      <p>Each hotel gets its own QR poster. Guests book with the pickup already set to the front door, and the same poster tells the driver "I'm in the lobby" on the day. Bookings are tagged to the hotel, and accounts can be invoiced monthly.</p>
+      <div class="chips"><span>Pickup fixed at the hotel</span><span>Departure-time suggestion</span><span>Monthly invoices</span><span>Booking counts per QR</span></div>
+    </div>
+  </div>
+</section>
+
+<section class="band close" id="contact">
+  <div class="wrap row">
+    <div>
+      <h2>See it working on your own phone.</h2>
+      <p style="margin-top:14px;font-size:17px;max-width:34em">In the demo, book a test trip, pay on the test checkout, press "the driver leaves" to see the tracking link, then tap the arrival buttons. The office demo signs you in with one click. Or get in touch and we'll set it up for your airports, zones and fares, in English or Spanish.</p>
+    </div>
+    <div class="ctas" style="margin:0">
+      <a class="btn k" href="https://bcuproject.github.io/soytutaxi/demo/">Try the passenger demo</a>
+      <a class="btn o" href="https://bcuproject.github.io/soytutaxi/demo/despacho">Try the office demo</a>
+      <a class="btn o" href="https://wa.me/5491163692528">WhatsApp +54 9 11 6369-2528</a>
+    </div>
+  </div>
+</section>
+
+<footer class="band" style="padding-block:28px">
+  <div class="wrap">
+    <a class="logo" href="#top" style="font-size:18px"><i style="width:26px;height:26px"></i>SoyTu<b>Taxi</b></a>
+    <span>Airport transfers · Buenos Aires</span>
+    <span>WhatsApp <a href="https://wa.me/5491163692528">+54 9 11 6369-2528</a> · info@soytutaxi.com</span>
+  </div>
+</footer>
+
+<script>
+{
+  // Pick the vertical cut on phones even where <source media> isn't honoured, and swap on rotation.
+  const v = document.getElementById("tour");
+  const mq = matchMedia("(max-width: 600px)");
+  const pick = () => {
+    const want = mq.matches ? "journey-mobile.mp4" : "journey.mp4";
+    const poster = mq.matches ? "poster-mobile.jpg" : "poster.jpg";
+    if (!v.currentSrc.endsWith(want) && v.paused) { v.src = want; v.poster = poster; v.load(); }
+  };
+  mq.addEventListener ? mq.addEventListener("change", pick) : mq.addListener(pick);
+  pick();
+}
+</script>
+</body>
+</html>
