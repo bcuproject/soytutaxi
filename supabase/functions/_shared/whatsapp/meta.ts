@@ -54,6 +54,8 @@ export type Outbound =
   | { type: "buttons"; text: string; buttons: { id: string; title: string }[]; footer?: string }
   | { type: "list"; text: string; button: string; rows: { id: string; title: string; description?: string }[]; footer?: string }
   | { type: "template"; name: string; language: string; params: string[]; buttonPayloads?: string[] }
+  /** One button that opens a web page (WhatsApp "call to action URL"). */
+  | { type: "cta"; text: string; button: string; url: string; footer?: string }
   | { type: "flow"; text: string; flowId: string; cta: string; token: string; screen: string; data: Record<string, unknown>; footer?: string };
 
 const enc = new TextEncoder();
@@ -187,6 +189,16 @@ export function toGraphPayload(to: string, m: Outbound): Record<string, unknown>
           } },
         },
       };
+    case "cta":
+      return {
+        ...base, type: "interactive",
+        interactive: {
+          type: "cta_url",
+          body: { text: cut(m.text, 1024) },
+          ...(m.footer ? { footer: { text: cut(m.footer, 60) } } : {}),
+          action: { name: "cta_url", parameters: { display_text: cut(m.button, 20), url: m.url } },
+        },
+      };
     case "template":
       return {
         ...base, type: "template",
@@ -209,6 +221,7 @@ export function previewOf(m: Outbound): string {
     case "flow": return `${m.text}\n[📅 ${m.cta}]`;
     case "list": return `${m.text}\n▸ ${m.button}: ${m.rows.map((r) => r.title).join(" · ")}`;
     case "template": return `(plantilla ${m.name}) ${m.params.join(" · ")}`;
+    case "cta": return `${m.text}\n[🔗 ${m.button}] ${m.url}`;
   }
 }
 

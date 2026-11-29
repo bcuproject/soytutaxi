@@ -3,6 +3,8 @@ import type { Locale } from "../domain/types.ts";
 
 const es = {
   welcome: "¡Hola{name}! 🚕 Soy el asistente de *SoyTuTaxi*. Reservo traslados entre Ezeiza o Aeroparque y la ciudad, con tarifa fija.\n\nPodés escribirme todo junto, por ejemplo: _\"Llego a Ezeiza mañana 10:30 en AR1303, voy a Palermo, somos 2 con 2 valijas\"_.\n\nO tocá un botón (o escribí *1* reservar · *2* mi reserva · *3* hablar con alguien).",
+  nPayDueCta: "🚕 *¡Tenemos chofer para {ref}!*\n\n{route}\n🗓️ {when}\n\nPara confirmarlo, pagá *{price}* con el botón (el chofer queda reservado unos minutos).",
+  btnPayNow: "💳 Pagar ahora",
   nPayDue: "🚕 *¡Tenemos chofer para {ref}!*\n\n{route}\n🗓️ {when}\n\nPara confirmarlo, pagá *{price}* en este link de pago seguro (el chofer queda reservado unos minutos):\n{url}",
   nPickupChanged: "🕒 *Cambió el horario de búsqueda de {ref}*\n\nSegún tu vuelo, ahora te buscamos el {when}.\n\nDetalle: {url}",
   nDriverPickupChanged: "🕒 *{ref}*: nueva hora de búsqueda {when} (vuelo {flight}).",
@@ -138,6 +140,8 @@ type Copy = typeof es;
 
 const en: Copy = {
   welcome: "Hi{name}! 🚕 I'm the *SoyTuTaxi* assistant. I book fixed-fare transfers between Ezeiza or Aeroparque and the city.\n\nYou can send everything at once, e.g. _\"Landing at Ezeiza tomorrow 10:30 on AR1303, going to Palermo, 2 people with 2 suitcases\"_.\n\nOr tap a button (or type *1* book · *2* my booking · *3* talk to a person).",
+  nPayDueCta: "🚕 *We have a driver for {ref}!*\n\n{route}\n🗓️ {when}\n\nTo confirm, pay *{price}* with the button (the driver is held for a few minutes).",
+  btnPayNow: "💳 Pay now",
   nPayDue: "🚕 *We have a driver for {ref}!*\n\n{route}\n🗓️ {when}\n\nTo confirm, pay *{price}* with this secure payment link (the driver is held for a few minutes):\n{url}",
   nPickupChanged: "🕒 *Pickup time changed for {ref}*\n\nBased on your flight, we'll now meet you on {when}.\n\nDetails: {url}",
   nDriverPickupChanged: "🕒 *{ref}*: new pickup time {when} (flight {flight}).",

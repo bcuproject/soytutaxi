@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import type { ArrivalStep, BookingStatusView, CancelTerms, PassengerTrip } from "@shared/api/store.ts";
 import type { NormalizedJourney } from "@shared/domain/types.ts";
@@ -244,17 +244,32 @@ function PayNow({ view, token, returned, locale }: { view: BookingStatusView; to
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const navigate = useNavigate();
+  const [sp] = useSearchParams();
+  const started = useRef(false);
   const en = locale === "en";
-  if (view.paymentMode !== "prepaid") return null;
-  if (view.collectionState === "collected") {
-    return <p className="mt-3 rounded-xl bg-emerald-500/10 px-4 py-2 text-sm text-emerald-300" data-testid="paid">{en ? "✓ Paid" : "✓ Pagado"}</p>;
-  }
-  if (view.bookingState !== "held") return null;     // pay once a driver is reserved
+  const payable = view.paymentMode === "prepaid" && view.collectionState !== "collected" && view.bookingState === "held";
   const ERR: Record<string, [string, string]> = {
     payments_not_configured: ["El pago online todavía no está disponible. Te contactamos por WhatsApp.", "Online payment isn't available yet. We'll contact you on WhatsApp."],
     fx_rate_missing: ["El pago online todavía no está disponible. Te contactamos por WhatsApp.", "Online payment isn't available yet. We'll contact you on WhatsApp."],
     already_paid: ["Este viaje ya está pagado.", "This trip is already paid."],
   };
+  const start = async () => {
+    setBusy(true); setErr(null);
+    try {
+      const url = await backend.payCheckout(view.reference, token);
+      if (url.startsWith("/")) navigate(url); else window.location.assign(url);   // demo / test checkout: stay in the app
+    } catch (e) { const c = (e as { code?: string }).code ?? "error"; setErr((ERR[c] ?? ["No pudimos abrir el pago. Probá de nuevo.", "We couldn't open the payment. Please try again."])[en ? 1 : 0]); setBusy(false); }
+  };
+  // Opened from the WhatsApp "Pay now" button (?pagar=1): go straight to the checkout, once.
+  useEffect(() => {
+    if (sp.get("pagar") === "1" && !returned && payable && !started.current) { started.current = true; start(); }
+  }, [payable, sp]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (view.paymentMode !== "prepaid") return null;
+  if (view.collectionState === "collected") {
+    return <p className="mt-3 rounded-xl bg-emerald-500/10 px-4 py-2 text-sm text-emerald-300" data-testid="paid">{en ? "✓ Paid" : "✓ Pagado"}</p>;
+  }
+  if (view.bookingState !== "held") return null;     // pay once a driver is reserved
   return (
     <div className="mt-3 rounded-xl border border-cab-500/40 bg-cab-500/10 p-4 text-sm" data-testid="pay-now">
       {returned ? (
@@ -262,14 +277,7 @@ function PayNow({ view, token, returned, locale }: { view: BookingStatusView; to
       ) : (
         <p className="text-ink-200">{en ? "A driver is reserved for you. Pay now to confirm the trip." : "Tenés un chofer reservado. Pagá ahora para confirmar el viaje."}</p>
       )}
-      <button disabled={busy} onClick={async () => {
-        setBusy(true); setErr(null);
-        try {
-          const url = await backend.payCheckout(view.reference, token);
-          if (url.startsWith("/")) navigate(url); else window.location.assign(url);   // demo: stay in the app
-        }
-        catch (e) { const c = (e as { code?: string }).code ?? "error"; setErr((ERR[c] ?? ["No pudimos abrir el pago. Probá de nuevo.", "We couldn't open the payment. Please try again."])[en ? 1 : 0]); setBusy(false); }
-      }} className="mt-3 w-full rounded-xl bg-sky-500 px-4 py-3 font-semibold text-white hover:bg-sky-400 disabled:opacity-50">
+      <button disabled={busy} onClick={start} className="mt-3 w-full rounded-xl bg-sky-500 px-4 py-3 font-semibold text-white hover:bg-sky-400 disabled:opacity-50">
         {busy ? "…" : en ? "Pay now · secure payment link" : "Pagar ahora · link de pago seguro"}
       </button>
       {err && <p className="mt-2 text-xs text-red-300" role="alert">{err}</p>}

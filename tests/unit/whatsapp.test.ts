@@ -436,6 +436,19 @@ describe("Reminder and rating notifications", () => {
     expect(rt.send && rt.message.type === "list" && rt.message.rows.map((x) => x.id)).toEqual([5, 4, 3, 2, 1].map((n) => `rate:${ctx.bookingId}:${n}`));
   });
 
+  it("payment due: a 'Pay now' button that opens the checkout straight away", async () => {
+    const { composeNotification } = await import("@shared/whatsapp/notify.ts");
+    const ctx = {
+      bookingId: "0b5c1a3e-1111-4222-8333-444455556666", reference: "STT-AB12CD", state: "held", source: "whatsapp", direction: "from_airport" as const,
+      airport: "EZE", zone: "Palermo", pickupAt: "2026-11-28T15:00:00Z", flight: "AR1303", passengers: 2, largeBags: 2, amountMinor: 4500, currency: "USD",
+      idempotencyKey: "k".repeat(20), operatorId: cfg.operatorId,
+      passenger: { name: "Emma", phone: "+447700900123", locale: "en", lastInboundAt: NOW.toISOString() }, driver: null, offer: null,
+    };
+    const r = await composeNotification("notify.passenger.payment_due", ctx, { now: NOW, timezone: cfg.timezone, publicAppUrl: "https://x.test", statusTokenSecret: "s", templates: {} });
+    expect(r.send && r.message).toMatchObject({ type: "cta", button: "💳 Pay now", url: expect.stringMatching(/^https:\/\/x\.test\/reserva\/STT-AB12CD\?t=.+&pagar=1$/) });
+    expect(r.send && r.message.type === "cta" && r.message.text).toMatch(/We have a driver for STT-AB12CD/);
+  });
+
   it("driver on the way / arrived: tracking link to the passenger, template outside the 24 h window", async () => {
     const { composeNotification } = await import("@shared/whatsapp/notify.ts");
     const ctx = {

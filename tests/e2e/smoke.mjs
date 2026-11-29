@@ -66,7 +66,8 @@ await page.waitForSelector('[data-testid="cancel-open"]');
 // Prepaid: a driver reserves it (demo instant dispatch), the passenger pays on the test checkout, the trip confirms.
 await page.waitForSelector('[data-testid="pay-now"]', { timeout: 40000 });
 await page.screenshot({ path: `${SHOTS}/4b-pay-now.png`, fullPage: true });
-await page.click('[data-testid="pay-now"] button');
+// The WhatsApp "Pay now" button opens the status link with &pagar=1: straight to the checkout.
+await page.evaluate(() => { history.pushState({}, "", location.pathname + location.search + "&pagar=1"); dispatchEvent(new PopStateEvent("popstate")); });
 await page.waitForSelector('[data-testid="test-checkout"]');
 assert((await page.$eval('[data-testid="test-amount"]', (e) => e.textContent)).replace(/\D/g, "").startsWith("65250"), "test checkout shows the peso amount (USD 45 × 1450)");
 await page.screenshot({ path: `${SHOTS}/4c-test-checkout.png`, fullPage: true });

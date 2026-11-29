@@ -894,6 +894,37 @@ const MP_KEYS: [string, string, string][] = [
   ["MP_WEBHOOK_SECRET", "Clave secreta del webhook", "la muestra Mercado Pago al guardar el webhook"],
   ["MP_COLLECTOR_ID", "User ID / Collector ID (opcional)", "número de tu cuenta, ej. 123456789"],
 ];
+// Test mode switch: dummy payments run the whole flow (payment → confirmed → WhatsApp) without charging anyone.
+function PaymentTestSwitch() {
+  const [st, setSt] = useState<{ testMode: boolean; mercadoPagoReady: boolean } | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => { backend.paymentTestMode().then(setSt, () => setSt(null)); }, []);
+  if (!st) return null;
+  const flip = async () => {
+    setErr(null);
+    if (st.testMode && !st.mercadoPagoReady) { setErr("Primero cargá el access token de Mercado Pago (acá abajo)."); return; }
+    try { setSt(await backend.setPaymentTestMode(!st.testMode)); } catch (e) { setErr(errText(e)); }
+  };
+  return (
+    <div className={cx("mt-5 rounded-xl border p-3", st.testMode ? "border-sky-500/40 bg-sky-500/10" : "border-emerald-500/40 bg-emerald-500/10")} data-testid="pay-test-mode">
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <div className="font-semibold text-white">{st.testMode ? "🧪 Modo prueba: activado" : "💳 Cobros reales con Mercado Pago"}</div>
+          <p className="mt-0.5 text-xs text-ink-300">{st.testMode
+            ? "Los pasajeros pagan en una pantalla de prueba: el pago simulado confirma el viaje y avisa por WhatsApp, como uno real. No se cobra nada."
+            : "Los pasajeros pagan de verdad en el checkout de Mercado Pago."}</p>
+        </div>
+        <button type="button" role="switch" aria-checked={st.testMode} onClick={flip} data-testid="pay-test-toggle"
+          className={cx("relative h-7 w-12 shrink-0 rounded-full transition", st.testMode ? "bg-sky-500" : "bg-ink-600")}>
+          <span className={cx("absolute top-1 h-5 w-5 rounded-full bg-white transition-all", st.testMode ? "left-6" : "left-1")} />
+        </button>
+      </div>
+      {err && <p className="mt-2 text-xs text-red-300">{err}</p>}
+      <p className="mt-2 text-[11px] text-ink-500">El cambio tarda hasta un minuto en aplicarse.</p>
+    </div>
+  );
+}
+
 function MercadoPagoKeys() {
   const [status, setStatus] = useState<Record<string, boolean> | null>(null);
   const [vals, setVals] = useState<Record<string, string>>({});
@@ -982,6 +1013,7 @@ function PaymentSettingsButton() {
             </div>
             {msg && <p className="mt-2 text-xs text-ink-200">{msg}</p>}
             <p className="mt-3 text-[11px] text-ink-500">Solo administración y finanzas pueden cambiarlo.</p>
+            <PaymentTestSwitch />
             <MercadoPagoKeys />
           </div>
         </div>

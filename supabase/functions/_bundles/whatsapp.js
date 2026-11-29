@@ -132,6 +132,17 @@ function toGraphPayload(to, m) {
           } }
         }
       };
+    case "cta":
+      return {
+        ...base,
+        type: "interactive",
+        interactive: {
+          type: "cta_url",
+          body: { text: cut(m.text, 1024) },
+          ...m.footer ? { footer: { text: cut(m.footer, 60) } } : {},
+          action: { name: "cta_url", parameters: { display_text: cut(m.button, 20), url: m.url } }
+        }
+      };
     case "template":
       return {
         ...base,
@@ -162,6 +173,9 @@ function previewOf(m) {
 \u25B8 ${m.button}: ${m.rows.map((r) => r.title).join(" \xB7 ")}`;
     case "template":
       return `(plantilla ${m.name}) ${m.params.join(" \xB7 ")}`;
+    case "cta":
+      return `${m.text}
+[\u{1F517} ${m.button}] ${m.url}`;
   }
 }
 function graphSender(phoneNumberId, accessToken, fetchImpl = fetch) {
@@ -2429,6 +2443,8 @@ To start working, send your *location* \u{1F4CD} (\u{1F4CE} \u2192 Location \u21
 // supabase/functions/_shared/whatsapp/copy.ts
 var es = {
   welcome: '\xA1Hola{name}! \u{1F695} Soy el asistente de *SoyTuTaxi*. Reservo traslados entre Ezeiza o Aeroparque y la ciudad, con tarifa fija.\n\nPod\xE9s escribirme todo junto, por ejemplo: _"Llego a Ezeiza ma\xF1ana 10:30 en AR1303, voy a Palermo, somos 2 con 2 valijas"_.\n\nO toc\xE1 un bot\xF3n (o escrib\xED *1* reservar \xB7 *2* mi reserva \xB7 *3* hablar con alguien).',
+  nPayDueCta: "\u{1F695} *\xA1Tenemos chofer para {ref}!*\n\n{route}\n\u{1F5D3}\uFE0F {when}\n\nPara confirmarlo, pag\xE1 *{price}* con el bot\xF3n (el chofer queda reservado unos minutos).",
+  btnPayNow: "\u{1F4B3} Pagar ahora",
   nPayDue: "\u{1F695} *\xA1Tenemos chofer para {ref}!*\n\n{route}\n\u{1F5D3}\uFE0F {when}\n\nPara confirmarlo, pag\xE1 *{price}* en este link de pago seguro (el chofer queda reservado unos minutos):\n{url}",
   nPickupChanged: "\u{1F552} *Cambi\xF3 el horario de b\xFAsqueda de {ref}*\n\nSeg\xFAn tu vuelo, ahora te buscamos el {when}.\n\nDetalle: {url}",
   nDriverPickupChanged: "\u{1F552} *{ref}*: nueva hora de b\xFAsqueda {when} (vuelo {flight}).",
@@ -2613,6 +2629,8 @@ var en = {
 You can send everything at once, e.g. _"Landing at Ezeiza tomorrow 10:30 on AR1303, going to Palermo, 2 people with 2 suitcases"_.
 
 Or tap a button (or type *1* book \xB7 *2* my booking \xB7 *3* talk to a person).`,
+  nPayDueCta: "\u{1F695} *We have a driver for {ref}!*\n\n{route}\n\u{1F5D3}\uFE0F {when}\n\nTo confirm, pay *{price}* with the button (the driver is held for a few minutes).",
+  btnPayNow: "\u{1F4B3} Pay now",
   nPayDue: "\u{1F695} *We have a driver for {ref}!*\n\n{route}\n\u{1F5D3}\uFE0F {when}\n\nTo confirm, pay *{price}* with this secure payment link (the driver is held for a few minutes):\n{url}",
   nPickupChanged: "\u{1F552} *Pickup time changed for {ref}*\n\nBased on your flight, we'll now meet you on {when}.\n\nDetails: {url}",
   nDriverPickupChanged: "\u{1F552} *{ref}*: new pickup time {when} (flight {flight}).",
@@ -4171,7 +4189,12 @@ async function composeNotification(kind, ctx, opts) {
       if (kind.endsWith("payment_due")) {
         if (ctx.state !== "held") return { send: false, reason: "state_changed", final: true };
         const price = ctx.amountMinor !== null && ctx.currency ? formatMoney(ctx.amountMinor, ctx.currency, locale) : "";
-        message = { type: "text", text: say(locale, "nPayDue", { ref: ctx.reference, route: route(locale), when: when2(ctx.pickupAt, locale), price, url }) };
+        message = {
+          type: "cta",
+          text: say(locale, "nPayDueCta", { ref: ctx.reference, route: route(locale), when: when2(ctx.pickupAt, locale), price }),
+          button: say(locale, "btnPayNow"),
+          url: `${url}&pagar=1`
+        };
         params = [ctx.reference, when2(ctx.pickupAt, locale), price, url];
       } else if (kind.endsWith("pickup_changed")) {
         if (ctx.state === "cancelled" || ctx.state === "closed") return { send: false, reason: "state_changed", final: true };

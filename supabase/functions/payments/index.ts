@@ -71,11 +71,13 @@ async function refreshTestMode() {
 }
 const deps = {
   db: payDb, log,
-  get simulated() { return !SEC.get("MP_ACCESS_TOKEN") && testMode.on; },
+  // Test mode (Despacho → Cobros) always wins: the test checkout, no money moves, even with Mercado Pago keys loaded.
+  // Turn it off there to charge for real through Mercado Pago.
+  get simulated() { return testMode.on; },
   get mp() {
+    if (testMode.on) return simulatedMp(PUBLIC_APP_URL);
     const t = SEC.get("MP_ACCESS_TOKEN");
-    if (t) return mercadoPago(t);
-    return testMode.on ? simulatedMp(PUBLIC_APP_URL) : null;
+    return t ? mercadoPago(t) : null;
   },
   publicAppUrl: PUBLIC_APP_URL,
   notificationUrl: `${SUPABASE_URL.replace(/\/$/, "")}/functions/v1/payments/webhook`,

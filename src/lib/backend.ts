@@ -167,6 +167,9 @@ export interface Backend {
   decidePickup(bookingId: string, version: number, approve: boolean, releaseOnConflict?: boolean): Promise<{ releasedDriver?: boolean }>;
   refund(bookingId: string, amountMinor: number, reason: string): Promise<void>;
   paymentSettings(): Promise<{ currency: string; fx: Record<string, number> }>;
+  /** Test mode for online payments (dummy checkout) and whether Mercado Pago keys are loaded. */
+  paymentTestMode(): Promise<{ testMode: boolean; mercadoPagoReady: boolean }>;
+  setPaymentTestMode(on: boolean): Promise<{ testMode: boolean; mercadoPagoReady: boolean }>;
   setPaymentSettings(currency: string, fx: Record<string, number>): Promise<void>;
   /** Passenger status page: Mercado Pago checkout URL for this booking. */
   payCheckout(reference: string, token: string): Promise<string>;
@@ -607,6 +610,9 @@ class DemoBackend implements Backend {
   async decidePickup(): Promise<{ releasedDriver?: boolean }> { throw LIVE_ONLY(); }
   async refund(): Promise<void> { throw LIVE_ONLY(); }
   async paymentSettings() { return { currency: "ARS", fx: { USD: 1200 } }; }
+  private demoTestMode = true;
+  async paymentTestMode() { return { testMode: this.demoTestMode, mercadoPagoReady: false }; }
+  async setPaymentTestMode(on: boolean) { this.demoTestMode = on; return this.paymentTestMode(); }
   async setPaymentSettings(): Promise<void> { throw LIVE_ONLY(); }
   // Demo: the same test checkout as live test mode, against the in-memory store.
   async payCheckout(reference: string, token: string): Promise<string> {
@@ -1112,6 +1118,8 @@ class SupabaseBackend implements Backend {
     return this.rpc<{ releasedDriver?: boolean }>("dispatch_pickup_decide", { p_booking: bookingId, p_expected_version: version, p_approve: approve, p_release_on_conflict: releaseOnConflict });
   }
   async refund(bookingId: string, amountMinor: number, reason: string) { await this.rpc("dispatch_refund", { p_booking: bookingId, p_amount_minor: amountMinor, p_reason: reason }); }
+  async paymentTestMode() { return this.rpc<{ testMode: boolean; mercadoPagoReady: boolean }>("payments_test_mode_get"); }
+  async setPaymentTestMode(on: boolean) { return this.rpc<{ testMode: boolean; mercadoPagoReady: boolean }>("payments_test_mode_set", { p_on: on }); }
   async paymentSettings() {
     const { data } = await this.sb.from("payment_settings").select("charge_currency, fx_rates").maybeSingle();
     return { currency: (data?.charge_currency as string) ?? "ARS", fx: (data?.fx_rates as Record<string, number>) ?? {} };

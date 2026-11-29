@@ -1,6 +1,6 @@
 // Test mode without Mercado Pago credentials: same flow, but the "checkout" is SoyTuTaxi's own test page
 // (/pago-prueba) and refunds succeed at once. Turned on by the policy's payments_test_mode; a real
-// MP_ACCESS_TOKEN always wins. No money moves.
+// Test mode (Despacho → Cobros) always wins over MP_ACCESS_TOKEN. No money moves.
 import type { MercadoPago } from "./mercadopago.ts";
 
 export const SIM_PREFIX = "SIM-";

@@ -87,7 +87,9 @@ export async function composeNotification(
       if (kind.endsWith("payment_due")) {
         if (ctx.state !== "held") return { send: false, reason: "state_changed", final: true };
         const price = ctx.amountMinor !== null && ctx.currency ? formatMoney(ctx.amountMinor, ctx.currency, locale) : "";
-        message = { type: "text", text: say(locale, "nPayDue", { ref: ctx.reference, route: route(locale), when: when(ctx.pickupAt, locale), price, url }) };
+        // A "Pay now" button that opens the payment page straight away (in the 24 h window; the template carries the link).
+        message = { type: "cta", text: say(locale, "nPayDueCta", { ref: ctx.reference, route: route(locale), when: when(ctx.pickupAt, locale), price }),
+          button: say(locale, "btnPayNow"), url: `${url}&pagar=1` };
         params = [ctx.reference, when(ctx.pickupAt, locale), price, url];
       } else if (kind.endsWith("pickup_changed")) {
         if (ctx.state === "cancelled" || ctx.state === "closed") return { send: false, reason: "state_changed", final: true };
