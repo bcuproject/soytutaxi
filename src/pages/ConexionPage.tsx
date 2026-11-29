@@ -2,6 +2,7 @@
 //  1) create the first admin with a one-time setup code (or sign in),
 //  2) enter the integration keys: saved write-only into Supabase Vault, never shown again,
 //  3) connect the WhatsApp number (WhatsAppSetup).
+import { keyProblem } from "../lib/keyCheck";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { backend, CommandError, type SecretStatus, type StaffSession } from "../lib/backend";
@@ -92,7 +93,10 @@ function Keys() {
 
   return (
     <form className="rounded-2xl border border-ink-700 bg-ink-900 p-5" data-testid="keys" onSubmit={async (e) => {
-      e.preventDefault(); setBusy(true); setMsg(null);
+      e.preventDefault(); setMsg(null);
+      const bad = Object.entries(vals).map(([k, v]) => keyProblem(k, v)).find(Boolean);
+      if (bad) { setMsg({ ok: false, text: bad }); return; }
+      setBusy(true);
       try { setStatus(await backend.setSecrets(vals)); setVals({}); setMsg({ ok: true, text: "Guardado en el almacén cifrado de Supabase ✓ Los valores ya no se pueden ver desde acá." }); }
       catch (x) { setMsg({ ok: false, text: errText(x) }); } finally { setBusy(false); }
     }}>
@@ -109,13 +113,20 @@ function Keys() {
               return (
                 <label key={k} className="grid gap-1 text-xs text-ink-400 sm:grid-cols-[14rem_1fr_auto] sm:items-center">
                   <span>{st?.label ?? k}</span>
-                  <Input type={k === "LIVEKIT_URL" || k === "FLIGHTS_PROVIDER" || k === "MP_COLLECTOR_ID" ? "text" : "password"} autoComplete="off" spellCheck={false}
+                  <Input type={k === "LIVEKIT_URL" || k === "FLIGHTS_PROVIDER" || k === "MP_COLLECTOR_ID" ? "text" : "password"}
+                    name={`stt-${k.toLowerCase()}`} autoComplete={k === "LIVEKIT_URL" || k === "FLIGHTS_PROVIDER" || k === "MP_COLLECTOR_ID" ? "off" : "new-password"}
+                    data-lpignore="true" data-1p-ignore spellCheck={false}
                     value={vals[k] ?? ""} onChange={(e) => setVals({ ...vals, [k]: e.target.value })} aria-label={k}
                     placeholder={st?.set ? "✓ guardado — escribí para reemplazar" : k === "WHATSAPP_VERIFY_TOKEN" ? "opcional: se genera solo al conectar" : k === "LIVEKIT_URL" ? "wss://…livekit.cloud" : k === "FLIGHTS_PROVIDER" ? "apimarket" : ""}
                     className={cx("py-2 font-mono text-xs", st?.set && "placeholder:text-emerald-300/80")} />
                   {k === "WHATSAPP_VERIFY_TOKEN"
                     ? <Button type="button" variant="ghost" className="py-1 text-xs" onClick={() => setVals({ ...vals, [k]: randomWord() })}>Generar</Button>
-                    : <span className={cx("text-xs", st?.set ? "text-emerald-300" : "text-ink-600")}>{st?.set ? "✓" : "—"}</span>}
+                    : st?.set
+                      ? <span className="flex items-center gap-2"><span className="text-xs text-emerald-300">✓</span>
+                          <button type="button" className="text-xs text-red-300 underline" aria-label={`Borrar ${k}`} onClick={async () => {
+                            try { setStatus(await backend.setSecrets({}, [k])); setMsg({ ok: true, text: `${st.label ?? k}: borrada ✓` }); } catch (x) { setMsg({ ok: false, text: errText(x) }); }
+                          }}>Borrar</button></span>
+                      : <span className="text-xs text-ink-600">—</span>}
                 </label>
               );
             })}

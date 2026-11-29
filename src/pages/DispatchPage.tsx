@@ -12,6 +12,7 @@ import { DriversAdmin } from "../components/DriversAdmin";
 import { ReportsPanel } from "../components/ReportsPanel";
 import { AccountsPanel } from "../components/AccountsPanel";
 import { PickupPointsPanel } from "../components/PickupPointsPanel";
+import { keyProblem } from "../lib/keyCheck";
 import { WhatsAppSetup } from "../components/WhatsAppSetup";
 import { NewBookingsBell } from "../components/NewBookings";
 import { CallDesk, CallModeSwitch, useCallSettings } from "../components/CallDesk";
@@ -920,6 +921,8 @@ function MercadoPagoKeys() {
       </ol>
       <form className="mt-3 grid gap-2" onSubmit={async (e) => {
         e.preventDefault(); setBusy(true); setMsg(null);
+        const bad = Object.entries(vals).map(([k, v]) => keyProblem(k, v)).find(Boolean);
+        if (bad) { setMsg({ ok: false, text: bad }); setBusy(false); return; }
         try {
           const clean = Object.fromEntries(Object.entries(vals).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v));
           setStatus(toMap(await backend.setSecrets(clean))); setVals({});
@@ -928,8 +931,13 @@ function MercadoPagoKeys() {
       }}>
         {MP_KEYS.map(([k, label, hint]) => (
           <label key={k} className="grid gap-1 text-xs text-ink-400">
-            <span className="flex items-center justify-between">{label}<span className={status[k] ? "text-emerald-300" : "text-ink-600"}>{status[k] ? "✓ guardada" : "falta"}</span></span>
-            <input type={k === "MP_COLLECTOR_ID" ? "text" : "password"} autoComplete="off" spellCheck={false} aria-label={k} data-testid={`mp-${k}`}
+            <span className="flex items-center justify-between gap-2">{label}
+              <span className="flex items-center gap-2">
+                {status[k] && <button type="button" className="text-[11px] text-red-300 underline" data-testid={`mp-clear-${k}`}
+                  onClick={async () => { try { setStatus(toMap(await backend.setSecrets({}, [k]))); setMsg({ ok: true, text: "Borrada ✓" }); } catch (x) { setMsg({ ok: false, text: errText(x) }); } }}>Borrar</button>}
+                <span className={status[k] ? "text-emerald-300" : "text-ink-600"}>{status[k] ? "✓ guardada" : "falta"}</span></span></span>
+            <input type={k === "MP_COLLECTOR_ID" ? "text" : "password"} name={`stt-${k.toLowerCase()}`} autoComplete={k === "MP_COLLECTOR_ID" ? "off" : "new-password"}
+              inputMode={k === "MP_COLLECTOR_ID" ? "numeric" : undefined} data-lpignore="true" data-1p-ignore spellCheck={false} aria-label={k} data-testid={`mp-${k}`}
               value={vals[k] ?? ""} onChange={(e) => setVals({ ...vals, [k]: e.target.value })}
               placeholder={status[k] ? "✓ guardada: escribí para reemplazar" : hint}
               className="w-full rounded-lg border border-ink-700 bg-ink-950 px-2 py-2 font-mono text-[13px] text-white" />

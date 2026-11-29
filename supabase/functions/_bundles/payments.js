@@ -316,8 +316,10 @@ var deps = {
   publicAppUrl: PUBLIC_APP_URL,
   notificationUrl: `${SUPABASE_URL.replace(/\/$/, "")}/functions/v1/payments/webhook`,
   get collectorId() {
-    return SEC.get("MP_COLLECTOR_ID") || null;
+    const c = SEC.get("MP_COLLECTOR_ID").trim();
+    return /^\d{4,20}$/.test(c) ? c : null;
   }
+  // not a number (e.g. an e-mail typed by autofill): ignored
 };
 Deno.serve(async (req) => {
   await SEC.refresh();
