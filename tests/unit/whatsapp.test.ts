@@ -239,6 +239,22 @@ describe("WhatsApp booking — people and edge cases", () => {
     expect(called).toEqual(["d1", "0ae3d3b4-226e-4a3e-af67-db244cf9d348", true]);
     expect(r).toContain("STT-ABC234");
   });
+
+  it("arrival buttons tell the driver; 'Ya salí' then asks for the door", async () => {
+    const calls: unknown[][] = [];
+    deps.arrival = async (...a) => { calls.push(a); return { status: a[2], door: a[3] }; };
+    const id = "0ae3d3b4-226e-4a3e-af67-db244cf9d348";
+    expect(all(await send({ reply: `arr:${id}:immigration` }))).toMatch(/migraciones/);
+    expect(all(await send({ reply: `arr:${id}:outside` }))).toMatch(/puerta/i);
+    expect(last().step).toBe("arrival_door");
+    expect(all(await send("Puerta 5, terminal A"))).toMatch(/Puerta 5, terminal A/);
+    expect(calls).toEqual([["+447700900123", id, "immigration", null], ["+447700900123", id, "outside", null], ["+447700900123", id, "outside", "Puerta 5, terminal A"]]);
+    expect(last().step).toBe("done");
+    // "no sé" closes the question without a door
+    await send({ reply: `arr:${id}:outside` });
+    await send("no sé");
+    expect(calls.at(-1)).toEqual(["+447700900123", id, "outside", null]);
+  });
 });
 
 describe("parsers", () => {
@@ -397,6 +413,32 @@ describe("Reminder and rating notifications", () => {
     expect(t.send && t.message.type === "template" && t.message).toMatchObject({ name: "stt_driver_on_the_way", params: ["Carlos", "Toyota Corolla · AB123CD", expect.stringMatching(/reserva\/STT-AB12CD/)] });
     expect((await composeNotification("notify.passenger.arrived", old, opts)).send).toBe(false);   // no template yet → not sent
     expect((await composeNotification("notify.passenger.on_the_way", { ...ctx, state: "cancelled" }, opts)).send).toBe(false);
+  });
+
+  it("landed: buttons to the passenger; their update goes to the driver; the driver's spot back to the passenger", async () => {
+    const { composeNotification } = await import("@shared/whatsapp/notify.ts");
+    const ctx = {
+      bookingId: "0b5c1a3e-1111-4222-8333-444455556666", reference: "STT-AB12CD", state: "confirmed", source: "web", direction: "from_airport" as const,
+      airport: "EZE", zone: "Palermo", pickupAt: "2026-11-28T15:00:00Z", flight: "AR1303", passengers: 2, largeBags: 2, amountMinor: 5000000, currency: "ARS",
+      idempotencyKey: "k".repeat(20), operatorId: cfg.operatorId,
+      passenger: { name: "Emma Wilson", phone: "+447700900123", locale: "en", lastInboundAt: NOW.toISOString() },
+      driver: { id: "d", name: "Carlos Gómez", phone: "+5491155550101", verified: true, plate: "AB123CD", vehicle: "Toyota Corolla", lastInboundAt: NOW.toISOString() }, offer: null,
+      arrival: { status: "landed", door: null, driverSpot: null, meetingPoint: "Hall de arribos", meetingPointEn: "Arrivals hall" },
+    };
+    const opts = { now: NOW, timezone: cfg.timezone, publicAppUrl: "https://x.test", statusTokenSecret: "s",
+      templates: { "notify.passenger.landed": { name: "stt_flight_landed", language: "es_AR" } } };
+    const l = await composeNotification("notify.passenger.landed", ctx, opts);
+    expect(l.send && l.message.type === "buttons" && l.message.buttons.map((b) => b.id)).toEqual(["immigration", "baggage", "outside"].map((x) => `arr:${ctx.bookingId}:${x}`));
+    expect(l.send && l.message.type === "buttons" && l.message.text).toMatch(/landed.*Carlos.*Arrivals hall/s);
+    const lt = await composeNotification("notify.passenger.landed", { ...ctx, passenger: { ...ctx.passenger, lastInboundAt: null } }, opts);
+    expect(lt.send && lt.message.type === "template" && lt.message.buttonPayloads).toHaveLength(3);
+    expect((await composeNotification("notify.passenger.landed", { ...ctx, arrival: { ...ctx.arrival, status: "baggage" } }, opts)).send).toBe(false);
+
+    const d = await composeNotification("notify.driver.arrival", { ...ctx, arrival: { ...ctx.arrival, status: "outside", door: "Puerta 5" } }, opts);
+    expect(d.send && d.to).toBe("5491155550101");
+    expect(d.send && d.message.type === "text" && d.message.text).toMatch(/STT-AB12CD.*Emma ya salió · 🚪 Puerta 5/s);
+    const sp = await composeNotification("notify.passenger.driver_spot", { ...ctx, arrival: { ...ctx.arrival, driverSpot: "Door 5, blue sign" } }, opts);
+    expect(sp.send && sp.message.type === "text" && sp.message.text).toMatch(/Carlos is waiting for you at: Door 5, blue sign/);
   });
 });
 

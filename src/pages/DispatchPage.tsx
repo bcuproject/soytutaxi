@@ -624,6 +624,9 @@ function BookingDrawer({ row: r, drivers, board, onChanged, onClose }: { row: Di
           <div className={item}><dt className="text-ink-400">Hasta</dt><dd>{r.dropoffPlace.label} <a className="ml-1 text-xs text-cab-400" href={mapsUrl(r.dropoffPlace.label)} target="_blank" rel="noreferrer">mapa</a></dd></div>
           <div className={item}><dt className="text-ink-400">{L.flight}</dt><dd><span className="font-mono">{r.flightDesignator ? `${r.flightDesignator} · llegada ${r.flightLocalArrivalDate}` : r.flightExceptionReason ? `Excepción: ${r.flightExceptionReason}` : "—"}</span>
             {r.flightDesignator && <FlightLine r={r} />}</dd></div>
+          {r.direction === "from_airport" && ["needs_driver", "held", "confirmed"].includes(r.state) && (
+            <div className={item}><dt className="text-ink-400">Llegada</dt><dd><StaffArrival bookingId={r.id} key={r.id + r.version} /></dd></div>
+          )}
           <div className={item}><dt className="text-ink-400">{L.vehicle}</dt><dd>{VC_ES[r.vehicleClass]} · {r.passengers} pax · {r.largeBags} valijas · {r.carryOn} mano</dd></div>
           <div className={item}><dt className="text-ink-400">{L.passenger}</dt><dd>
             {r.passengerPhone ? (
@@ -673,6 +676,32 @@ const FLIGHT_ES: Record<string, string> = {
 const REVIEW_ES: Record<string, string> = {
   flight_cancelled: "vuelo cancelado", flight_diverted: "vuelo desviado", different_airport: "llega a otro aeropuerto", ambiguous_flight: "vuelo ambiguo (varios)",
 };
+
+// Airport pickups: what the passenger told us after landing, and where the driver waits. Staff can enter it
+// for the passenger (e.g. after a phone call); the driver is told straight away.
+const ARR_STAFF: [("immigration" | "baggage" | "outside"), string][] = [["immigration", "🛂 Pasó migraciones"], ["baggage", "🧳 Equipaje"], ["outside", "🚪 Salió"]];
+function StaffArrival({ bookingId }: { bookingId: string }) {
+  const [a, setA] = useState<{ status: string | null; door: string | null; updatedAt: string | null; spot: string | null } | null>(null);
+  const [door, setDoor] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const load = useCallback(() => { backend.dispatchArrivals().then((m) => setA(m[bookingId] ?? null)).catch(() => {}); }, [bookingId]);
+  useEffect(() => { load(); }, [load]);
+  const send = (st: "immigration" | "baggage" | "outside") =>
+    backend.dispatchArrival(bookingId, st, st === "outside" && door.trim() ? door.trim() : null).then(() => { setDoor(""); setErr(null); load(); })
+      .catch((e) => setErr(e instanceof CommandError ? e.code : String(e)));
+  const label = a?.status ? (ARR_STAFF.find(([k]) => k === a.status)?.[1] ?? (a.status === "landed" ? "🛬 Aterrizó (avisado al pasajero)" : a.status)) : "Sin novedades";
+  return (
+    <div className="text-xs" data-testid="staff-arrival">
+      <div className="text-sm">{label}{a?.door ? ` · 🚪 ${a.door}` : ""}{a?.updatedAt ? <span className="text-ink-500"> · {fmtTime(a.updatedAt)}</span> : null}</div>
+      {a?.spot && <div className="text-emerald-300">Chofer espera en: {a.spot}</div>}
+      <div className="mt-1.5 flex flex-wrap gap-1">
+        {ARR_STAFF.map(([k, l]) => <button key={k} onClick={() => send(k)} className="rounded-lg border border-ink-700 px-2 py-1 hover:border-cab-500">{l}</button>)}
+        <input value={door} onChange={(e) => setDoor(e.target.value)} maxLength={40} placeholder="Puerta…" className="w-24 rounded-lg border border-ink-700 bg-ink-950 px-2 py-1" />
+      </div>
+      {err && <div className="mt-1 text-red-300">{err}</div>}
+    </div>
+  );
+}
 
 function FlightLine({ r }: { r: DispatchRow }) {
   if (!r.flightCheckedAt) return <div className="text-xs text-ink-500">Sin seguimiento todavía (empieza 24 h antes)</div>;

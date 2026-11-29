@@ -20,7 +20,7 @@ import {
 
 export type Step =
   | "menu" | "direction" | "airport" | "zone" | "address" | "date" | "date_pick" | "time" | "flight"
-  | "passengers" | "bags" | "carry" | "review" | "change" | "vehicle" | "name" | "payment" | "done" | "handoff" | "rate_comment";
+  | "passengers" | "bags" | "carry" | "review" | "change" | "vehicle" | "name" | "payment" | "done" | "handoff" | "rate_comment" | "arrival_door";
 
 export interface Draft {
   direction?: Direction;
@@ -51,6 +51,8 @@ export interface Draft {
   /** Booking waiting for a comment after a low rating. */
   rateBooking?: string;
   rateScore?: number;
+  /** Airport arrival: booking waiting for the door the passenger came out of. */
+  arrivalBooking?: string;
 }
 
 export interface ConversationState {
@@ -81,6 +83,8 @@ export interface EngineDeps {
   /** Passenger self-service; confirm=false returns the terms only. */
   cancelBooking?(phone: string, reference: string, confirm: boolean): Promise<CancelTerms & { cancelled?: boolean }>;
   rate?(phone: string, bookingId: string, score: number, comment: string | null): Promise<{ score: number }>;
+  /** Airport arrival update from the passenger (immigration / baggage / outside + door) → told to the driver. */
+  arrival?(phone: string, bookingId: string, status: "immigration" | "baggage" | "outside", door: string | null): Promise<{ status: string; door: string | null }>;
   /** Free questions (rides, bookings, policies) answered by AI from the facts and this number's memory. */
   assistant?: Assistant | null;
   customerContext?(phone: string): Promise<CustomerContext | null>;
@@ -179,6 +183,14 @@ class Turn {
     // Language switch
     if (/^(en|english|ingles)$/.test(plain) || this.id === "lang:en") { this.locale = "en"; return this.resume(); }
     if (/^(es|espanol|castellano)$/.test(plain) || this.id === "lang:es") { this.locale = "es-AR"; return this.resume(); }
+
+    // Airport arrival updates (buttons on the "your flight landed" message), then the door they came out of.
+    const am = /^arr:([0-9a-f-]{36}):(immigration|baggage|outside)$/.exec(this.id);
+    if (am && this.deps.arrival) return this.arrival(am[1], am[2] as "immigration" | "baggage" | "outside", null);
+    if (this.step === "arrival_door" && this.text && this.draft.arrivalBooking && this.deps.arrival && !wantsStaff(this.text)) {
+      const unknown = /^(no s[eé]|nose|no lo s[eé]|ni idea|don'?t know|dont know|no idea|skip)\.?$/i.test(this.text.trim());
+      return this.arrival(this.draft.arrivalBooking, "outside", unknown ? null : this.text.trim().slice(0, 40));
+    }
 
     // Ratings and self-service cancellation
     const rm = /^rate:([0-9a-f-]{36}):([1-5])$/.exec(this.id);
@@ -378,6 +390,20 @@ class Turn {
     } catch (e) {
       const code = e instanceof ApiError ? e.code : "error";
       this.textOut(this.t("cancelRefused", { ref: reference, why: this.t(`why_${code}` as never) || code }));
+    }
+  }
+
+  private async arrival(bookingId: string, status: "immigration" | "baggage" | "outside", door: string | null) {
+    const driver = this.locale === "en" ? "your driver" : "tu chofer";
+    try {
+      await this.deps.arrival!(this.phone, bookingId, status, door);
+      if (door) { this.textOut(this.t("arrDoorThanks", { door })); this.step = "done"; delete this.draft.arrivalBooking; return; }
+      if (this.step === "arrival_door") { this.textOut(this.t("arrThanks_outside", { driver })); this.step = "done"; delete this.draft.arrivalBooking; return; }
+      this.textOut(this.t(`arrThanks_${status}`, { driver }));
+      if (status === "outside") { this.textOut(this.t("arrAskDoor")); this.step = "arrival_door"; this.draft.arrivalBooking = bookingId; }
+    } catch (e) {
+      this.textOut(this.t("arrError", { reason: e instanceof ApiError ? e.code : "error" }));
+      this.step = "done"; delete this.draft.arrivalBooking;
     }
   }
 

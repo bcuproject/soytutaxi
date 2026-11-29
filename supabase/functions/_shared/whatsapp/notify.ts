@@ -15,7 +15,13 @@ export interface NotificationContext {
   driver: { id: string; name: string; phone: string | null; verified: boolean; plate: string; vehicle: string; lastInboundAt: string | null } | null;
   offer: { id: string; status: string; expiresAt: string; earningsMinor: number | null; currency: string | null;
            driver: { id: string; name: string; phone: string | null; verified: boolean; lastInboundAt: string | null } } | null;
+  /** Airport pickups: what the passenger told us (immigration / baggage / outside + door) and where the driver waits. */
+  arrival?: { status: string | null; door: string | null; driverSpot: string | null; meetingPoint: string | null; meetingPointEn: string | null } | null;
 }
+
+/** Button ids for the passenger's arrival updates (WhatsApp buttons and template quick replies). */
+export const ARRIVAL_STEPS = ["immigration", "baggage", "outside"] as const;
+export const arrivalButtonId = (bookingId: string, step: (typeof ARRIVAL_STEPS)[number]) => `arr:${bookingId}:${step}`;
 
 /** Template to use outside the 24 h window, keyed by job kind (e.g. "notify.passenger.confirmed"). */
 export type TemplateMap = Record<string, { name: string; language: string }>;
@@ -105,6 +111,43 @@ export async function composeNotification(
       params = [first, car, url];
       break;
     }
+    case "notify.passenger.landed":
+    case "notify.passenger.driver_spot": {
+      locale = ctx.passenger.locale === "en" ? "en" : "es-AR";
+      to = digits(ctx.passenger.phone); lastInbound = ctx.passenger.lastInboundAt;
+      if (ctx.state !== "confirmed" || !ctx.driver) return { send: false, reason: "state_changed", final: true };
+      const token = await deriveStatusToken(opts.statusTokenSecret, ctx.operatorId, ctx.idempotencyKey);
+      const url = `${app}/reserva/${ctx.reference}?t=${token}`;
+      const first = ctx.driver.name.split(" ")[0];
+      const car = `${ctx.driver.vehicle} · ${ctx.driver.plate}`;
+      if (kind.endsWith("landed")) {
+        if (ctx.arrival?.status && ctx.arrival.status !== "landed") return { send: false, reason: "already_updated", final: true };
+        const meet = (locale === "en" ? ctx.arrival?.meetingPointEn : ctx.arrival?.meetingPoint) ?? "";
+        message = { type: "buttons", text: say(locale, "nLanded", { ref: ctx.reference, driver: first, car, meet, url }),
+          buttons: ARRIVAL_STEPS.map((st) => ({ id: arrivalButtonId(ctx.bookingId, st), title: say(locale, `arr_${st}` as const) })) };
+        params = [first, car];
+      } else {
+        const spot = ctx.arrival?.driverSpot;
+        if (!spot) return { send: false, reason: "no_spot", final: true };
+        message = { type: "text", text: say(locale, "nDriverSpot", { ref: ctx.reference, driver: first, car, spot, url }) };
+        params = [first, spot, url];
+      }
+      break;
+    }
+    case "notify.driver.arrival": {
+      const d = ctx.driver;
+      if (!d) return { send: false, reason: "no_driver", final: true };
+      if (!d.verified) return { send: false, reason: "driver_whatsapp_unverified", final: true };
+      const st = ctx.arrival?.status;
+      if (!st || st === "landed") return { send: false, reason: "no_update", final: true };
+      to = digits(d.phone); lastInbound = d.lastInboundAt;
+      const who = ctx.passenger.name.split(" ")[0] || "El pasajero";
+      const news = say("es-AR", `nArr_${st}` as "nArr_immigration", { name: who, door: ctx.arrival?.door ?? "" })
+        + (st === "outside" && ctx.arrival?.door ? say("es-AR", "nArrDoor", { door: ctx.arrival.door }) : "");
+      message = { type: "text", text: say("es-AR", "nDriverArrival", { ref: ctx.reference, news, app: `${app}/chofer` }) };
+      params = [ctx.reference, news];
+      break;
+    }
     case "notify.passenger.reminder":
     case "notify.passenger.rating": {
       locale = ctx.passenger.locale === "en" ? "en" : "es-AR";
@@ -167,6 +210,7 @@ export async function composeNotification(
   const tpl = opts.templates[kind];
   if (!tpl) return { send: false, reason: "no_template", final: true };
   const m: Outbound = { type: "template", name: tpl.name, language: tpl.language, params,
-    ...(kind === "notify.driver.offer" && ctx.offer ? { buttonPayloads: [`offer:${ctx.offer.id}:a`, `offer:${ctx.offer.id}:d`] } : {}) };
+    ...(kind === "notify.driver.offer" && ctx.offer ? { buttonPayloads: [`offer:${ctx.offer.id}:a`, `offer:${ctx.offer.id}:d`] } : {}),
+    ...(kind === "notify.passenger.landed" ? { buttonPayloads: ARRIVAL_STEPS.map((st) => arrivalButtonId(ctx.bookingId, st)) } : {}) };
   return { send: true, to, message: m, conversationPhone: `+${to}` };
 }

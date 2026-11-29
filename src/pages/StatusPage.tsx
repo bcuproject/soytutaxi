@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import type { BookingStatusView, CancelTerms, PassengerTrip } from "@shared/api/store.ts";
+import type { ArrivalStep, BookingStatusView, CancelTerms, PassengerTrip } from "@shared/api/store.ts";
 import type { NormalizedJourney } from "@shared/domain/types.ts";
 import { Badge, Button } from "../components/ui";
 import { backend } from "../lib/backend";
@@ -95,6 +95,8 @@ export default function StatusPage() {
           </ol>
         )}
 
+        <ArrivalBox view={view} token={sp.get("t") ?? ""} locale={locale} onDone={() => setTick((x) => x + 1)} />
+
         {view.trip && <TrackCard trip={view.trip} view={view} token={sp.get("t") ?? ""} locale={locale} onChange={() => setTick((x) => x + 1)} />}
 
         <TripSummary j={journey} t={t} locale={locale} vehicle={vc ? (locale === "en" ? vc.labelEn : vc.labelEs) : view.vehicleClass} />
@@ -121,6 +123,64 @@ export default function StatusPage() {
             className="mt-6 block text-center text-sm text-cab-400 hover:text-cab-500">{t("status.help")} →</a>
         )}
       </div>
+    </div>
+  );
+}
+
+// Airport pickups: once the flight has landed the passenger tells the driver how they're doing; the driver's
+// "I'm waiting at…" shows here too.
+const ARR: { step: ArrivalStep; es: string; en: string; icon: string }[] = [
+  { step: "immigration", es: "Pasé migraciones", en: "Past immigration", icon: "🛂" },
+  { step: "baggage", es: "Retirando equipaje", en: "Getting luggage", icon: "🧳" },
+  { step: "outside", es: "Ya salí", en: "I'm outside", icon: "🚪" },
+];
+function ArrivalBox({ view, token, locale, onDone }: { view: BookingStatusView; token: string; locale: string; onDone: () => void }) {
+  const en = locale === "en";
+  const a = view.arrival;
+  const [busy, setBusy] = useState(false);
+  const [door, setDoor] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  if (!a || view.bookingState !== "confirmed" || !view.trip) return null;
+  if (["onboard", "complete", "no_show"].includes(view.trip.stage)) return null;
+  const expected = new Date(a.flightEta ?? new Date(new Date(view.agreedPickupAt).getTime() - 60 * 60_000).toISOString()).getTime();
+  if (!a.status && Date.now() < expected) return null;
+  const idx = ARR.findIndex((x) => x.step === a.status);
+  const send = async (step: ArrivalStep, d: string | null) => {
+    setBusy(true); setErr(null);
+    try {
+      await backend.api("POST", `/bookings/${encodeURIComponent(view.reference)}/arrival`, { status: step, door: d }, { "x-status-token": token });
+      setDoor(""); onDone();
+    } catch { setErr(en ? "Couldn't send it. Try again or message us on WhatsApp." : "No se pudo enviar. Probá de nuevo o escribinos por WhatsApp."); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div className="mt-5 rounded-2xl border border-cab-500/50 bg-cab-500/10 p-4" data-testid="arrival">
+      {a.driverSpot && (
+        <div className="mb-3 rounded-xl bg-emerald-500/15 px-3 py-2 text-sm text-emerald-200" data-testid="driver-spot">
+          📍 {en ? `${view.trip.driverName} is waiting at: ` : `${view.trip.driverName} te espera en: `}<b>{a.driverSpot}</b>
+        </div>
+      )}
+      <div className="font-semibold">{en ? "🛬 Landed? Tell your driver how you're doing" : "🛬 ¿Aterrizaste? Avisale a tu chofer cómo venís"}</div>
+      <p className="mt-0.5 text-xs text-ink-400">{en ? `${view.trip.driverName} sees it straight away.` : `${view.trip.driverName} lo ve al instante.`}</p>
+      <div className="mt-3 grid grid-cols-3 gap-2">
+        {ARR.map((x, i) => (
+          <button key={x.step} disabled={busy} data-testid={`arr-${x.step}`}
+            onClick={() => send(x.step, x.step === "outside" && door.trim() ? door.trim() : null)}
+            className={`rounded-xl border px-2 py-3 text-xs font-medium transition ${i <= idx ? "border-cab-500 bg-cab-500 text-ink-950" : "border-ink-600 bg-ink-900 text-white hover:border-cab-500"}`}>
+            <div className="text-lg">{i <= idx ? "✓" : x.icon}</div>{en ? x.en : x.es}
+          </button>
+        ))}
+      </div>
+      <div className="mt-3 flex gap-2">
+        <input value={door} onChange={(e) => setDoor(e.target.value)} maxLength={40} data-testid="arr-door"
+          placeholder={en ? "Door / where are you? (e.g. Door 5)" : "¿Puerta / dónde estás? (ej. Puerta 5)"}
+          className="min-w-0 flex-1 rounded-xl border border-ink-600 bg-ink-900 px-3 py-2 text-sm" />
+        <Button disabled={busy || !door.trim()} className="text-sm" data-testid="arr-door-send" onClick={() => send("outside", door.trim())}>
+          {en ? "Send" : "Enviar"}
+        </Button>
+      </div>
+      {a.door && <p className="mt-2 text-xs text-ink-300">{en ? "You told your driver: " : "Le dijiste a tu chofer: "}<b>{a.door}</b></p>}
+      {err && <p className="mt-2 text-xs text-red-300">{err}</p>}
     </div>
   );
 }

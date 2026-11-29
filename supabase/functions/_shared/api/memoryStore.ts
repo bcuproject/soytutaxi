@@ -9,7 +9,7 @@ import type {
   Vehicle, BookingSource, AssignmentState, TripStage,
 } from "../domain/types.ts";
 import {
-  ApiError, type Actor, type BookingStatusView, type CancelTerms, type PassengerTrip, type CreateBookingArgs, type CreateBookingResult, type QuoteRow, type Store,
+  ApiError, type Actor, type BookingStatusView, type CancelTerms, type PassengerTrip, type PassengerArrival, type ArrivalStep, type CreateBookingArgs, type CreateBookingResult, type QuoteRow, type Store,
 } from "./store.ts";
 
 interface MemQuote extends QuoteRow {
@@ -228,6 +228,7 @@ export class MemoryStore implements Store {
       rating: this.ratings.get(b.id) ?? null,
       createdAt: b.createdAt,
       trip: b.state === "confirmed" ? this.demoTrip(b) : null,
+      arrival: b.journey.direction === "from_airport" ? { status: null, door: null, updatedAt: null, driverSpot: null, flightStatus: null, flightEta: null, ...this.arrivals.get(b.id) } : null,
     };
   }
 
@@ -257,6 +258,19 @@ export class MemoryStore implements Store {
     return { stage: s.tripStage, driverName: (d?.fullName ?? "").split(" ")[0], vehicle: v?.description ?? v?.vehicleClass ?? "", plate: v?.plate ?? "",
       pickupPoint: pick, startedAt: started !== null ? new Date(started).toISOString() : null, driver, etaMin: eta };
   }
+  private arrivals = new Map<string, Partial<PassengerArrival>>();
+  async arrivalUpdate(reference: string, tokenHash: string, status: ArrivalStep, door: string | null) {
+    const b = this.byToken(reference, tokenHash);
+    if (b.journey.direction !== "from_airport") throw new ApiError(422, "not_airport_pickup");
+    if (!["needs_driver", "held", "confirmed"].includes(b.state)) throw new ApiError(409, "booking_not_active");
+    const cur = this.arrivals.get(b.id) ?? {};
+    const next = { ...cur, status, door: door ?? cur.door ?? null, updatedAt: this.clock().toISOString() };
+    this.arrivals.set(b.id, next);
+    this.events.push({ bookingId: b.id, kind: "arrival.updated", fromValue: null, toValue: status, actor: "passenger", at: next.updatedAt, payload: { door: next.door } });
+    // Demo: the driver answers with where they're waiting once the passenger is out.
+    if (status === "outside" && !cur.driverSpot) setTimeout(() => { this.arrivals.set(b.id, { ...this.arrivals.get(b.id), driverSpot: "Puerta 5 · frente a la salida de Aduana" }); }, 3000);
+    return { status, door: next.door };
+  }
   /** Demo: the driver taps "Salgo para buscar" for this booking. */
   demoDriverStart(reference: string, tokenHash: string): boolean {
     const b = [...this.bookings.values()].find((x) => x.reference === reference && x.statusTokenHash === tokenHash);
@@ -264,6 +278,8 @@ export class MemoryStore implements Store {
     if (!b || !s || s.tripStage !== "scheduled") return false;
     s.tripStage = "en_route";
     this.demoStarted.set(b.id, this.clock().getTime());
+    if (b.journey.direction === "from_airport" && !this.arrivals.get(b.id)?.status)       // demo: the flight "lands" too
+      this.arrivals.set(b.id, { ...this.arrivals.get(b.id), status: "landed", updatedAt: this.clock().toISOString(), flightStatus: "landed" });
     this.events.push({ bookingId: b.id, kind: "trip.stage_changed", fromValue: "scheduled", toValue: "en_route", actor: "driver", at: this.clock().toISOString(), payload: {} });
     return true;
   }

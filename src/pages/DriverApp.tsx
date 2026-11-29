@@ -7,7 +7,7 @@ import { Badge, Button, Field, Input, Logo } from "../components/ui";
 import { Radio } from "../components/Radio";
 import { FlightsPanel } from "../components/FlightsPanel";
 
-import { backend, CommandError, type DriverJob, type DriverMe, type DriverOffer, type DriverPrivate, type DriverStatement, type JobBoard, type StaffSession, type Timetable } from "../lib/backend";
+import { backend, CommandError, type DriverArrival, type DriverJob, type DriverMe, type DriverOffer, type DriverPrivate, type DriverStatement, type JobBoard, type StaffSession, type Timetable } from "../lib/backend";
 import { TimetableEditor } from "../components/TimetableEditor";
 import { DriverPrivateForm } from "../components/DriverPrivateForm";
 import { inNativeApp, onNativeLocation, postNative } from "../lib/native";
@@ -114,6 +114,7 @@ function Driver({ onSignOut }: { onSignOut: () => void }) {
   const [me, setMe] = useState<DriverMe | null>(null);
   const [offers, setOffers] = useState<DriverOffer[]>([]);
   const [jobs, setJobs] = useState<DriverJob[]>([]);
+  const [arrivals, setArrivals] = useState<Record<string, DriverArrival>>({});
   const [tab, setTab] = useState<"jobs" | "board" | "offers" | "flights" | "radio" | "earnings">("jobs");
   const [jobBoard, setJobBoard] = useState<JobBoard | null>(null);
   const [fatal, setFatal] = useState<string | null>(null);
@@ -128,6 +129,7 @@ function Driver({ onSignOut }: { onSignOut: () => void }) {
     try {
       const [m, o, j, bd] = await Promise.all([backend.driverMe(), backend.driverOffers(), backend.driverJobs(), backend.jobBoard()]);
       setMe(m); setOffers(o); setJobs(j); setJobBoard(bd); setSyncedAt(new Date()); setFatal(null); setApplication(null);
+      backend.driverArrivals().then(setArrivals).catch(() => {});
     } catch (e) {
       if (e instanceof CommandError && e.code === "not_a_driver") {
         const a = await backend.driverApplication().catch(() => null);
@@ -194,13 +196,13 @@ function Driver({ onSignOut }: { onSignOut: () => void }) {
         {tab === "jobs" && (
           <>
             <Suspense fallback={<div className="mb-3 h-[260px] rounded-2xl border border-ink-800 bg-ink-900" />}><TripMap me={gps.pos} job={current ?? null} /></Suspense>
-            {current ? <JobCard job={current} now={now} busy={busy} act={act} primary /> : (
+            {current ? <JobCard job={current} now={now} busy={busy} act={act} arrival={arrivals[current.assignmentId]} primary /> : (
               <p className="rounded-2xl border border-ink-800 p-6 text-center text-ink-400">
                 {me.onShift ? "Sin viajes en curso. Las ofertas aparecen en la pestaña Ofertas." : "Iniciá el turno para recibir ofertas."}
               </p>
             )}
             {upcoming.length > 0 && <h2 className="mb-2 mt-6 text-xs font-semibold uppercase tracking-wide text-ink-400">Próximos</h2>}
-            {upcoming.map((j) => <JobCard key={j.assignmentId} job={j} now={now} busy={busy} act={act} />)}
+            {upcoming.map((j) => <JobCard key={j.assignmentId} job={j} now={now} busy={busy} act={act} arrival={arrivals[j.assignmentId]} />)}
             {current?.canDrop && <p className="-mt-1 mb-2 text-center text-[11px] text-ink-500">Podés devolver un viaje a la bolsa hasta {jobBoard?.releaseUntilHours ?? 24} h antes.</p>}
             {done.length > 0 && <h2 className="mb-2 mt-6 text-xs font-semibold uppercase tracking-wide text-ink-400">Terminados hoy</h2>}
             {done.map((j) => (
@@ -403,10 +405,13 @@ function MyPay() {
 
 const active = (j: DriverJob) => j.tripStage !== "complete" && j.tripStage !== "no_show";
 
-function JobCard({ job: j, now, busy, act, primary = false }: {
-  job: DriverJob; now: number; busy: boolean; act: (fn: () => Promise<unknown>, ok?: string) => void; primary?: boolean;
+const ARR_ES: Record<string, string> = { landed: "🛬 Vuelo aterrizado", immigration: "🛂 Ya pasó migraciones", baggage: "🧳 Retirando equipaje", outside: "🚪 Ya salió" };
+
+function JobCard({ job: j, now, busy, act, arrival, primary = false }: {
+  job: DriverJob; now: number; busy: boolean; act: (fn: () => Promise<unknown>, ok?: string) => void; arrival?: DriverArrival; primary?: boolean;
 }) {
   const [confirmDrop, setConfirmDrop] = useState(false);
+  const [spot, setSpot] = useState("");
   const next = NEXT[j.tripStage];
   const target = j.tripStage === "onboard" ? j.dropoff : j.pickup;
   const q = encodeURIComponent(target.lat != null && target.lng != null ? `${target.lat},${target.lng}` : `${target.label}, Buenos Aires`);
@@ -423,6 +428,12 @@ function JobCard({ job: j, now, busy, act, primary = false }: {
           {j.claimSource === "board" && <span className="text-[10px] text-ink-500">de la bolsa</span>}
         </div>
       </div>
+      {arrival?.status && (
+        <div className="mt-3 rounded-xl border border-cab-500/50 bg-cab-500/15 px-3 py-2" data-testid="job-arrival">
+          <div className="font-semibold">{ARR_ES[arrival.status]}{arrival.status === "outside" && arrival.door ? ` · 🚪 ${arrival.door}` : ""}</div>
+          {arrival.updatedAt && <div className="text-[11px] text-ink-400">Aviso del pasajero a las {fmtTime(arrival.updatedAt)}{arrival.status !== "outside" && arrival.door ? ` · dijo: ${arrival.door}` : ""}</div>}
+        </div>
+      )}
       <dl className="mt-3 space-y-1.5 text-sm">
         <div><dt className="inline text-ink-400">Desde: </dt><dd className="inline">{j.pickup.label}</dd></div>
         <div><dt className="inline text-ink-400">Hasta: </dt><dd className="inline">{j.dropoff.label}</dd></div>
@@ -446,6 +457,17 @@ function JobCard({ job: j, now, busy, act, primary = false }: {
           onClick={() => act(() => backend.progress(j.assignmentId, next.stage, j.version), next.stage === "complete" ? "Viaje terminado. ¡Gracias!" : next.stage === "en_route" ? "Avisamos al pasajero que vas en camino." : undefined)}>
           {next.label}
         </Button>
+      )}
+      {primary && j.state === "confirmed" && j.direction === "from_airport" && ["scheduled", "en_route", "at_pickup"].includes(j.tripStage) && (
+        <div className="mt-3" data-testid="driver-spot">
+          <div className="text-xs text-ink-400">¿Dónde esperás? Le llega al pasajero por WhatsApp.{arrival?.spot ? <> Ahora: <b className="text-white">{arrival.spot}</b></> : null}</div>
+          <div className="mt-1 flex gap-2">
+            <input value={spot} onChange={(e) => setSpot(e.target.value)} maxLength={80} placeholder="ej. Puerta 5, cartel con tu nombre"
+              className="min-w-0 flex-1 rounded-xl border border-ink-600 bg-ink-900 px-3 py-2 text-sm" data-testid="driver-spot-input" />
+            <Button variant="outline" disabled={busy || !spot.trim()} className="text-sm"
+              onClick={() => act(async () => { await backend.setDriverSpot(j.assignmentId, spot.trim()); setSpot(""); }, "Le avisamos al pasajero dónde esperás.")}>Enviar</Button>
+          </div>
+        </div>
       )}
       {primary && j.state === "confirmed" && next?.stage === "en_route" && (
         <p className="mt-1.5 text-center text-[11px] text-ink-400">El pasajero recibe por WhatsApp un link para seguirte en el mapa. Dejá el turno activo para que vea tu ubicación.</p>

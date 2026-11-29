@@ -81,6 +81,14 @@ export interface BookingStatusView {
   createdAt: string;
   /** Confirmed driver and live tracking (driver position only while on the way / at the pickup). */
   trip?: PassengerTrip | null;
+  /** Airport pickups: passenger's arrival updates and where the driver waits. */
+  arrival?: PassengerArrival | null;
+}
+
+export type ArrivalStep = "immigration" | "baggage" | "outside";
+export interface PassengerArrival {
+  status: "landed" | ArrivalStep | null; door: string | null; updatedAt: string | null;
+  driverSpot: string | null; flightStatus: string | null; flightEta: string | null;
 }
 
 export interface PassengerTrip {
@@ -105,6 +113,8 @@ export interface Store {
   cancelTerms(reference: string, statusTokenHash: string): Promise<CancelTerms>;
   cancelBooking(reference: string, statusTokenHash: string, reason: string | null): Promise<CancelTerms & { cancelled: true }>;
   rateBooking(reference: string, statusTokenHash: string, score: number, comment: string | null): Promise<{ score: number }>;
+  /** Passenger arrival update from the status page (told to the driver). */
+  arrivalUpdate?(reference: string, statusTokenHash: string, status: ArrivalStep, door: string | null): Promise<{ status: string; door: string | null }>;
   /** Resolve a bearer token to a staff actor for the operator, or null. */
   resolveActor(bearer: string, operatorId: string): Promise<Actor | null>;
   /** Hotel QR code → what the booking page shows (name, address, zone, point), or null. */

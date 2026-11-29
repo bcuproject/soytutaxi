@@ -346,7 +346,7 @@ export async function handle(req: Request, ctx: HandlerContext): Promise<Respons
     }
     const m = /^\/bookings\/([A-Za-z0-9-]+)$/.exec(path);
     if (req.method === "GET" && m) return json(200, await getBooking(req, ctx, m[1].toUpperCase(), url), headers);
-    const sm = /^\/bookings\/([A-Za-z0-9-]+)\/(cancel|rating)$/.exec(path);
+    const sm = /^\/bookings\/([A-Za-z0-9-]+)\/(cancel|rating|arrival)$/.exec(path);
     if (sm) {
       const reference = sm[1].toUpperCase();
       const token = req.headers.get("x-status-token") ?? "";
@@ -362,6 +362,13 @@ export async function handle(req: Request, ctx: HandlerContext): Promise<Respons
         const body = await readJson(req);
         const comment = typeof body.comment === "string" ? body.comment.trim().slice(0, 1000) || null : null;
         return json(200, await ctx.store.rateBooking(reference, hash, Number(body.score), comment), headers);
+      }
+      if (sm[2] === "arrival" && req.method === "POST" && ctx.store.arrivalUpdate) {
+        const body = await readJson(req);
+        const status = String(body.status ?? "");
+        if (!["immigration", "baggage", "outside"].includes(status)) throw new ApiError(422, "invalid_arrival_status");
+        const door = typeof body.door === "string" ? body.door.trim().slice(0, 40) || null : null;
+        return json(200, await ctx.store.arrivalUpdate(reference, hash, status as "immigration", door), headers);
       }
     }
 

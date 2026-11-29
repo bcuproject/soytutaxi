@@ -84,6 +84,16 @@ await page.waitForSelector('[data-testid="track-map"]', { timeout: 15000 });
 assert(await page.$eval('[data-testid="track"]', (e) => /on the way|en camino/i.test(e.innerText) && /min/.test(e.innerText) && !!e.querySelector('[data-testid="track-map"]')), "tracking link shows the car and an ETA once the driver leaves");
 await new Promise((r) => setTimeout(r, 800));
 await page.screenshot({ path: `${SHOTS}/4f-tracking.png`, fullPage: true });
+// Arrival: the flight has landed → passenger taps "Getting luggage", then sends the door; the driver answers with their spot
+await page.waitForSelector('[data-testid="arrival"]', { timeout: 15000 });
+await page.click('[data-testid="arr-baggage"]');
+await page.waitForFunction(() => document.querySelector('[data-testid="arr-baggage"]')?.textContent?.includes("✓"), { timeout: 15000 });
+await page.type('[data-testid="arr-door"]', "Door 5");
+await page.click('[data-testid="arr-door-send"]');
+await page.waitForFunction(() => /Door 5/.test(document.querySelector('[data-testid="arrival"]')?.textContent ?? ""), { timeout: 15000 });
+await page.waitForSelector('[data-testid="driver-spot"]', { timeout: 30000 });
+assert(await page.$eval('[data-testid="arrival"]', (e) => /waiting at/i.test(e.innerText) && /Door 5/.test(e.innerText)), "passenger arrival updates reach the driver and the driver's spot comes back");
+await page.screenshot({ path: `${SHOTS}/4g-arrival.png`, fullPage: true });
 
 // Dispatch (client-side navigation keeps the in-memory demo store)
 await page.evaluate(() => { history.pushState({}, "", "/despacho"); dispatchEvent(new PopStateEvent("popstate")); });

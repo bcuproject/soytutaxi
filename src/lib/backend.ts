@@ -122,6 +122,14 @@ export interface Backend {
   driverOffers(): Promise<DriverOffer[]>;
   respondOffer(offerId: string, accept: boolean): Promise<{ outcome: string }>;
   driverJobs(): Promise<DriverJob[]>;
+  /** Airport pickups: passenger's arrival news for my jobs, keyed by assignment id. */
+  driverArrivals(): Promise<Record<string, DriverArrival>>;
+  /** Tell the passenger where I'm waiting (door, bay, parking level). */
+  setDriverSpot(assignmentId: string, spot: string): Promise<void>;
+  /** Despacho: arrival news for today's airport pickups, keyed by booking id. */
+  dispatchArrivals(): Promise<Record<string, { status: string | null; door: string | null; updatedAt: string | null; spot: string | null }>>;
+  /** Despacho: enter an arrival update for the passenger (e.g. after a phone call). */
+  dispatchArrival(bookingId: string, status: "immigration" | "baggage" | "outside", door: string | null): Promise<void>;
   progress(assignmentId: string, stage: TripStage, version: number): Promise<void>;
   jobBoard(): Promise<JobBoard>;
   claim(bookingId: string): Promise<{ outcome: string }>;
@@ -212,6 +220,11 @@ export interface DriverPrivate {
   kinName?: string | null; kinPhone?: string | null; kinRelation?: string | null; updatedAt?: string | null;
 }
 /** Weekly hours (weekday 0 = Sunday; end ≤ start runs past midnight) and time off. */
+export interface DriverArrival {
+  status: "landed" | "immigration" | "baggage" | "outside" | null; door: string | null; updatedAt: string | null;
+  spot: string | null; flightStatus: string | null; flightEta: string | null; meetingPoint: string | null;
+}
+
 export interface Timetable {
   shifts: { weekday: number; start: string; end: string }[];
   timeOff: { id?: string; from: string; to: string; note?: string | null }[];
@@ -492,6 +505,10 @@ class DemoBackend implements Backend {
   async driverOffers(): Promise<DriverOffer[]> { throw LIVE_ONLY(); }
   async respondOffer(): Promise<{ outcome: string }> { throw LIVE_ONLY(); }
   async driverJobs(): Promise<DriverJob[]> { throw LIVE_ONLY(); }
+  async driverArrivals() { return {}; }
+  async setDriverSpot(): Promise<void> { throw LIVE_ONLY(); }
+  async dispatchArrivals() { return {}; }
+  async dispatchArrival(): Promise<void> { throw LIVE_ONLY(); }
   async progress(): Promise<void> { throw LIVE_ONLY(); }
   async jobBoard(): Promise<JobBoard> { throw LIVE_ONLY(); }
   async claim(): Promise<{ outcome: string }> { throw LIVE_ONLY(); }
@@ -949,6 +966,10 @@ class SupabaseBackend implements Backend {
   async driverOffers() { return this.rpc<DriverOffer[]>("driver_offers"); }
   async respondOffer(offerId: string, accept: boolean) { return this.rpc<{ outcome: string }>("driver_respond_offer", { p_offer: offerId, p_accept: accept }); }
   async driverJobs() { return this.rpc<DriverJob[]>("driver_jobs"); }
+  async driverArrivals() { return (await this.rpc<Record<string, DriverArrival>>("driver_arrivals")) ?? {}; }
+  async setDriverSpot(assignmentId: string, spot: string) { await this.rpc("driver_set_spot", { p_assignment: assignmentId, p_spot: spot }); }
+  async dispatchArrivals() { return (await this.rpc<Record<string, { status: string | null; door: string | null; updatedAt: string | null; spot: string | null }>>("dispatch_arrivals")) ?? {}; }
+  async dispatchArrival(bookingId: string, status: string, door: string | null) { await this.rpc("dispatch_arrival", { p_booking: bookingId, p_status: status, p_door: door }); }
   async progress(assignmentId: string, stage: TripStage, version: number) {
     await this.rpc("driver_trip_progress", { p_assignment: assignmentId, p_stage: stage, p_expected_version: version });
   }

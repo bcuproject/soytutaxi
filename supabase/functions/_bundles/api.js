@@ -822,7 +822,7 @@ async function handle(req, ctx) {
     }
     const m = /^\/bookings\/([A-Za-z0-9-]+)$/.exec(path);
     if (req.method === "GET" && m) return json(200, await getBooking(req, ctx, m[1].toUpperCase(), url2), headers);
-    const sm = /^\/bookings\/([A-Za-z0-9-]+)\/(cancel|rating)$/.exec(path);
+    const sm = /^\/bookings\/([A-Za-z0-9-]+)\/(cancel|rating|arrival)$/.exec(path);
     if (sm) {
       const reference = sm[1].toUpperCase();
       const token = req.headers.get("x-status-token") ?? "";
@@ -838,6 +838,13 @@ async function handle(req, ctx) {
         const body = await readJson(req);
         const comment = typeof body.comment === "string" ? body.comment.trim().slice(0, 1e3) || null : null;
         return json(200, await ctx.store.rateBooking(reference, hash, Number(body.score), comment), headers);
+      }
+      if (sm[2] === "arrival" && req.method === "POST" && ctx.store.arrivalUpdate) {
+        const body = await readJson(req);
+        const status2 = String(body.status ?? "");
+        if (!["immigration", "baggage", "outside"].includes(status2)) throw new ApiError(422, "invalid_arrival_status");
+        const door = typeof body.door === "string" ? body.door.trim().slice(0, 40) || null : null;
+        return json(200, await ctx.store.arrivalUpdate(reference, hash, status2, door), headers);
       }
     }
     throw new ApiError(404, "not_found");
@@ -1011,6 +1018,11 @@ var SupabaseStore = class {
   }
   async rateBooking(reference, tokenHash, score, comment) {
     const { data, error } = await this.db.rpc("passenger_rate", { p_reference: reference, p_token_hash: tokenHash, p_score: score, p_comment: comment });
+    if (error) throw mapPgError(error);
+    return data;
+  }
+  async arrivalUpdate(reference, tokenHash, status2, door) {
+    const { data, error } = await this.db.rpc("passenger_arrival", { p_reference: reference, p_token_hash: tokenHash, p_status: status2, p_door: door });
     if (error) throw mapPgError(error);
     return data;
   }
