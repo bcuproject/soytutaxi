@@ -46,6 +46,8 @@ header{position:sticky;top:0;z-index:20;background:rgba(12,12,13,.92);backdrop-f
 .nav nav{display:flex;gap:18px;margin-left:auto;flex-wrap:wrap}
 .nav nav a{text-decoration:none;color:#c9c8c2;font-size:15px}
 .nav nav a:hover{color:#fff}
+.lang{padding:7px 12px;border:1px solid #3a3a42;border-radius:8px;text-decoration:none;font-size:14px;color:#f3f2ee;margin-left:8px}
+.lang:hover{border-color:var(--y)}
 /* hero */
 .hero{background:var(--k);color:#f3f2ee;padding-top:clamp(28px,4vw,56px);padding-bottom:0;position:relative}
 .hero::after{content:"";position:absolute;left:0;right:0;bottom:0;height:22%;background:var(--paper)}
@@ -106,7 +108,7 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:12px 28px;justify-content:space-bet
 footer a{color:#f3f2ee}
 .note{font-size:13px;margin-top:10px}
 @media(max-width:900px){.hero .top{grid-template-columns:minmax(0,1fr)}.stops{grid-template-columns:repeat(3,minmax(0,1fr));row-gap:12px}.stops::before{display:none}.grid3{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:720px){.feat,.close .row,.duo{grid-template-columns:minmax(0,1fr)}.feat.flip .txt{order:0}.nav nav{display:none}}
+@media(max-width:720px){.feat,.close .row,.duo{grid-template-columns:minmax(0,1fr)}.feat.flip .txt{order:0}.nav nav{display:none}.lang{margin-left:auto}}
 @media(max-width:600px){.player video{aspect-ratio:9/16;max-height:78svh}.player{max-width:420px;margin-inline:auto}.facts{grid-template-columns:minmax(0,1fr)}.facts div{padding-top:10px}.grid3{grid-template-columns:minmax(0,1fr)}.phone{flex-basis:46%}.phone:nth-child(2){margin-top:24px}.stops{grid-template-columns:repeat(2,minmax(0,1fr))}.hero::after{display:none}.hero{padding-bottom:28px}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 </style>
@@ -118,6 +120,7 @@ footer a{color:#f3f2ee}
     <nav aria-label="Sections">
       <a href="#video">Video</a><a href="#journey">The journey</a><a href="#features">Features</a><a href="#office">For the office</a><a href="#hotels">Hotels &amp; payments</a><a href="#contact">Contact</a>
     </nav>
+    <a class="lang" href="es/" hreflang="es" lang="es">Español</a>
   </div>
 </header>
 
@@ -284,7 +287,8 @@ footer a{color:#f3f2ee}
   const pick = () => {
     const want = mq.matches ? "journey-mobile.mp4" : "journey.mp4";
     const poster = mq.matches ? "poster-mobile.jpg" : "poster.jpg";
-    if (!v.currentSrc.endsWith(want) && v.paused) { v.src = want; v.poster = poster; v.load(); }
+    if (v.paused && !v.getAttribute("poster")?.endsWith(poster)) v.poster = poster;
+    if (!v.currentSrc.endsWith(want) && v.paused) { v.src = want; v.load(); }
   };
   mq.addEventListener ? mq.addEventListener("change", pick) : mq.addListener(pick);
   pick();

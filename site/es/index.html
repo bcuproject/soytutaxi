@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SoyTuTaxi Traslados al Aeropuerto</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE occasion: a product website for taxi operators, confident and practical
+   IDEA a Buenos Aires black-and-yellow taxi, and an airport departures board: the journey as a route of stops
+   PICTURE the explainer video itself, large, then a yellow route line of the journey's stops
+   COLOUR taxi black ground, taxi yellow #f5c400 fields, white text; light sections in warm white
+   TYPE Archivo 800 display + Inter text
+   LAYOUT laptop: title band over a full-width video; phone: title, video (vertical cut), buttons */
+:root{color-scheme:light dark;--y:#f5c400;--k:#0c0c0d;--k2:#17171a;--k3:#26262b;--paper:light-dark(#fbfaf6,#111113);--ink:light-dark(#121214,#efeee9);--mute:light-dark(#57575e,#a5a5ad);--line:light-dark(#e4e1d6,#2a2a30);--card:light-dark(#fff,#18181b)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:72px}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+img,video{max-width:100%;display:block}
+a{color:inherit}
+h1,h2,h3{font-family:Archivo,Inter,sans-serif;letter-spacing:-.02em;line-height:1.05;text-wrap:balance;margin:0}
+h1{font-size:clamp(36px,5.6vw,64px);font-weight:800}
+h2{font-size:clamp(30px,3.6vw,44px);font-weight:800}
+h3{font-size:22px;font-weight:600;line-height:1.2}
+p{margin:0}
+.wrap{max-width:1240px;margin:0 auto}
+.band{padding-block:clamp(40px,6vw,88px);padding-inline:max(5vw,16px)}
+.dark{background:var(--k);color:#f3f2ee}
+.dark .mute{color:#b4b3ad}
+.mute{color:var(--mute)}
+.btn{display:inline-flex;align-items:center;gap:10px;min-height:48px;padding:12px 22px;border-radius:12px;font-weight:600;text-decoration:none;border:2px solid transparent;cursor:pointer;font-size:16px}
+.btn.y{background:var(--y);color:#111}
+.btn.y:hover{background:#ffd326}
+.btn.o{border-color:#4a4a52;color:#f3f2ee;background:transparent}
+.btn.o:hover{border-color:var(--y)}
+.btn:focus-visible,a:focus-visible{outline:3px solid var(--y);outline-offset:3px}
+/* header */
+header{position:sticky;top:0;z-index:20;background:rgba(12,12,13,.92);backdrop-filter:blur(8px);color:#f3f2ee;border-bottom:1px solid #222}
+.nav{display:flex;align-items:center;gap:20px;padding:12px max(5vw,16px);max-width:1340px;margin:0 auto;flex-wrap:wrap}
+.logo{display:flex;align-items:center;gap:10px;font:800 22px Archivo,sans-serif;text-decoration:none}
+.logo i{width:32px;height:32px;border-radius:8px;background:var(--y);display:grid;place-items:center}
+.logo b{color:var(--y);font-weight:800}
+.nav nav{display:flex;gap:18px;margin-left:auto;flex-wrap:wrap}
+.nav nav a{text-decoration:none;color:#c9c8c2;font-size:15px}
+.nav nav a:hover{color:#fff}
+.lang{padding:7px 12px;border:1px solid #3a3a42;border-radius:8px;text-decoration:none;font-size:14px;color:#f3f2ee;margin-left:8px}
+.lang:hover{border-color:var(--y)}
+/* hero */
+.hero{background:var(--k);color:#f3f2ee;padding-top:clamp(28px,4vw,56px);padding-bottom:0;position:relative}
+.hero::after{content:"";position:absolute;left:0;right:0;bottom:0;height:22%;background:var(--paper)}
+.hero .top{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:28px 48px;align-items:end}
+.hero p.lead{font-size:18px;color:#c9c8c2;max-width:34em}
+.ctas{display:flex;gap:12px;flex-wrap:wrap;margin-top:22px}
+.player{position:relative;z-index:1;margin-top:36px;border-radius:18px;overflow:hidden;background:#000;box-shadow:0 30px 60px -30px rgba(0,0,0,.7);border:1px solid #2b2b31}
+.player video{width:100%;aspect-ratio:16/9;background:#000}
+.facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;border-top:1px solid #2b2b31;margin-top:4px}
+.facts div{padding:14px 4px 0;font-size:15px;color:var(--mute)}
+.facts b{display:block;font:800 26px Archivo,sans-serif;color:var(--ink);text-decoration:underline 4px var(--y);text-underline-offset:6px;margin-bottom:6px}
+/* route */
+.route{background:var(--y);color:#111}
+.route h2{max-width:16em}
+.stops{list-style:none;padding:0;margin:36px 0 0;display:grid;grid-template-columns:repeat(9,minmax(0,1fr));position:relative}
+.stops::before{content:"";position:absolute;left:4%;right:4%;top:15px;height:8px;background:#111;border-radius:4px}
+.stops li{position:relative;padding:44px 6px 0;text-align:center}
+.stops li::before{content:"";position:absolute;top:5px;left:50%;width:28px;height:28px;margin-left:-14px;border-radius:50%;background:var(--y);border:6px solid #111}
+.stops li.big::before{background:#fff}
+.stops b{display:block;font:700 16px/1.2 Archivo,sans-serif}
+.stops span{display:block;font-size:13px;line-height:1.35;margin-top:4px;color:#3a3200}
+/* features */
+.feat{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:clamp(28px,5vw,72px);align-items:center;padding-block:clamp(36px,5vw,64px);border-top:1px solid var(--line)}
+.feat:first-of-type{border-top:0}
+.feat.flip .txt{order:2}
+.txt h3{font-size:clamp(26px,2.8vw,34px);font-family:Archivo,sans-serif;font-weight:800;letter-spacing:-.02em}
+.txt p{margin-top:14px;font-size:17px;color:var(--mute);max-width:32em}
+.txt ul{margin:18px 0 0;padding:0;list-style:none;display:grid;gap:10px}
+.txt li{padding-left:28px;position:relative}
+.txt li::before{content:"";position:absolute;left:0;top:.45em;width:14px;height:14px;border-radius:4px;background:var(--y);border:3px solid var(--k)}
+.shots{display:flex;gap:18px;justify-content:center;align-items:flex-start}
+.phone{flex:0 1 270px;border-radius:30px;padding:8px;background:var(--k);box-shadow:0 24px 40px -24px rgba(0,0,0,.55)}
+.phone img{border-radius:23px;width:100%}
+.phone:nth-child(2){margin-top:44px}
+.sheet{border-radius:16px;overflow:hidden;border:1px solid var(--line);box-shadow:0 24px 40px -28px rgba(0,0,0,.5);background:#000}
+.poster{flex:0 1 230px;background:#fff;border-radius:10px;padding:6px;box-shadow:0 24px 40px -24px rgba(0,0,0,.45);transform:rotate(-2deg)}
+/* office */
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin-top:34px}
+.card{background:var(--k2);border:1px solid var(--k3);border-radius:16px;padding:22px}
+.card h3{color:#fff}
+.card p{margin-top:8px;color:#b4b3ad;font-size:15px}
+.card .k{display:inline-grid;place-items:center;width:40px;height:40px;border-radius:10px;background:var(--y);margin-bottom:14px}
+.card .k svg{width:22px;height:22px}
+/* payments + hotels */
+.duo{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:clamp(22px,3vw,36px)}
+.panel p{margin-top:12px;color:var(--mute)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+.chips span{padding:7px 13px;border-radius:999px;border:1px solid var(--line);font-size:14px;font-weight:500;white-space:nowrap}
+.chips span.on{background:var(--y);border-color:var(--y);color:#111}
+/* closing */
+.close{background:var(--y);color:#111}
+.close .row{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:32px;align-items:center}
+.close .btn.o{color:#111;border-color:#111}
+.close .btn.k{background:#111;color:#fff}
+footer{background:var(--k);color:#b4b3ad;font-size:15px}
+footer .wrap{display:flex;flex-wrap:wrap;gap:12px 28px;justify-content:space-between;align-items:center}
+footer a{color:#f3f2ee}
+.note{font-size:13px;margin-top:10px}
+@media(max-width:900px){.hero .top{grid-template-columns:minmax(0,1fr)}.stops{grid-template-columns:repeat(3,minmax(0,1fr));row-gap:12px}.stops::before{display:none}.grid3{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:720px){.feat,.close .row,.duo{grid-template-columns:minmax(0,1fr)}.feat.flip .txt{order:0}.nav nav{display:none}.lang{margin-left:auto}}
+@media(max-width:600px){.player video{aspect-ratio:9/16;max-height:78svh}.player{max-width:420px;margin-inline:auto}.facts{grid-template-columns:minmax(0,1fr)}.facts div{padding-top:10px}.grid3{grid-template-columns:minmax(0,1fr)}.phone{flex-basis:46%}.phone:nth-child(2){margin-top:24px}.stops{grid-template-columns:repeat(2,minmax(0,1fr))}.hero::after{display:none}.hero{padding-bottom:28px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<header>
+  <div class="nav">
+    <a class="logo" href="#top" aria-label="Inicio de SoyTuTaxi"><i><svg viewBox="0 0 24 24" width="20" height="20" fill="#111"><path d="M5 11l1.6-4.2A2 2 0 0 1 8.5 5.5h7a2 2 0 0 1 1.9 1.3L19 11h.5a1.5 1.5 0 0 1 1.5 1.5V17h-2v1.5a1 1 0 0 1-2 0V17H7v1.5a1 1 0 0 1-2 0V17H3v-4.5A1.5 1.5 0 0 1 4.5 11zm2.2 0h9.6l-1.2-3.3a.6.6 0 0 0-.6-.4H9a.6.6 0 0 0-.6.4zM6.5 15a1.2 1.2 0 1 0 0-2.4 1.2 1.2 0 0 0 0 2.4zm11 0a1.2 1.2 0 1 0 0-2.4 1.2 1.2 0 0 0 0 2.4z"/></svg></i>SoyTu<b>Taxi</b></a>
+    <nav aria-label="Secciones">
+      <a href="#video">Video</a><a href="#journey">El viaje</a><a href="#features">Funciones</a><a href="#office">Para la oficina</a><a href="#hotels">Hoteles y pagos</a><a href="#contact">Contacto</a>
+    </nav>
+    <a class="lang" href="../" hreflang="en" lang="en">English</a>
+  </div>
+</header>
+
+<section class="band hero" id="top">
+  <div class="wrap">
+    <div class="top">
+      <div>
+        <h1>Traslados al aeropuerto, de la reserva a la llegada, sin perseguir a nadie.</h1>
+      </div>
+      <div>
+        <p class="lead">Los pasajeros reservan por la web, por WhatsApp o por teléfono. Los choferes reciben el viaje, el vuelo y cada paso del pasajero. La oficina ve todo pasar en vez de mandar mensajes a mano.</p>
+        <div class="ctas">
+          <a class="btn y" href="#video">▶&nbsp; Mirá el recorrido de 6 minutos</a>
+          <a class="btn o" href="https://bcuproject.github.io/soytutaxi/demo/">Probá la demo</a>
+        </div>
+        <p class="note" style="color:#b4b3ad">La demo usa datos de prueba: no hay reservas, pagos ni mensajes reales.</p>
+      </div>
+    </div>
+    <div class="player" id="video">
+      <video controls playsinline preload="metadata" poster="poster.jpg" id="tour">
+        <source src="journey-mobile.mp4" type="video/mp4" media="(max-width: 600px)">
+        <source src="journey.mp4" type="video/mp4">
+      </video>
+    </div>
+  </div>
+</section>
+
+<section class="band" style="padding-top:28px">
+  <div class="wrap">
+    <div class="facts" style="border-color:var(--line)">
+      <div class="mute"><b>3 formas de reservar</b>Web, chat o audio de WhatsApp, y llamadas que atiende Sofía, la asistente con IA.</div>
+      <div class="mute"><b>Cada paso avisado</b>Confirmación, recordatorio, chofer en camino, aterrizó, en la bahía, calificación.</div>
+      <div class="mute"><b>Ida y vuelta</b>La vuelta en la misma reserva, con el horario calculado según el vuelo de regreso.</div>
+    </div>
+  </div>
+</section>
+
+<section class="band route" id="journey">
+  <div class="wrap">
+    <h2>Un viaje, nueve paradas, nadie persiguiendo a nadie.</h2>
+    <ol class="stops">
+      <li><b>Reserva</b><span>web, WhatsApp, llamada o QR</span></li>
+      <li><b>Pago</b><span>link seguro o efectivo</span></li>
+      <li><b>Chofer</b><span>acepta el más cercano en turno</span></li>
+      <li><b>Recordatorio</b><span>el día anterior</span></li>
+      <li class="big"><b>En camino</b><span>link de seguimiento</span></li>
+      <li class="big"><b>Aterrizó</b><span>migraciones, equipaje, ya salí</span></li>
+      <li class="big"><b>En la bahía</b><span>QR o ubicación GPS</span></li>
+      <li><b>Viaje y calificación</b><span>etapas en la app del chofer</span></li>
+      <li><b>Vuelta</b><span>del hotel a Partidas</span></li>
+    </ol>
+  </div>
+</section>
+
+<section class="band" id="features">
+  <div class="wrap">
+    <h2>Lo que ve el pasajero</h2>
+
+    <div class="feat">
+      <div class="txt">
+        <h3>Reservas como prefieran</h3>
+        <p>Un formulario claro con tarifas fijas, un bot de WhatsApp que entiende un viaje entero en un mensaje o un audio, y Sofía, una asistente de voz con IA que atiende las llamadas y reserva mientras el pasajero está en línea.</p>
+        <ul><li>Solo se pueden elegir los vehículos donde entran el grupo y el equipaje</li><li>Los detalles y el link de estado llegan por WhatsApp al instante</li><li>Español e inglés, se cambia solo</li></ul>
+      </div>
+      <div class="shots"><div class="phone"><img src="ph-whatsapp.jpg" alt="Chat de WhatsApp agregando la vuelta"></div><div class="phone"><img src="ph-call.jpg" alt="Transcripción de una llamada con Sofía reservando los dos viajes"></div></div>
+    </div>
+
+    <div class="feat flip">
+      <div class="txt">
+        <h3>La vuelta en la misma reserva</h3>
+        <p>Se tilda "Agregar el viaje de vuelta", se toca el botón en WhatsApp, o se dice que sí cuando pregunta Sofía. Se reutilizan la dirección, los pasajeros y las valijas, y el horario se sugiere según el vuelo de regreso.</p>
+        <ul><li>Dos reservas vinculadas, cada una con su chofer y sus recordatorios</li><li>Las dos tarifas y el total antes de reservar</li><li>Vinculadas automáticamente en la vista de la oficina</li></ul>
+      </div>
+      <div class="sheet"><img src="web-return.jpg" alt="Formulario con la vuelta agregada y un horario sugerido"></div>
+    </div>
+
+    <div class="feat">
+      <div class="txt">
+        <h3>Un link de seguimiento cuando sale el chofer</h3>
+        <p>Apenas el chofer toca "Salgo para buscar", al pasajero le llega un WhatsApp con un link: el auto moviéndose en el mapa y cuántos minutos faltan, aproximadamente. Otro mensaje avisa cuando el chofer llega.</p>
+        <ul><li>La ubicación se comparte solo mientras va en camino, nunca después</li><li>Se actualiza sola cada 10 segundos</li></ul>
+      </div>
+      <div class="shots"><div class="phone"><img src="ph-tracking.jpg" alt="Página de estado con el auto en el mapa y 10 minutos estimados"></div><div class="phone"><img src="ph-landed.jpg" alt="Mensajes de WhatsApp: chofer en camino y botones de aterrizaje"></div></div>
+    </div>
+
+    <div class="feat flip">
+      <div class="txt">
+        <h3>Aterricé, pasé migraciones, ya salí</h3>
+        <p>Cuando aterriza el vuelo, el pasajero recibe tres botones. Cada toque le llega al chofer al instante, por WhatsApp y en su app. También puede escribir "aterricé" o mandar su ubicación, y el chofer responde dónde lo espera.</p>
+        <ul><li>El chofer se entera: aterrizó, pasó migraciones, retira equipaje, salió por la puerta 5</li><li>El pasajero ve "Lucía te espera en la Bahía A3, cartel azul"</li></ul>
+      </div>
+      <div class="shots"><div class="phone"><img src="ph-arrival.jpg" alt="Página de estado con los botones de llegada"></div><div class="phone"><img src="ph-driver.jpg" alt="WhatsApp del chofer: avisos del pasajero y link al mapa"></div></div>
+    </div>
+
+    <div class="feat">
+      <div class="txt">
+        <h3>Códigos QR en cada punto de encuentro</h3>
+        <p>Imprimí un cartel para cada bahía del aeropuerto, entrada de hotel, estación o plaza. Un pasajero con viaje lo escanea y el chofer recibe el punto exacto en el mapa. Cualquier otra persona lo escanea para reservar un taxi desde ahí.</p>
+        <ul><li>Se crea e imprime desde la oficina en un minuto</li><li>Funciona también sin el link del viaje: abre WhatsApp con el punto ya escrito</li></ul>
+      </div>
+      <div class="shots"><div class="poster"><img src="poster-bay.jpg" alt="Cartel QR impreso para la Bahía A3 de Ezeiza"></div><div class="phone"><img src="ph-bay.jpg" alt="Página del punto de encuentro: tu chofer sabe que estás acá"></div></div>
+    </div>
+  </div>
+</section>
+
+<section class="band dark" id="office">
+  <div class="wrap">
+    <h2>Lo que reciben la oficina y los choferes</h2>
+    <p class="mute" style="margin-top:12px;max-width:40em;font-size:17px">Despacho es la sala de control: una agenda por chofer, un mapa en vivo, la historia completa de cada reserva y alertas solo cuando hace falta una persona.</p>
+    <div class="grid3">
+      <div class="card"><span class="k"><svg viewBox="0 0 24 24" fill="none" stroke="#111" stroke-width="2.2"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></span><h3>Despacho automático</h3><p>Cada viaje va a los tres choferes en turno más cercanos con el vehículo indicado; el primero que acepta se lo queda. Las madrugadas se planifican la noche anterior según dónde vive cada chofer.</p></div>
+      <div class="card"><span class="k"><svg viewBox="0 0 24 24" fill="none" stroke="#111" stroke-width="2.2"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg></span><h3>Horarios y ausencias</h3><p>Los choferes cargan sus horarios y días libres en la app. Un viaje solo va a quien está libre todo el viaje, incluido el trayecto hasta la búsqueda.</p></div>
+      <div class="card"><span class="k"><svg viewBox="0 0 24 24" fill="none" stroke="#111" stroke-width="2.2"><path d="M2 16l20-8-5 11-4-4-4 3z"/></svg></span><h3>Vuelos seguidos</h3><p>Una demora propone un nuevo horario; con un clic se aprueba y se avisa al pasajero y al chofer. Para las salidas, el horario de búsqueda se sugiere según el vuelo.</p></div>
+      <div class="card"><span class="k"><svg viewBox="0 0 24 24" fill="none" stroke="#111" stroke-width="2.2"><path d="M12 21s-7-6.1-7-11a7 7 0 0 1 14 0c0 4.9-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/></svg></span><h3>Mapa en vivo</h3><p>La posición y el estado de cada chofer: libre, yendo a buscar o con pasajero. Los choferes que usan solo WhatsApp aparecen cuando comparten su ubicación.</p></div>
+      <div class="card"><span class="k"><svg viewBox="0 0 24 24" fill="none" stroke="#111" stroke-width="2.2"><path d="M4 5h16v11H8l-4 4z"/></svg></span><h3>Línea de choferes en WhatsApp</h3><p>Ofertas con botones Aceptar y Rechazar, avisos del pasajero, links al mapa, INICIO y FIN de turno. Una app con la ruta, las etapas, las ganancias y un canal de radio.</p></div>
+      <div class="card"><span class="k"><svg viewBox="0 0 24 24" fill="none" stroke="#111" stroke-width="2.2"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></span><h3>Cuentas e informes</h3><p>Documentos de choferes con avisos de vencimiento, liquidaciones, efectivo a rendir, cuentas de hoteles con factura mensual e informes por canal.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="hotels">
+  <div class="wrap duo">
+    <div class="panel">
+      <h3 style="font-size:28px;font-family:Archivo,sans-serif;font-weight:800">Cobros con el proveedor que elijas</h3>
+      <p>Apenas hay chofer reservado, el pasajero recibe un link de pago seguro. Puede ser del proveedor que más te convenga, por ejemplo para evitar comisiones altas, o el pasajero le paga en efectivo al chofer. En una reserva de ida y vuelta, cada viaje se paga cuando su chofer queda reservado.</p>
+      <div class="chips"><span class="on">Mercado Pago (conectado)</span><span>Stripe</span><span>PayPal</span><span>Tu proveedor</span><span>Efectivo al chofer</span></div>
+      <p class="note">Otros proveedores se agregan a pedido; hoy está conectado Mercado Pago.</p>
+    </div>
+    <div class="panel">
+      <h3 style="font-size:28px;font-family:Archivo,sans-serif;font-weight:800">Hoteles y socios</h3>
+      <p>Cada hotel tiene su propio cartel QR. Los huéspedes reservan con la búsqueda ya fijada en la puerta, y el mismo cartel le avisa al chofer "estoy en el lobby" el día del viaje. Las reservas quedan asociadas al hotel y las cuentas se pueden facturar por mes.</p>
+      <div class="chips"><span>Búsqueda fija en el hotel</span><span>Horario sugerido por el vuelo</span><span>Factura mensual</span><span>Reservas por QR</span></div>
+    </div>
+  </div>
+</section>
+
+<section class="band close" id="contact">
+  <div class="wrap row">
+    <div>
+      <h2>Probalo en tu propio celular.</h2>
+      <p style="margin-top:14px;font-size:17px;max-width:34em">En la demo, reservá un viaje de prueba, pagá en el checkout de prueba, tocá "el chofer sale a buscarte" para ver el link de seguimiento y después los botones de llegada. La demo de la oficina entra con un clic. O escribinos y lo configuramos para tus aeropuertos, zonas y tarifas, en español o en inglés.</p>
+    </div>
+    <div class="ctas" style="margin:0">
+      <a class="btn k" href="https://bcuproject.github.io/soytutaxi/demo/">Demo del pasajero</a>
+      <a class="btn o" href="https://bcuproject.github.io/soytutaxi/demo/despacho">Demo de la oficina</a>
+      <a class="btn o" href="https://wa.me/5491163692528">WhatsApp +54 9 11 6369-2528</a>
+    </div>
+  </div>
+</section>
+
+<footer class="band" style="padding-block:28px">
+  <div class="wrap">
+    <a class="logo" href="#top" style="font-size:18px"><i style="width:26px;height:26px"></i>SoyTu<b>Taxi</b></a>
+    <span>Traslados al aeropuerto · Buenos Aires</span>
+    <span>WhatsApp <a href="https://wa.me/5491163692528">+54 9 11 6369-2528</a> · info@soytutaxi.com</span>
+  </div>
+</footer>
+
+<script>
+{
+  // Pick the vertical cut on phones even where <source media> isn't honoured, and swap on rotation.
+  const v = document.getElementById("tour");
+  const mq = matchMedia("(max-width: 600px)");
+  const pick = () => {
+    const want = mq.matches ? "journey-mobile.mp4" : "journey.mp4";
+    const poster = mq.matches ? "poster-mobile.jpg" : "poster.jpg";
+    if (v.paused && !v.getAttribute("poster")?.endsWith(poster)) v.poster = poster;
+    if (!v.currentSrc.endsWith(want) && v.paused) { v.src = want; v.load(); }
+  };
+  mq.addEventListener ? mq.addEventListener("change", pick) : mq.addListener(pick);
+  pick();
+}
+</script>
+</body>
+</html>
