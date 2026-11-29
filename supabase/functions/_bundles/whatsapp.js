@@ -391,6 +391,11 @@ var SupabaseStore = class {
     if (error) throw mapPgError(error);
     return data ?? null;
   }
+  async linkReturn(bookingId, outboundReference, outboundTokenHash) {
+    const { data, error } = await this.db.rpc("booking_link_return", { p_booking: bookingId, p_outbound_ref: outboundReference, p_outbound_token_hash: outboundTokenHash });
+    if (error) throw mapPgError(error);
+    return data === true;
+  }
   async tagReferral(bookingId, code) {
     const { data, error } = await this.db.rpc("booking_set_referral", { p_booking: bookingId, p_code: code });
     if (error) throw mapPgError(error);
@@ -1334,6 +1339,16 @@ async function voiceTool(deps2, input) {
           requestId: `voice-${callId}`.slice(0, 120)
         });
         const url = `${deps2.publicAppUrl.replace(/\/$/, "")}/reserva/${b.reference}?t=${statusToken}`;
+        let returnOf = null;
+        if (!b.replay && b.bookingId && deps2.store.linkReturn) {
+          const mine = await deps2.bookingsForPhone(call.phone).catch(() => []);
+          const self = mine.find((x) => x.reference === b.reference);
+          const out = mine.find((x) => x.reference !== b.reference && x.idempotencyKey.startsWith(`voice:${callId}:`) && (!self || x.direction !== self.direction));
+          if (out) {
+            const outTok = await deriveStatusToken(deps2.statusTokenSecret, cfg.operatorId, out.idempotencyKey);
+            if (await deps2.store.linkReturn(b.bookingId, out.reference, await sha256Hex(outTok)).catch(() => false)) returnOf = out.reference;
+          }
+        }
         const sent = b.replay ? true : await deps2.sendWhatsApp(call, { type: "text", text: L(
           `\u2705 *Recibimos tu solicitud ${b.reference}* (por llamada)
 
@@ -1351,9 +1366,14 @@ Status: ${url}`
           reference: b.reference,
           spoken: spellReference(b.reference),
           whatsappSent: sent,
+          ...returnOf ? { returnOf } : {},
           say: L(
             "La solicitud qued\xF3 registrada. No est\xE1 confirmada hasta que un chofer la acepte; le avisamos por WhatsApp.",
             "The request is registered. It isn't confirmed until a driver accepts it; we'll let them know on WhatsApp."
+          ),
+          next: returnOf ? L(`Es la vuelta de ${returnOf}: quedaron vinculadas.`, `This is the return of ${returnOf}: the two are linked.`) : L(
+            "Pregunt\xE1 si tambi\xE9n necesita el viaje de vuelta. Si dice que s\xED: misma direcci\xF3n, pasajeros y valijas; ped\xED la fecha y la hora (si vuelve al aeropuerto: a qu\xE9 hora sale su vuelo, y suger\xED que lo busquemos unas 3 horas antes si es internacional o 2 si es de cabotaje, m\xE1s el viaje; si vuelve desde el aeropuerto: n\xFAmero de vuelo y hora programada de llegada). Llam\xE1 a get_quote con la direcci\xF3n al rev\xE9s, le\xE9 el precio, y con un s\xED llam\xE1 a book_trip con el mismo nombre y forma de pago: se vincula sola con esta reserva.",
+            "Ask if they also need the return trip. If yes: same address, passengers and bags; ask the date and time (going back to the airport: what time their flight leaves, and suggest pickup about 3 hours before for international or 2 for domestic, plus the drive; coming back from the airport: flight number and scheduled landing time). Call get_quote with the direction reversed, read back the price, and after a yes call book_trip with the same name and payment: it links itself to this booking."
           )
         } };
       } catch (e) {
@@ -2409,7 +2429,7 @@ To start working, send your *location* \u{1F4CD} (\u{1F4CE} \u2192 Location \u21
 // supabase/functions/_shared/whatsapp/copy.ts
 var es = {
   welcome: '\xA1Hola{name}! \u{1F695} Soy el asistente de *SoyTuTaxi*. Reservo traslados entre Ezeiza o Aeroparque y la ciudad, con tarifa fija.\n\nPod\xE9s escribirme todo junto, por ejemplo: _"Llego a Ezeiza ma\xF1ana 10:30 en AR1303, voy a Palermo, somos 2 con 2 valijas"_.\n\nO toc\xE1 un bot\xF3n (o escrib\xED *1* reservar \xB7 *2* mi reserva \xB7 *3* hablar con alguien).',
-  nPayDue: "\u{1F695} *\xA1Tenemos chofer para {ref}!*\n\n{route}\n\u{1F5D3}\uFE0F {when}\n\nPara confirmarlo, pag\xE1 *{price}* con Mercado Pago (el chofer queda reservado unos minutos):\n{url}",
+  nPayDue: "\u{1F695} *\xA1Tenemos chofer para {ref}!*\n\n{route}\n\u{1F5D3}\uFE0F {when}\n\nPara confirmarlo, pag\xE1 *{price}* en este link de pago seguro (el chofer queda reservado unos minutos):\n{url}",
   nPickupChanged: "\u{1F552} *Cambi\xF3 el horario de b\xFAsqueda de {ref}*\n\nSeg\xFAn tu vuelo, ahora te buscamos el {when}.\n\nDetalle: {url}",
   nDriverPickupChanged: "\u{1F552} *{ref}*: nueva hora de b\xFAsqueda {when} (vuelo {flight}).",
   nRefund: "\u{1F4B8} Procesamos el reembolso de tu reserva *{ref}*. Puede tardar unos d\xEDas h\xE1biles en verse en tu medio de pago.",
@@ -2501,6 +2521,12 @@ var es = {
   staffWait: "Ya avisamos al equipo; en breve te responde una persona.",
   cancelled: "Listo, empezamos de nuevo.",
   bookedFooter: "Para cancelar, toc\xE1 el bot\xF3n o escrib\xED *cancelar*.",
+  bookedFooterReturn: "\xBFNecesit\xE1s la vuelta? Toc\xE1 el bot\xF3n o escrib\xED *vuelta*.",
+  bookedReturn: "\u2705 *Recibimos tu viaje de vuelta {ref}* (vuelta de {out})\n\nTodav\xEDa *no est\xE1 confirmado*: te avisamos por ac\xE1 apenas tenga chofer.\n\nVer estado: {url}",
+  btnAddReturn: "\u21A9\uFE0F Agregar la vuelta",
+  returnStartTo: "\u21A9\uFE0F *Viaje de vuelta* de {ref}: te buscamos en {place} y te llevamos a {airport}. Mismo veh\xEDculo, pasajeros y forma de pago.",
+  returnStartFrom: "\u21A9\uFE0F *Viaje de vuelta* de {ref}: te esperamos en {airport} y te llevamos a {place}. Mismo veh\xEDculo, pasajeros y forma de pago.",
+  returnExpired: "Para agregar una vuelta, primero hac\xE9 la reserva de ida.",
   noBookings: "No encontr\xE9 reservas activas con este n\xFAmero.",
   bookingsHeader: "Tus reservas:",
   bookingLine: "\u2022 *{ref}* \u2014 {when} \u2014 {route} \u2014 {state}\n  {url}",
@@ -2587,7 +2613,7 @@ var en = {
 You can send everything at once, e.g. _"Landing at Ezeiza tomorrow 10:30 on AR1303, going to Palermo, 2 people with 2 suitcases"_.
 
 Or tap a button (or type *1* book \xB7 *2* my booking \xB7 *3* talk to a person).`,
-  nPayDue: "\u{1F695} *We have a driver for {ref}!*\n\n{route}\n\u{1F5D3}\uFE0F {when}\n\nTo confirm, pay *{price}* with Mercado Pago (the driver is held for a few minutes):\n{url}",
+  nPayDue: "\u{1F695} *We have a driver for {ref}!*\n\n{route}\n\u{1F5D3}\uFE0F {when}\n\nTo confirm, pay *{price}* with this secure payment link (the driver is held for a few minutes):\n{url}",
   nPickupChanged: "\u{1F552} *Pickup time changed for {ref}*\n\nBased on your flight, we'll now meet you on {when}.\n\nDetails: {url}",
   nDriverPickupChanged: "\u{1F552} *{ref}*: new pickup time {when} (flight {flight}).",
   nRefund: "\u{1F4B8} We've processed the refund for your booking *{ref}*. It can take a few business days to show on your payment method.",
@@ -2679,6 +2705,12 @@ Or tap a button (or type *1* book \xB7 *2* my booking \xB7 *3* talk to a person)
   staffWait: "The team has been notified; a person will reply shortly.",
   cancelled: "OK, let's start again.",
   bookedFooter: "To cancel, tap the button or type *cancel*.",
+  bookedFooterReturn: "Need the return trip? Tap the button or type *return*.",
+  bookedReturn: "\u2705 *We've received your return trip {ref}* (return of {out})\n\nIt is *not confirmed yet*: we'll message you here as soon as it has a driver.\n\nStatus: {url}",
+  btnAddReturn: "\u21A9\uFE0F Add return trip",
+  returnStartTo: "\u21A9\uFE0F *Return trip* for {ref}: we pick you up at {place} and take you to {airport}. Same vehicle, passengers and payment.",
+  returnStartFrom: "\u21A9\uFE0F *Return trip* for {ref}: we meet you at {airport} and take you to {place}. Same vehicle, passengers and payment.",
+  returnExpired: "To add a return trip, book the outbound trip first.",
   noBookings: "I couldn't find active bookings for this number.",
   bookingsHeader: "Your bookings:",
   bookingLine: "\u2022 *{ref}* \u2014 {when} \u2014 {route} \u2014 {state}\n  {url}",
@@ -3072,6 +3104,9 @@ var Turn = class {
           return;
         }
       }
+    }
+    if (!this.id && this.step === "done" && this.draft.retSeed && /\b(vuelta|regreso|volver|return|way back|go back)\b/.test(strip(this.text))) {
+      return this.startReturn(this.draft.retSeed.ref);
     }
     const rm = /^rate:([0-9a-f-]{36}):([1-5])$/.exec(this.id);
     if (rm && this.deps.rate) return this.rate(rm[1], +rm[2], null);
@@ -3594,6 +3629,9 @@ ${lines.join("\n\n")}`);
         this.draft.carryOn = +val;
         this.clearQuote();
         break;
+      case "ret":
+        if (val.startsWith("add:")) return this.startReturn(val.slice(4));
+        break;
       case "review":
         if (val === "confirm") return this.confirm();
         if (val === "change") return this.askChange();
@@ -3941,6 +3979,36 @@ _${this.t("payNote")}_`,
     }
     return this.book();
   }
+  /** Return trip: same airport, address, people, bags, vehicle, name and payment, the other way round. Asks only date, time (and flight). */
+  startReturn(ref) {
+    const seed = this.draft.retSeed;
+    if (!seed || seed.ref !== ref) {
+      this.textOut(this.t("returnExpired"));
+      return this.menu(false);
+    }
+    this.draft = {
+      name: this.draft.name,
+      lastRef: this.draft.lastRef,
+      lastUrl: this.draft.lastUrl,
+      direction: seed.direction === "from_airport" ? "to_airport" : "from_airport",
+      airport: seed.airport,
+      zoneCode: seed.zoneCode,
+      placeText: seed.placeText,
+      lat: seed.lat,
+      lng: seed.lng,
+      passengers: seed.passengers,
+      largeBags: seed.largeBags,
+      carryOn: seed.carryOn,
+      vehicleClass: seed.vehicleClass,
+      paymentMode: seed.paymentMode,
+      returnOf: seed.ref,
+      returnOfKey: seed.key
+    };
+    const place = seed.placeText.split(",")[0];
+    this.textOut(this.t(this.draft.direction === "to_airport" ? "returnStartTo" : "returnStartFrom", { place, airport: seed.airport, ref: seed.ref }));
+    this.step = "direction";
+    return this.next();
+  }
   async book() {
     const d = this.draft, cfg = this.deps.cfg;
     const idempotencyKey = `wa:${this.msg.id}`;
@@ -3952,24 +4020,52 @@ _${this.t("payNote")}_`,
         quoteId: d.quoteId,
         sessionHash: await sessionHash(`wa:${this.conv.waId}`),
         idempotencyKey,
-        requestHash: await sha256Hex(canonicalJson({ quoteId: d.quoteId, contact, paymentMode: d.paymentMode, notes: null, flightExceptionReason: null })),
+        requestHash: await sha256Hex(canonicalJson({ quoteId: d.quoteId, contact, paymentMode: d.paymentMode, notes: d.returnOf ? `Vuelta de ${d.returnOf}` : null, flightExceptionReason: null })),
         contact,
         paymentMode: d.paymentMode,
-        notes: null,
+        notes: d.returnOf ? `Vuelta de ${d.returnOf}` : null,
         statusTokenHash: await sha256Hex(token),
         actorId: null,
         flightExceptionReason: null,
         requestId: `wa-${this.msg.id}`
       });
       const url = this.statusUrl(r.reference, token);
+      if (d.returnOf && d.returnOfKey && r.bookingId && this.deps.store.linkReturn) {
+        const outTok = await deriveStatusToken(this.deps.statusTokenSecret, cfg.operatorId, d.returnOfKey);
+        await this.deps.store.linkReturn(r.bookingId, d.returnOf, await sha256Hex(outTok)).catch(() => false);
+      }
+      const isReturn = !!d.returnOf;
       this.replies.push({
         type: "buttons",
-        text: this.t("booked", { ref: r.reference, url }),
-        footer: this.t("bookedFooter"),
-        buttons: [{ id: `bk:cancel:${r.reference}`, title: this.t("btnCancelBooking") }, { id: "menu:check", title: this.t("menuCheck") }]
+        text: isReturn ? this.t("bookedReturn", { ref: r.reference, out: d.returnOf, url }) : this.t("booked", { ref: r.reference, url }),
+        footer: isReturn ? this.t("bookedFooter") : this.t("bookedFooterReturn"),
+        buttons: [
+          ...isReturn ? [] : [{ id: `ret:add:${r.reference}`, title: this.t("btnAddReturn") }],
+          { id: `bk:cancel:${r.reference}`, title: this.t("btnCancelBooking") },
+          { id: "menu:check", title: this.t("menuCheck") }
+        ]
       });
       this.bookingId = r.bookingId;
-      this.draft = { name: d.name, lastRef: r.reference, lastUrl: url };
+      this.draft = {
+        name: d.name,
+        lastRef: r.reference,
+        lastUrl: url,
+        ...isReturn ? {} : { retSeed: {
+          ref: r.reference,
+          key: idempotencyKey,
+          direction: d.direction,
+          airport: d.airport,
+          zoneCode: d.zoneCode,
+          placeText: d.placeText,
+          lat: d.lat,
+          lng: d.lng,
+          passengers: d.passengers,
+          largeBags: d.largeBags,
+          carryOn: d.carryOn,
+          vehicleClass: d.vehicleClass,
+          paymentMode: d.paymentMode
+        } }
+      };
       this.step = "done";
     } catch (e) {
       if (!(e instanceof ApiError)) throw e;

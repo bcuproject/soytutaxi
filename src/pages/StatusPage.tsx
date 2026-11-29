@@ -258,7 +258,7 @@ function PayNow({ view, token, returned, locale }: { view: BookingStatusView; to
   return (
     <div className="mt-3 rounded-xl border border-cab-500/40 bg-cab-500/10 p-4 text-sm" data-testid="pay-now">
       {returned ? (
-        <p className="text-ink-200">{en ? "Checking your payment with Mercado Pago… this page updates by itself." : "Estamos verificando tu pago con Mercado Pago… esta página se actualiza sola."}</p>
+        <p className="text-ink-200">{en ? "Checking your payment… this page updates by itself." : "Estamos verificando tu pago… esta página se actualiza sola."}</p>
       ) : (
         <p className="text-ink-200">{en ? "A driver is reserved for you. Pay now to confirm the trip." : "Tenés un chofer reservado. Pagá ahora para confirmar el viaje."}</p>
       )}
@@ -270,7 +270,7 @@ function PayNow({ view, token, returned, locale }: { view: BookingStatusView; to
         }
         catch (e) { const c = (e as { code?: string }).code ?? "error"; setErr((ERR[c] ?? ["No pudimos abrir el pago. Probá de nuevo.", "We couldn't open the payment. Please try again."])[en ? 1 : 0]); setBusy(false); }
       }} className="mt-3 w-full rounded-xl bg-sky-500 px-4 py-3 font-semibold text-white hover:bg-sky-400 disabled:opacity-50">
-        {busy ? "…" : en ? "Pay with Mercado Pago" : "Pagar con Mercado Pago"}
+        {busy ? "…" : en ? "Pay now · secure payment link" : "Pagar ahora · link de pago seguro"}
       </button>
       {err && <p className="mt-2 text-xs text-red-300" role="alert">{err}</p>}
     </div>

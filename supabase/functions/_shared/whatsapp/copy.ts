@@ -3,7 +3,7 @@ import type { Locale } from "../domain/types.ts";
 
 const es = {
   welcome: "¡Hola{name}! 🚕 Soy el asistente de *SoyTuTaxi*. Reservo traslados entre Ezeiza o Aeroparque y la ciudad, con tarifa fija.\n\nPodés escribirme todo junto, por ejemplo: _\"Llego a Ezeiza mañana 10:30 en AR1303, voy a Palermo, somos 2 con 2 valijas\"_.\n\nO tocá un botón (o escribí *1* reservar · *2* mi reserva · *3* hablar con alguien).",
-  nPayDue: "🚕 *¡Tenemos chofer para {ref}!*\n\n{route}\n🗓️ {when}\n\nPara confirmarlo, pagá *{price}* con Mercado Pago (el chofer queda reservado unos minutos):\n{url}",
+  nPayDue: "🚕 *¡Tenemos chofer para {ref}!*\n\n{route}\n🗓️ {when}\n\nPara confirmarlo, pagá *{price}* en este link de pago seguro (el chofer queda reservado unos minutos):\n{url}",
   nPickupChanged: "🕒 *Cambió el horario de búsqueda de {ref}*\n\nSegún tu vuelo, ahora te buscamos el {when}.\n\nDetalle: {url}",
   nDriverPickupChanged: "🕒 *{ref}*: nueva hora de búsqueda {when} (vuelo {flight}).",
   nRefund: "💸 Procesamos el reembolso de tu reserva *{ref}*. Puede tardar unos días hábiles en verse en tu medio de pago.",
@@ -63,6 +63,12 @@ const es = {
   staffWait: "Ya avisamos al equipo; en breve te responde una persona.",
   cancelled: "Listo, empezamos de nuevo.",
   bookedFooter: "Para cancelar, tocá el botón o escribí *cancelar*.",
+  bookedFooterReturn: "¿Necesitás la vuelta? Tocá el botón o escribí *vuelta*.",
+  bookedReturn: "✅ *Recibimos tu viaje de vuelta {ref}* (vuelta de {out})\n\nTodavía *no está confirmado*: te avisamos por acá apenas tenga chofer.\n\nVer estado: {url}",
+  btnAddReturn: "↩️ Agregar la vuelta",
+  returnStartTo: "↩️ *Viaje de vuelta* de {ref}: te buscamos en {place} y te llevamos a {airport}. Mismo vehículo, pasajeros y forma de pago.",
+  returnStartFrom: "↩️ *Viaje de vuelta* de {ref}: te esperamos en {airport} y te llevamos a {place}. Mismo vehículo, pasajeros y forma de pago.",
+  returnExpired: "Para agregar una vuelta, primero hacé la reserva de ida.",
   noBookings: "No encontré reservas activas con este número.",
   bookingsHeader: "Tus reservas:",
   bookingLine: "• *{ref}* — {when} — {route} — {state}\n  {url}",
@@ -132,7 +138,7 @@ type Copy = typeof es;
 
 const en: Copy = {
   welcome: "Hi{name}! 🚕 I'm the *SoyTuTaxi* assistant. I book fixed-fare transfers between Ezeiza or Aeroparque and the city.\n\nYou can send everything at once, e.g. _\"Landing at Ezeiza tomorrow 10:30 on AR1303, going to Palermo, 2 people with 2 suitcases\"_.\n\nOr tap a button (or type *1* book · *2* my booking · *3* talk to a person).",
-  nPayDue: "🚕 *We have a driver for {ref}!*\n\n{route}\n🗓️ {when}\n\nTo confirm, pay *{price}* with Mercado Pago (the driver is held for a few minutes):\n{url}",
+  nPayDue: "🚕 *We have a driver for {ref}!*\n\n{route}\n🗓️ {when}\n\nTo confirm, pay *{price}* with this secure payment link (the driver is held for a few minutes):\n{url}",
   nPickupChanged: "🕒 *Pickup time changed for {ref}*\n\nBased on your flight, we'll now meet you on {when}.\n\nDetails: {url}",
   nDriverPickupChanged: "🕒 *{ref}*: new pickup time {when} (flight {flight}).",
   nRefund: "💸 We've processed the refund for your booking *{ref}*. It can take a few business days to show on your payment method.",
@@ -192,6 +198,12 @@ const en: Copy = {
   staffWait: "The team has been notified; a person will reply shortly.",
   cancelled: "OK, let's start again.",
   bookedFooter: "To cancel, tap the button or type *cancel*.",
+  bookedFooterReturn: "Need the return trip? Tap the button or type *return*.",
+  bookedReturn: "✅ *We've received your return trip {ref}* (return of {out})\n\nIt is *not confirmed yet*: we'll message you here as soon as it has a driver.\n\nStatus: {url}",
+  btnAddReturn: "↩️ Add return trip",
+  returnStartTo: "↩️ *Return trip* for {ref}: we pick you up at {place} and take you to {airport}. Same vehicle, passengers and payment.",
+  returnStartFrom: "↩️ *Return trip* for {ref}: we meet you at {airport} and take you to {place}. Same vehicle, passengers and payment.",
+  returnExpired: "To add a return trip, book the outbound trip first.",
   noBookings: "I couldn't find active bookings for this number.",
   bookingsHeader: "Your bookings:",
   bookingLine: "• *{ref}* — {when} — {route} — {state}\n  {url}",

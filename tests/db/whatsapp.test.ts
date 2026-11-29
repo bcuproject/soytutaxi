@@ -422,6 +422,21 @@ describe("Voice bot (database)", () => {
     expect((await q("select wants_callback, bot_note from wa_calls where provider_call_id = 'wacid.V1'"))[0]).toEqual({ wants_callback: true, bot_note: "Quiere saber si hay sillita para bebé" });
   });
 
+  it("return trip by phone: Sofía is told to offer it, and the second trip of the call links itself to the first", async () => {
+    const d1 = new Date(Date.now() + 2 * 86400_000).toISOString().slice(0, 10);
+    const d2 = new Date(Date.now() + 6 * 86400_000).toISOString().slice(0, 10);
+    const q1 = await tool("quote", { direction: "to_airport", airport: "EZE", zone: "Recoleta", address: "Av. Alvear 1891", date: d1, time: "06:00", passengers: 2, largeBags: 2, carryOn: 0 });
+    const b1 = await tool("book", { quoteId: q1.body.quoteId, name: "Voz Cliente", paymentMode: "pay_on_pickup_cash" });
+    expect(b1.body.ok).toBe(true);
+    expect(b1.body.next).toMatch(/vuelta/);
+    expect(b1.body.returnOf).toBeUndefined();
+    const q2 = await tool("quote", { direction: "from_airport", airport: "EZE", zone: "Recoleta", address: "Av. Alvear 1891", date: d2, time: "10:00", flight: "AR1303", passengers: 2, largeBags: 2, carryOn: 0 });
+    const b2 = await tool("book", { quoteId: q2.body.quoteId, name: "Voz Cliente", paymentMode: "pay_on_pickup_cash" });
+    expect(b2.body).toMatchObject({ ok: true, returnOf: b1.body.reference });
+    const [r] = await q("select o.reference from bookings b join bookings o on o.id = b.return_of where b.reference = $1", [b2.body.reference]);
+    expect(r.reference).toBe(b1.body.reference);
+  });
+
   it("refuses wrong tokens and calls the bot didn't answer; disconnects LiveKit when the call ends", async () => {
     expect((await tool("config", {}, { token: "nope" })).status).toBe(401);
     const { voiceTool, voiceToken } = await import("@shared/whatsapp/voice.ts");

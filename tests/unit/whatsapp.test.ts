@@ -88,10 +88,32 @@ describe("WhatsApp booking — guided buttons", () => {
     expect([...store.bookings.values()].at(-1)).toMatchObject({ paymentMode: "prepaid", contact: { name: "nicolas" } });
     // Cancel right after booking: a button on the confirmation, and typing "cancelar" both ask to confirm first.
     const ref = /STT-[A-Z0-9]{6}/.exec(done)![0];
-    expect(ids(last().replies)).toEqual([`bk:cancel:${ref}`, "menu:check"]);
+    expect(ids(last().replies)).toEqual([`ret:add:${ref}`, `bk:cancel:${ref}`, "menu:check"]);
     deps.cancelBooking = async () => ({ allowed: true, cancelled: false, reason: null, refundPercent: 100, freeUntilHoursBefore: 24, freeUntil: NOW.toISOString(),
       paidMinor: 0, refundMinor: 0, currency: "USD", paymentMode: "prepaid", pickupAt: NOW.toISOString() }) as never;
     expect(ids(await send("cancelar"))).toEqual([`bk:cancelok:${ref}`, `bk:keep:${ref}`]);
+  });
+
+  it("adds the return trip after booking: reuses everything, asks only date and time, links the two", async () => {
+    conv.draft = { direction: "from_airport", airport: "EZE", zoneCode: "palermo", placeText: "Honduras 5600", date: "2026-11-30", time: "10:30", flight: "AR1303",
+      passengers: 2, largeBags: 2, carryOn: 1 };
+    conv.step = "direction";
+    await send({ reply: "carry:1" });
+    await send({ reply: "review:confirm" }); await send({ reply: "name:profile" });
+    const out = /STT-[A-Z0-9]{6}/.exec(all(await send({ reply: "pay:prepaid" })))![0];
+    expect(ids(last().replies)[0]).toBe(`ret:add:${out}`);
+    const start = all(await send({ reply: `ret:add:${out}` }));
+    expect(start).toContain(`Viaje de vuelta* de ${out}`);
+    expect(start).toContain("Honduras 5600");
+    expect(ids(await send({ reply: "date:2026-12-03" }))).toEqual([]);            // → asks the pickup time
+    const review = all(await send("17:00"));
+    expect(review).toContain("Honduras 5600 (Palermo) → EZE");
+    const done = all(await send({ reply: "review:confirm" }));                    // name and payment already known
+    expect(done).toMatch(new RegExp(`viaje de vuelta STT-[A-Z0-9]{6}\\* \\(vuelta de ${out}\\)`));
+    const ret = [...store.bookings.values()].at(-1)!;
+    expect(ret).toMatchObject({ paymentMode: "prepaid", journey: { direction: "to_airport", passengers: 2, largeBags: 2 } });
+    expect(store.events.filter((e) => e.kind === "booking.return_linked").map((e) => e.toValue)).toEqual([out, ret.reference]);
+    expect(ids(last().replies)).not.toContain(`ret:add:${ret.reference}`);        // no "return of the return"
   });
 
   it("typed 'quiero hacer una reserva' or '1' at the menu starts the booking", async () => {

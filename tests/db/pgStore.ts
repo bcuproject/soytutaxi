@@ -71,6 +71,9 @@ export class PgStore implements Store {
     });
   }
 
+  linkReturn(bookingId: string, outboundReference: string, outboundTokenHash: string) {
+    return this.asService(async (c) => (await c.query("select booking_link_return($1,$2,$3) as r", [bookingId, outboundReference, outboundTokenHash])).rows[0].r === true);
+  }
   getBookingStatus(reference: string, hash: string) {
     return this.asService(async (c) => (await c.query("select get_booking_status($1,$2) as r", [reference, hash])).rows[0].r);
   }

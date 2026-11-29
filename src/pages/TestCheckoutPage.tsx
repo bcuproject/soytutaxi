@@ -9,8 +9,8 @@ import { useI18n } from "../lib/i18n";
 const TXT = {
   es: {
     badge: "PAGO DE PRUEBA", title: "Simulación del pago", ref: "Reserva", total: "Total a pagar",
-    note: "Modo prueba: esta pantalla reemplaza al checkout de Mercado Pago mientras no estén cargadas las credenciales. No se cobra dinero real.",
-    live: "Con Mercado Pago activo, acá el pasajero paga con tarjeta, dinero en cuenta o efectivo en la app de Mercado Pago.",
+    note: "Modo prueba: esta pantalla reemplaza al checkout del proveedor de pagos (Mercado Pago, Stripe, PayPal u otro a elección) mientras no estén cargadas las credenciales. No se cobra dinero real.",
+    live: "Con el proveedor activo, acá el pasajero paga con tarjeta o billetera en el checkout seguro del proveedor.",
     approve: "Aprobar pago de prueba", reject: "Rechazar pago", approved: "✓ Pago de prueba aprobado. Volviendo a tu reserva…",
     rejected: "Pago rechazado (prueba). Volviendo a tu reserva…", back: "Volver a la reserva",
     errors: { attempt_expired: "Este pago de prueba ya no es válido. Volvé a la reserva y tocá Pagar otra vez.", already_paid: "Esta reserva ya está pagada." } as Record<string, string>,
@@ -18,8 +18,8 @@ const TXT = {
   },
   en: {
     badge: "TEST PAYMENT", title: "Payment simulation", ref: "Booking", total: "Total to pay",
-    note: "Test mode: this screen stands in for Mercado Pago's checkout until the credentials are added. No real money is charged.",
-    live: "With Mercado Pago switched on, this is where the passenger pays by card, account balance or cash in the Mercado Pago app.",
+    note: "Test mode: this screen stands in for the payment provider's checkout (Mercado Pago, Stripe, PayPal or one of your choice) until the credentials are added. No real money is charged.",
+    live: "With a provider switched on, this is where the passenger pays by card or wallet in the provider's own secure checkout.",
     approve: "Approve test payment", reject: "Reject payment", approved: "✓ Test payment approved. Taking you back to your booking…",
     rejected: "Payment rejected (test). Taking you back to your booking…", back: "Back to the booking",
     errors: { attempt_expired: "This test payment is no longer valid. Go back to the booking and tap Pay again.", already_paid: "This booking is already paid." } as Record<string, string>,

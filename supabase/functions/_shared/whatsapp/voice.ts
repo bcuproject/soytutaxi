@@ -255,12 +255,34 @@ export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>)
           flightExceptionReason: null, requestId: `voice-${callId}`.slice(0, 120),
         });
         const url = `${deps.publicAppUrl.replace(/\/$/, "")}/reserva/${b.reference}?t=${statusToken}`;
+        // A second trip booked in the same call, the other way round, is the return trip: link the two.
+        let returnOf: string | null = null;
+        if (!b.replay && b.bookingId && deps.store.linkReturn) {
+          const mine = await deps.bookingsForPhone(call.phone).catch(() => [] as BookingSummary[]);
+          const self = mine.find((x) => x.reference === b.reference);
+          const out = mine.find((x) => x.reference !== b.reference && x.idempotencyKey.startsWith(`voice:${callId}:`) && (!self || x.direction !== self.direction));
+          if (out) {
+            const outTok = await deriveStatusToken(deps.statusTokenSecret, cfg.operatorId, out.idempotencyKey);
+            if (await deps.store.linkReturn(b.bookingId, out.reference, await sha256Hex(outTok)).catch(() => false)) returnOf = out.reference;
+          }
+        }
         const sent = b.replay ? true : await deps.sendWhatsApp(call, { type: "text", text: L(
           `✅ *Recibimos tu solicitud ${b.reference}* (por llamada)\n\nTodavía *no está confirmada*: estamos asignando un chofer y te avisamos por acá.\n\nVer estado: ${url}`,
           `✅ *We've received your request ${b.reference}* (by phone)\n\nIt is *not confirmed yet*: we're assigning a driver and will message you here.\n\nStatus: ${url}`) });
         return { status: 200, body: { ok: true, reference: b.reference, spoken: spellReference(b.reference), whatsappSent: sent,
+          ...(returnOf ? { returnOf } : {}),
           say: L("La solicitud quedó registrada. No está confirmada hasta que un chofer la acepte; le avisamos por WhatsApp.",
-                 "The request is registered. It isn't confirmed until a driver accepts it; we'll let them know on WhatsApp.") } };
+                 "The request is registered. It isn't confirmed until a driver accepts it; we'll let them know on WhatsApp."),
+          next: returnOf
+            ? L(`Es la vuelta de ${returnOf}: quedaron vinculadas.`, `This is the return of ${returnOf}: the two are linked.`)
+            : L("Preguntá si también necesita el viaje de vuelta. Si dice que sí: misma dirección, pasajeros y valijas; pedí la fecha y la hora "
+              + "(si vuelve al aeropuerto: a qué hora sale su vuelo, y sugerí que lo busquemos unas 3 horas antes si es internacional o 2 si es de cabotaje, más el viaje; "
+              + "si vuelve desde el aeropuerto: número de vuelo y hora programada de llegada). Llamá a get_quote con la dirección al revés, leé el precio, "
+              + "y con un sí llamá a book_trip con el mismo nombre y forma de pago: se vincula sola con esta reserva.",
+              "Ask if they also need the return trip. If yes: same address, passengers and bags; ask the date and time "
+              + "(going back to the airport: what time their flight leaves, and suggest pickup about 3 hours before for international or 2 for domestic, plus the drive; "
+              + "coming back from the airport: flight number and scheduled landing time). Call get_quote with the direction reversed, read back the price, "
+              + "and after a yes call book_trip with the same name and payment: it links itself to this booking.") } };
       } catch (e) {
         if (!(e instanceof ApiError)) throw e;
         const msg: Record<string, [string, string]> = {

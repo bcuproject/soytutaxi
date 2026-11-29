@@ -53,6 +53,12 @@ export interface Draft {
   rateScore?: number;
   /** Airport arrival: booking waiting for the door the passenger came out of. */
   arrivalBooking?: string;
+  /** Just booked: what the return trip reuses (reversed). */
+  retSeed?: { ref: string; key: string; direction: Direction; airport: string; zoneCode: string; placeText: string; lat?: number; lng?: number;
+              passengers: number; largeBags: number; carryOn: number; vehicleClass?: string; paymentMode?: PaymentMode };
+  /** Booking the return trip of this reference (outbound idempotency key → its status token, to link them). */
+  returnOf?: string;
+  returnOfKey?: string;
 }
 
 export interface ConversationState {
@@ -220,6 +226,11 @@ class Turn {
         if (trip && landed && trip.direction === "from_airport" && this.deps.arrival) return this.landed(trip);
         if (landed && !trip) { this.textOut(this.t("noCurrentTrip")); return; }
       }
+    }
+
+    // Right after booking: "vuelta" / "return" starts the return trip.
+    if (!this.id && this.step === "done" && this.draft.retSeed && /\b(vuelta|regreso|volver|return|way back|go back)\b/.test(strip(this.text))) {
+      return this.startReturn(this.draft.retSeed.ref);
     }
 
     // Ratings and self-service cancellation
@@ -614,6 +625,9 @@ class Turn {
         this.draft.passengers = +val; this.clearQuote(); break;
       case "bags": this.draft.largeBags = +val; this.clearQuote(); break;
       case "carry": this.draft.carryOn = +val; this.clearQuote(); break;
+      case "ret":
+        if (val.startsWith("add:")) return this.startReturn(val.slice(4));
+        break;
       case "review":
         if (val === "confirm") return this.confirm();
         if (val === "change") return this.askChange();
@@ -889,6 +903,22 @@ class Turn {
     return this.book();
   }
 
+  /** Return trip: same airport, address, people, bags, vehicle, name and payment, the other way round. Asks only date, time (and flight). */
+  private startReturn(ref: string) {
+    const seed = this.draft.retSeed;
+    if (!seed || seed.ref !== ref) { this.textOut(this.t("returnExpired")); return this.menu(false); }
+    this.draft = {
+      name: this.draft.name, lastRef: this.draft.lastRef, lastUrl: this.draft.lastUrl,
+      direction: seed.direction === "from_airport" ? "to_airport" : "from_airport", airport: seed.airport, zoneCode: seed.zoneCode,
+      placeText: seed.placeText, lat: seed.lat, lng: seed.lng, passengers: seed.passengers, largeBags: seed.largeBags, carryOn: seed.carryOn,
+      vehicleClass: seed.vehicleClass, paymentMode: seed.paymentMode, returnOf: seed.ref, returnOfKey: seed.key,
+    };
+    const place = seed.placeText.split(",")[0];
+    this.textOut(this.t(this.draft.direction === "to_airport" ? "returnStartTo" : "returnStartFrom", { place, airport: seed.airport, ref: seed.ref }));
+    this.step = "direction";
+    return this.next();
+  }
+
   private async book(): Promise<void> {
     const d = this.draft, cfg = this.deps.cfg;
     const idempotencyKey = `wa:${this.msg.id}`;
@@ -897,17 +927,25 @@ class Turn {
     try {
       const r = await this.deps.store.createBooking({
         operatorId: cfg.operatorId, quoteId: d.quoteId!, sessionHash: await sessionHash(`wa:${this.conv.waId}`),
-        idempotencyKey, requestHash: await sha256Hex(canonicalJson({ quoteId: d.quoteId, contact, paymentMode: d.paymentMode, notes: null, flightExceptionReason: null })),
-        contact, paymentMode: d.paymentMode!, notes: null, statusTokenHash: await sha256Hex(token),
+        idempotencyKey, requestHash: await sha256Hex(canonicalJson({ quoteId: d.quoteId, contact, paymentMode: d.paymentMode, notes: d.returnOf ? `Vuelta de ${d.returnOf}` : null, flightExceptionReason: null })),
+        contact, paymentMode: d.paymentMode!, notes: d.returnOf ? `Vuelta de ${d.returnOf}` : null, statusTokenHash: await sha256Hex(token),
         actorId: null, flightExceptionReason: null, requestId: `wa-${this.msg.id}`,
       });
       const url = this.statusUrl(r.reference, token);
-      // Right after booking: one tap to cancel (shows the policy and asks to confirm first) or to see the booking.
-      this.replies.push({ type: "buttons", text: this.t("booked", { ref: r.reference, url }),
-        footer: this.t("bookedFooter"),
-        buttons: [{ id: `bk:cancel:${r.reference}`, title: this.t("btnCancelBooking") }, { id: "menu:check", title: this.t("menuCheck") }] });
+      if (d.returnOf && d.returnOfKey && r.bookingId && this.deps.store.linkReturn) {
+        const outTok = await deriveStatusToken(this.deps.statusTokenSecret, cfg.operatorId, d.returnOfKey);
+        await this.deps.store.linkReturn(r.bookingId, d.returnOf, await sha256Hex(outTok)).catch(() => false);
+      }
+      // Right after booking: add the return trip, cancel (policy first, then confirm), or see the booking.
+      const isReturn = !!d.returnOf;
+      this.replies.push({ type: "buttons", text: isReturn ? this.t("bookedReturn", { ref: r.reference, out: d.returnOf!, url }) : this.t("booked", { ref: r.reference, url }),
+        footer: isReturn ? this.t("bookedFooter") : this.t("bookedFooterReturn"),
+        buttons: [...(isReturn ? [] : [{ id: `ret:add:${r.reference}`, title: this.t("btnAddReturn") }]),
+          { id: `bk:cancel:${r.reference}`, title: this.t("btnCancelBooking") }, { id: "menu:check", title: this.t("menuCheck") }] });
       this.bookingId = r.bookingId;
-      this.draft = { name: d.name, lastRef: r.reference, lastUrl: url };
+      this.draft = { name: d.name, lastRef: r.reference, lastUrl: url,
+        ...(isReturn ? {} : { retSeed: { ref: r.reference, key: idempotencyKey, direction: d.direction!, airport: d.airport!, zoneCode: d.zoneCode!, placeText: d.placeText!,
+          lat: d.lat, lng: d.lng, passengers: d.passengers!, largeBags: d.largeBags!, carryOn: d.carryOn!, vehicleClass: d.vehicleClass, paymentMode: d.paymentMode } }) };
       this.step = "done";
     } catch (e) {
       if (!(e instanceof ApiError)) throw e;
