@@ -6,6 +6,7 @@ import { Badge, Button, Counter, Field, Input, Select } from "../components/ui";
 import { ApiFailure, backend } from "../lib/backend";
 import { cx, fmtLocalDate, fmtTime, formatMoney } from "../lib/format";
 import { useI18n, type T } from "../lib/i18n";
+import { rememberTrip } from "../lib/myTrips";
 
 export interface PublicConfig {
   operator: { name: string; demoMode: boolean };
@@ -87,6 +88,16 @@ export default function BookingPage({ staff = false, embedded = false, prefill, 
   const [largeBags, setLargeBags] = useState(2);
   const [carryOn, setCarryOn] = useState(1);
 
+  // Return trip booked together with this one (two linked bookings).
+  const [wantReturn, setWantReturn] = useState(false);
+  const [rDate, setRDate] = useState(() => addDaysLocal(addDaysLocal(utcToLocalDate(new Date()), 1), 3));
+  const [rTime, setRTime] = useState("10:00");
+  const [rFlight, setRFlight] = useState("");
+  const [rDepFlight, setRDepFlight] = useState("");
+  const [rDepTime, setRDepTime] = useState("");
+  const [rSugg, setRSugg] = useState<PickupSuggestion | null>(null);
+  const [rQuote, setRQuote] = useState<QuoteResponse | null>(null);
+  const [rBooking, setRBooking] = useState<BookingResponse | null>(null);
   const [step, setStep] = useState<"form" | "review" | "done">("form");
   const [quote, setQuote] = useState<QuoteResponse | null>(null);
   const [busy, setBusy] = useState(false);
@@ -108,7 +119,9 @@ export default function BookingPage({ staff = false, embedded = false, prefill, 
   useEffect(() => { const i = setInterval(() => setNowTick(Date.now()), 15_000); return () => clearInterval(i); }, []);
   const leadH = Math.round((cfg?.policy.leadTimeMinutes ?? 180) / 60);
   const from = direction === "from_airport";
-  const expired = quote ? new Date(quote.expiresAt).getTime() <= nowTick : false;
+  const expired = (quote ? new Date(quote.expiresAt).getTime() <= nowTick : false) || (rQuote ? new Date(rQuote.expiresAt).getTime() <= nowTick : false);
+  const rDirection: Direction = from ? "to_airport" : "from_airport";
+  const rFrom = rDirection === "from_airport";
 
   async function requestQuote(vehicleClass?: string) {
     setBusy(true); setErrs({}); setGeneral(null);
@@ -118,7 +131,22 @@ export default function BookingPage({ staff = false, embedded = false, prefill, 
         flightDesignator: from ? flight : null, passengers, largeBags, carryOn, vehicleClass, locale,
         ...(staff && source ? { source } : {}),
       }, await authHeaders());
-      setQuote(q); setStep("review"); setIdemKey(crypto.randomUUID());
+      let rq: QuoteResponse | null = null;
+      if (wantReturn) {
+        try {
+          rq = await backend.api<QuoteResponse>("POST", "/quotes", {
+            direction: rDirection, airport, zoneCode, place: { text: placeText }, date: rDate, time: rTime,
+            flightDesignator: rFrom ? rFlight : null, passengers, largeBags, carryOn, vehicleClass: q.vehicleClass ?? vehicleClass, locale,
+            ...(staff && source ? { source } : {}),
+          }, await authHeaders());
+        } catch (e) {
+          const r = errorsFrom(e, t, leadH);
+          setErrs(Object.fromEntries(Object.entries(r.fields).map(([k, v]) => [`r.${k}`, v])));
+          setGeneral(r.general); setStep("form");
+          return;
+        }
+      }
+      setQuote(q); setRQuote(rq); setStep("review"); setIdemKey(crypto.randomUUID());
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (e) {
       const r = errorsFrom(e, t, leadH);
@@ -141,6 +169,17 @@ export default function BookingPage({ staff = false, embedded = false, prefill, 
     } finally { setSuggBusy(false); }
   }
 
+  async function suggestReturn() {
+    setSuggBusy(true); setRSugg(null);
+    try {
+      const r = await backend.api<PickupSuggestion>("POST", "/pickup-suggestion", {
+        airport, zoneCode, date: rDate, flightDesignator: rDepFlight || null, departureTime: rDepTime || null,
+      });
+      setRSugg(r);
+      if (r.found && r.flight && !rDepTime) setRDepTime(fmtTime(r.flight.scheduled));
+    } catch (e) { setGeneral(errorsFrom(e, t, leadH).general); } finally { setSuggBusy(false); }
+  }
+
   async function submitBooking(ev: FormEvent) {
     ev.preventDefault();
     if (!quote) return;
@@ -153,6 +192,21 @@ export default function BookingPage({ staff = false, embedded = false, prefill, 
         ...(hotel ? { hotel: hotel.code } : {}),
         flightExceptionReason: staff && quote.review.direction === "from_airport" && !quote.review.flight ? flightException || null : null,
       }, { ...(await authHeaders()), "idempotency-key": idemKey });
+      if (!staff) rememberTrip({ ref: b.reference, token: b.statusToken, pickupAt: quote.review.pickupAt });
+      let rb: BookingResponse | null = null;
+      if (rQuote) {
+        try {
+          rb = await backend.api<BookingResponse>("POST", "/bookings", {
+            quoteId: rQuote.quoteId, contact: { name, phone: phone || null, email: email || null, locale }, paymentMode,
+            notes: [notes, `${locale === "en" ? "Return of" : "Vuelta de"} ${b.reference}`,
+              rDirection === "to_airport" && (rDepFlight || rDepTime) ? `${t("dep.note")}: ${[rDepFlight.toUpperCase(), rSugg?.flight?.destination, rDepTime].filter(Boolean).join(" ")}` : ""].filter(Boolean).join(" · "),
+            returnOf: { reference: b.reference, token: b.statusToken },
+            ...(hotel ? { hotel: hotel.code } : {}),
+          }, { ...(await authHeaders()), "idempotency-key": `${idemKey}-return` });
+          if (!staff) rememberTrip({ ref: rb.reference, token: rb.statusToken, pickupAt: rQuote.review.pickupAt });
+        } catch { setGeneral(t("ret.failed")); }
+      }
+      setRBooking(rb);
       setBooking(b); setStep("done");
       onDone?.({ reference: b.reference, bookingId: (b as { bookingId?: string }).bookingId });
       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -185,11 +239,20 @@ export default function BookingPage({ staff = false, embedded = false, prefill, 
             <div className="mt-3"><Badge tone="needs_driver">{t("state.needs_driver")}</Badge></div>
           </div>
           <TripSummary j={quote.review} t={t} locale={locale} vehicle={vcLabel(quote.vehicleClass)} />
+          {rBooking && rQuote && (
+            <div className="mt-6 rounded-2xl border border-ink-700 p-5" data-testid="return-done">
+              <div className="text-xs uppercase tracking-wide text-ink-400">{t("ret.done")}</div>
+              <div className="mt-1 font-mono text-2xl font-bold tracking-wider text-cab-400" data-testid="return-ref">{rBooking.reference}</div>
+              <TripSummary j={rQuote.review} t={t} locale={locale} vehicle={vcLabel(rQuote.vehicleClass)} />
+              {!staff && <Button variant="outline" className="mt-3" onClick={() => navigate(`/reserva/${rBooking.reference}?t=${rBooking.statusToken}`)}>{t("ret.status")}</Button>}
+            </div>
+          )}
+          {general && <p role="alert" className="mt-4 rounded-xl bg-red-500/10 px-4 py-3 text-sm text-red-300">{general}</p>}
           <div className="mt-6 flex flex-wrap gap-3">
             {staff
               ? (embedded ? null : <Button onClick={() => navigate(backTo.path)}>{backTo.label}</Button>)
               : <Button onClick={() => navigate(`/reserva/${booking.reference}?t=${booking.statusToken}`)}>{t("done.status")}</Button>}
-            <Button variant="outline" onClick={() => { setStep("form"); setQuote(null); setBooking(null); }}>{t("done.new")}</Button>
+            <Button variant="outline" onClick={() => { setStep("form"); setQuote(null); setBooking(null); setRQuote(null); setRBooking(null); setGeneral(null); }}>{t("done.new")}</Button>
           </div>
         </div>
       </div>
@@ -214,6 +277,17 @@ export default function BookingPage({ staff = false, embedded = false, prefill, 
                 : t("quote.pickupTo", { time: fmtTime(quote.review.pickupAt, locale) })}
             </p>
           </div>
+          {rQuote && (
+            <div className="mt-4 rounded-3xl border border-ink-700 bg-ink-900 p-6" data-testid="return-review">
+              <div className="text-xs font-medium uppercase tracking-wide text-cab-400">↩︎ {t("ret.review")}</div>
+              <TripSummary j={rQuote.review} t={t} locale={locale} />
+              <p className="mt-4 rounded-xl bg-ink-800 px-4 py-3 text-sm text-ink-300">
+                {rQuote.review.flight
+                  ? t("quote.pickupFrom", { time: fmtTime(rQuote.review.pickupAt, locale), buffer: rQuote.review.flight.bufferMinutes })
+                  : t("quote.pickupTo", { time: fmtTime(rQuote.review.pickupAt, locale) })}
+              </p>
+            </div>
+          )}
 
           <h2 className="mb-3 mt-8 text-xs font-medium uppercase tracking-wide text-ink-300">{t("quote.vehicle")}</h2>
           <div className="grid gap-3" role="radiogroup">
@@ -244,7 +318,7 @@ export default function BookingPage({ staff = false, embedded = false, prefill, 
         </section>
 
         <section>
-          {quote.kind === "manual" ? (
+          {quote.kind === "manual" || rQuote?.kind === "manual" ? (
             <div className="rounded-3xl border border-amber-500/30 bg-amber-500/5 p-6">
               <h2 className="text-lg font-semibold text-amber-200">{t("quote.manual.title")}</h2>
               <p className="mt-2 text-sm text-ink-300">{t("quote.manual.body")}</p>
@@ -255,8 +329,15 @@ export default function BookingPage({ staff = false, embedded = false, prefill, 
               <div className="flex items-end justify-between border-b border-ink-700 pb-5">
                 <div>
                   <div className="text-xs uppercase tracking-wide text-ink-400">{t("quote.total")}</div>
-                  <div className="text-3xl font-bold tabular-nums" data-testid="quote-total">{formatMoney(quote.fare!.totalMinor, quote.fare!.currency, locale)}</div>
+                  <div className="text-3xl font-bold tabular-nums" data-testid="quote-total">
+                    {formatMoney(quote.fare!.totalMinor + (rQuote?.fare && rQuote.fare.currency === quote.fare!.currency ? rQuote.fare.totalMinor : 0), quote.fare!.currency, locale)}</div>
                   <div className="mt-1 text-xs text-ink-400">{vcLabel(quote.vehicleClass)}</div>
+                  {rQuote?.fare && (
+                    <div className="mt-2 space-y-0.5 text-xs text-ink-300" data-testid="return-total">
+                      <div>{t("ret.outbound")}: {formatMoney(quote.fare!.totalMinor, quote.fare!.currency, locale)}</div>
+                      <div>{t("ret.review")}: {formatMoney(rQuote.fare.totalMinor, rQuote.fare.currency, locale)}</div>
+                    </div>
+                  )}
                 </div>
                 <div className="text-right">
                   {quote.fare!.isDemo && <Badge tone="warn">{t("quote.demoFare")}</Badge>}
@@ -288,6 +369,7 @@ export default function BookingPage({ staff = false, embedded = false, prefill, 
                 )}
                 <fieldset>
                   <legend className="mb-2 text-xs font-medium uppercase tracking-wide text-ink-300">{t("contact.payment")}</legend>
+                  {rQuote && paymentMode === "prepaid" && <p className="mb-2 text-xs text-ink-400">{t("ret.payEach")}</p>}
                   <div className="grid gap-2">
                     {cfg.policy.allowedPaymentModes.map((m) => (
                       <label key={m} className={cx("flex cursor-pointer gap-3 rounded-xl border p-3", paymentMode === m ? "border-cab-500 bg-cab-500/5" : "border-ink-700")}>
@@ -411,6 +493,53 @@ export default function BookingPage({ staff = false, embedded = false, prefill, 
             <Counter label={t("form.largeBags")} value={largeBags} min={0} max={15} onChange={setLargeBags} error={errs.largeBags} />
             <Counter label={t("form.carryOn")} value={carryOn} min={0} max={15} onChange={setCarryOn} error={errs.carryOn} />
           </div>
+        </div>
+
+        <div className="mt-6 rounded-2xl border border-ink-700 p-4" data-testid="return-box">
+          <label className="flex cursor-pointer items-start gap-3">
+            <input type="checkbox" className="mt-1 h-4 w-4 accent-[#f5c400]" checked={wantReturn} onChange={(e) => { setWantReturn(e.target.checked); setRQuote(null); }} data-testid="return-add" />
+            <span><span className="block text-sm font-semibold">↩︎ {t("ret.add")}</span><span className="block text-xs text-ink-400">{t("ret.addHint")}</span></span>
+          </label>
+          {wantReturn && (
+            <div className="mt-4 grid gap-4">
+              <p className="text-sm font-semibold text-cab-300">{t(rFrom ? "ret.title.from" : "ret.title.to", { place: placeText || (cfg.zones.find((z) => z.code === zoneCode)?.name ?? "…") })}</p>
+              <div className={cx("grid gap-4", rFrom ? "sm:grid-cols-3" : "sm:grid-cols-2")}>
+                <Field label={t("ret.date")} error={errs["r.date"]}>
+                  <Input type="date" value={rDate} min={date || utcToLocalDate(new Date())} onChange={(e) => { setRDate(e.target.value); setRSugg(null); }} invalid={!!errs["r.date"]} data-testid="return-date" />
+                </Field>
+                <Field label={t(rFrom ? "ret.time.from" : "ret.time.to")} error={errs["r.time"]}>
+                  <Input type="time" value={rTime} onChange={(e) => setRTime(e.target.value)} invalid={!!errs["r.time"]} data-testid="return-time" />
+                </Field>
+                {rFrom && (
+                  <Field label={t("ret.flight.from")} error={errs["r.flightDesignator"]}>
+                    <Input value={rFlight} onChange={(e) => setRFlight(e.target.value.toUpperCase())} placeholder="AR1303" invalid={!!errs["r.flightDesignator"]} data-testid="return-flight" />
+                  </Field>
+                )}
+              </div>
+              {rDate && <p className="-mt-2 text-xs text-ink-400">{fmtLocalDate(rDate, locale)}</p>}
+              {!rFrom && (
+                <div className="rounded-xl border border-sky-500/30 bg-sky-500/5 p-3">
+                  <p className="mb-2 text-xs text-ink-300">✈️ {t("dep.title")} <span className="text-ink-400">{t("dep.hint")}</span></p>
+                  <div className="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+                    <Field label={t("dep.flight")}><Input value={rDepFlight} onChange={(e) => { setRDepFlight(e.target.value.toUpperCase()); setRSugg(null); }} placeholder="AR1302" data-testid="return-dep-flight" /></Field>
+                    <Field label={t("dep.time")}><Input type="time" value={rDepTime} onChange={(e) => { setRDepTime(e.target.value); setRSugg(null); }} data-testid="return-dep-time" /></Field>
+                    <Button type="button" variant="outline" disabled={suggBusy || !zoneCode || !rDate || (!rDepFlight && !rDepTime)} onClick={suggestReturn} data-testid="return-dep-suggest">{suggBusy ? "…" : t("dep.calc")}</Button>
+                  </div>
+                  {rSugg && !rSugg.found && <p className="mt-2 text-sm text-amber-200" role="status">{t("dep.needTime")}</p>}
+                  {rSugg?.found && (
+                    <div className="mt-2 flex flex-wrap items-center gap-3" data-testid="return-dep-result">
+                      <span className="text-sm font-semibold">{rSugg.pickupLocalDate === rDate ? t("dep.suggest", { time: rSugg.pickupLocalTime! }) : t("dep.suggestDay", { date: fmtLocalDate(rSugg.pickupLocalDate!, locale), time: rSugg.pickupLocalTime! })}</span>
+                      <Button type="button" className="py-1.5 text-sm" disabled={rSugg.pickupLocalTime === rTime && rSugg.pickupLocalDate === rDate} data-testid="return-dep-use"
+                        onClick={() => { setRDate(rSugg.pickupLocalDate!); setRTime(rSugg.pickupLocalTime!); }}>
+                        {rSugg.pickupLocalTime === rTime && rSugg.pickupLocalDate === rDate ? t("dep.used") : t("dep.use")}
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              )}
+              <button type="button" className="justify-self-start text-xs text-ink-400 hover:text-white" onClick={() => { setWantReturn(false); setRQuote(null); }}>{t("ret.remove")}</button>
+            </div>
+          )}
         </div>
 
         {general && <p role="alert" className="mt-5 rounded-xl bg-red-500/10 px-4 py-3 text-sm text-red-300">{general}</p>}

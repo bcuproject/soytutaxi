@@ -780,6 +780,10 @@ async function postBooking(req, ctx, requestId) {
   if (hotel && !result.replay && result.bookingId && ctx.store.tagReferral) {
     await ctx.store.tagReferral(result.bookingId, hotel).catch(() => false);
   }
+  const ro = body.returnOf ?? null;
+  if (ro && typeof ro.reference === "string" && REF_RE.test(ro.reference.toUpperCase()) && typeof ro.token === "string" && ro.token.length >= 20 && !result.replay && result.bookingId && ctx.store.linkReturn) {
+    await ctx.store.linkReturn(result.bookingId, ro.reference.toUpperCase(), await sha256Hex(ro.token)).catch(() => false);
+  }
   const statusUrl = `${ctx.publicAppUrl.replace(/\/$/, "")}/reserva/${result.reference}?t=${token}`;
   return {
     status: result.replay ? 200 : 201,
@@ -1007,6 +1011,11 @@ var SupabaseStore = class {
     const { data, error } = await this.db.rpc("hotel_by_code", { p_code: code });
     if (error) throw mapPgError(error);
     return data ?? null;
+  }
+  async linkReturn(bookingId, outboundReference, outboundTokenHash) {
+    const { data, error } = await this.db.rpc("booking_link_return", { p_booking: bookingId, p_outbound_ref: outboundReference, p_outbound_token_hash: outboundTokenHash });
+    if (error) throw mapPgError(error);
+    return data === true;
   }
   async tagReferral(bookingId, code) {
     const { data, error } = await this.db.rpc("booking_set_referral", { p_booking: bookingId, p_code: code });

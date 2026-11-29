@@ -396,6 +396,23 @@ await page.screenshot({ path: `${SHOTS}/9-hotel-suggest.png`, fullPage: true });
 await page.click('[data-testid="dep-use"]');
 await page.waitForFunction(() => document.querySelector('[data-testid="dep-use"]')?.disabled === true);
 assert(true, "suggested time applied to the pickup");
+// Return trip in the same form: airport → hotel three days later, flight AR1303; two linked bookings
+await page.click('[data-testid="return-add"]');
+await page.waitForSelector('[data-testid="return-flight"]');
+await page.type('[data-testid="return-flight"]', "AR1303");
+await page.screenshot({ path: `${SHOTS}/9b-return-form.png`, fullPage: true });
+await page.click('[data-testid="get-quote"]');
+await page.waitForSelector('[data-testid="return-review"]', { timeout: 15000 });
+assert(await page.$eval('[data-testid="return-review"]', (e) => /Ezeiza|EZE/.test(e.innerText) && /Alvear/.test(e.innerText)), "return trip priced: airport → hotel");
+assert(await page.$$eval('[data-testid="return-total"] div', (d) => d.length === 2), "outbound and return fares shown with the total");
+await page.type('input[autocomplete="name"]', "Emma Wilson");
+await page.type('input[type="tel"]', "+44 7700 900123");
+await page.screenshot({ path: `${SHOTS}/9c-return-review.png`, fullPage: true });
+await page.click('[data-testid="submit-booking"]');
+await page.waitForSelector('[data-testid="return-ref"]', { timeout: 15000 });
+const refs = [await page.$eval('[data-testid="booking-ref"]', (e) => e.textContent), await page.$eval('[data-testid="return-ref"]', (e) => e.textContent)];
+assert(refs.every((r) => /^STT-[A-Z0-9]{6}$/.test(r)) && refs[0] !== refs[1], `two bookings made: ${refs.join(" + ")}`);
+await page.screenshot({ path: `${SHOTS}/9d-return-done.png`, fullPage: true });
 await page.goto(`${BASE}/h/nothere123`, { waitUntil: "networkidle0" });
 assert(await page.$eval("body", (b) => /no longer valid|ya no es válido/i.test(b.innerText)), "unknown hotel code falls back to the normal page");
 

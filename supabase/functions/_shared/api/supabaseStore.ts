@@ -91,6 +91,12 @@ export class SupabaseStore implements Store {
     return (data ?? null) as HotelInfo | null;
   }
 
+  async linkReturn(bookingId: string, outboundReference: string, outboundTokenHash: string) {
+    const { data, error } = await this.db.rpc("booking_link_return", { p_booking: bookingId, p_outbound_ref: outboundReference, p_outbound_token_hash: outboundTokenHash });
+    if (error) throw mapPgError(error);
+    return data === true;
+  }
+
   async tagReferral(bookingId: string, code: string) {
     const { data, error } = await this.db.rpc("booking_set_referral", { p_booking: bookingId, p_code: code });
     if (error) throw mapPgError(error);

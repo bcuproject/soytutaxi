@@ -130,6 +130,8 @@ export interface Store {
   hotelByCode?(code: string): Promise<HotelInfo | null>;
   /** Tag a just-made booking with the hotel whose QR code it came from (the guest still pays). */
   tagReferral?(bookingId: string, code: string): Promise<boolean>;
+  /** Link a just-made return booking to its outbound booking (proved by the outbound's status token). */
+  linkReturn?(bookingId: string, outboundReference: string, outboundTokenHash: string): Promise<boolean>;
 }
 
 export interface HotelInfo {

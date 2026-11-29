@@ -353,6 +353,16 @@ export class MemoryStore implements Store {
     return DEMO_HOTELS.find((h) => h.code === code.toLowerCase()) ?? null;
   }
 
+  async linkReturn(bookingId: string, outboundReference: string, outboundTokenHash: string) {
+    const r = this.bookings.get(bookingId);
+    const o = [...this.bookings.values()].find((x) => x.reference === outboundReference && x.statusTokenHash === outboundTokenHash);
+    if (!r || !o || r.id === o.id) return false;
+    const at = this.clock().toISOString();
+    this.events.push({ bookingId: r.id, kind: "booking.return_linked", fromValue: null, toValue: o.reference, actor: "system", at, payload: { role: "return", other: o.reference } });
+    this.events.push({ bookingId: o.id, kind: "booking.return_linked", fromValue: null, toValue: r.reference, actor: "system", at, payload: { role: "outbound", other: r.reference } });
+    return true;
+  }
+
   async tagReferral(bookingId: string, code: string) {
     const b = this.bookings.get(bookingId);
     if (!b || !DEMO_HOTELS.some((h) => h.code === code.toLowerCase())) return false;

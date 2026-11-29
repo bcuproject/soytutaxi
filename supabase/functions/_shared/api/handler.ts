@@ -296,6 +296,13 @@ async function postBooking(req: Request, ctx: HandlerContext, requestId: string)
     await ctx.store.tagReferral(result.bookingId, hotel).catch(() => false);
   }
 
+  // Return trip booked together with the outbound one: link the pair (never blocks the booking).
+  const ro = (body.returnOf ?? null) as { reference?: unknown; token?: unknown } | null;
+  if (ro && typeof ro.reference === "string" && REF_RE.test(ro.reference.toUpperCase()) && typeof ro.token === "string" && ro.token.length >= 20
+      && !result.replay && result.bookingId && ctx.store.linkReturn) {
+    await ctx.store.linkReturn(result.bookingId, ro.reference.toUpperCase(), await sha256Hex(ro.token)).catch(() => false);
+  }
+
   const statusUrl = `${ctx.publicAppUrl.replace(/\/$/, "")}/reserva/${result.reference}?t=${token}`;
   return {
     status: result.replay ? 200 : 201,

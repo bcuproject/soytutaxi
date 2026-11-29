@@ -659,6 +659,11 @@ function BookingDrawer({ row: r, drivers, board, onChanged, onClose }: { row: Di
                 : e.kind === "offer.declined" ? "Oferta rechazada"
                 : e.kind === "assignment.released" ? "Chofer liberado"
                 : e.kind === "trip.stage_changed" ? `Viaje: ${STAGE_ES[e.toValue ?? ""] ?? e.toValue}`
+                : e.kind === "booking.return_linked" ? (e.payload?.role === "return" ? `↩︎ Vuelta de ${e.toValue}` : `↪︎ Tiene vuelta: ${e.toValue}`)
+                : e.kind === "arrival.updated" ? `Pasajero: ${({ landed: "aterrizó", immigration: "pasó migraciones", baggage: "retirando equipaje", outside: "ya salió" } as Record<string, string>)[e.toValue ?? ""] ?? e.toValue}${typeof e.payload?.door === "string" ? ` · ${e.payload.door}` : ""}`
+                : e.kind === "passenger.pin" ? `📍 Pasajero en: ${e.toValue === "gps" ? "ubicación GPS" : e.toValue}`
+                : e.kind === "driver.spot" ? `Chofer espera en: ${e.toValue}`
+                : e.kind === "booking.referral" ? "Reserva desde QR de hotel"
                 : `${STATE_ES[e.fromValue ?? ""] ?? e.fromValue} → ${STATE_ES[e.toValue ?? ""] ?? e.toValue}`}
                 {typeof e.payload?.driver === "string" && <span className="text-ink-300"> · {e.payload.driver}</span>}
                 {typeof e.payload?.reason === "string" && <span className="text-ink-300"> · {e.payload.reason}</span>}</div>
