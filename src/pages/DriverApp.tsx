@@ -7,7 +7,8 @@ import { Badge, Button, Field, Input, Logo } from "../components/ui";
 import { Radio } from "../components/Radio";
 import { FlightsPanel } from "../components/FlightsPanel";
 
-import { backend, CommandError, type DriverJob, type DriverMe, type DriverOffer, type DriverPrivate, type DriverStatement, type JobBoard, type StaffSession } from "../lib/backend";
+import { backend, CommandError, type DriverJob, type DriverMe, type DriverOffer, type DriverPrivate, type DriverStatement, type JobBoard, type StaffSession, type Timetable } from "../lib/backend";
+import { TimetableEditor } from "../components/TimetableEditor";
 import { DriverPrivateForm } from "../components/DriverPrivateForm";
 import { inNativeApp, onNativeLocation, postNative } from "../lib/native";
 import { StaffLangSwitch } from "../lib/staffLang";
@@ -80,6 +81,8 @@ function Login({ onDone, onSignup }: { onDone: (s: StaffSession) => void; onSign
 export const DRIVER_APK_URL = "https://github.com/bcuproject/soytutaxi/releases/latest/download/soytutaxi-chofer.apk";
 
 const loadPrivate = () => backend.driverPrivate();
+const loadTimetable = () => backend.timetable();
+const saveTimetable = (t: Timetable) => backend.saveTimetable(t);
 const savePrivate = (p: DriverPrivate) => backend.saveDriverPrivate(p);
 
 export default function DriverApp() {
@@ -311,6 +314,10 @@ function Driver({ onSignOut }: { onSignOut: () => void }) {
             </div>
             <p className="text-xs text-ink-500">{me.earnings.trips} viaje(s). SoyTuTaxi realiza los pagos a choferes.</p>
             <MyPay />
+            <details className="rounded-2xl border border-ink-800 px-4 py-3" data-testid="my-timetable">
+              <summary className="cursor-pointer text-sm font-semibold">📅 Mi horario y ausencias</summary>
+              <div className="mt-3"><TimetableEditor load={loadTimetable} save={saveTimetable} /></div>
+            </details>
             <details className="rounded-2xl border border-ink-800 px-4 py-3" data-testid="my-details">
               <summary className="cursor-pointer text-sm font-semibold">🏠 Mis datos y contacto de emergencia</summary>
               <div className="mt-3"><DriverPrivateForm load={loadPrivate} save={savePrivate} /></div>

@@ -1,7 +1,8 @@
 import { tr } from "../lib/staffLang";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { DriverPrivateForm } from "./DriverPrivateForm";
-import { backend, CommandError, type AdminDriver, type ApprovalStatus, type VehicleClassOption } from "../lib/backend";
+import { TimetableEditor, timetableSummary } from "./TimetableEditor";
+import { backend, CommandError, type AdminDriver, type ApprovalStatus, type Timetable, type VehicleClassOption } from "../lib/backend";
 import { cx, fmtDateTime } from "../lib/format";
 import { Badge, Button, Field, Input } from "./ui";
 
@@ -34,9 +35,11 @@ export function DriverRoster() {
   const [edit, setEdit] = useState<AdminDriver | "new" | null>(null);
   const [invite, setInvite] = useState<{ d: AdminDriver; link: string } | null>(null);
   const [filter, setFilter] = useState<"all" | ApprovalStatus>("all");
+  const [tts, setTts] = useState<Record<string, Timetable>>({});
 
   const load = useCallback(() => backend.adminDrivers().then((l) => { setList(l); setErr(null); }, (e) => setErr(errText(e))), []);
   useEffect(() => { load(); backend.vehicleClassOptions().then(setClasses).catch(() => {}); }, [load]);
+  useEffect(() => { if (!edit) backend.timetables().then(setTts).catch(() => {}); }, [edit, list]);
   const pending = useMemo(() => (list ?? []).filter((d) => d.status === "pending"), [list]);
   const shown = useMemo(() => (list ?? []).filter((d) => filter === "all" || d.status === filter), [list, filter]);
   const say = (t: string) => { setFlash(t); setTimeout(() => setFlash(null), 6000); };
@@ -93,6 +96,7 @@ export function DriverRoster() {
                   {d.source === "signup" && <div className="text-[11px] text-ink-500">Se anotó solo · {fmtDateTime(d.createdAt)}</div>}
                   {d.source === "whatsapp" && <div className="text-[11px] text-ink-500">Alta por WhatsApp · {fmtDateTime(d.createdAt)}</div>}
                   {d.reviewNote && <div className="text-[11px] text-ink-400">Nota: {d.reviewNote}</div>}
+                  <div className={cx("text-[11px]", tts[d.id]?.shifts.length ? "text-sky-300" : "text-ink-500")} data-testid="roster-hours">📅 {timetableSummary(tts[d.id])}</div>
                 </td>
                 <td className="px-3 py-2">
                   {d.vehicle ? <><div className="font-mono">{d.vehicle.plate}</div>
@@ -169,6 +173,12 @@ function DriverForm({ d, classes, onClose, onSaved }: { d: AdminDriver | null; c
           <Button type="submit" disabled={busy} data-testid="driver-save">{busy ? "Guardando…" : d ? "Guardar" : "Crear chofer"}</Button>
         </div>
       </form>
+      {d && (
+        <details className="mt-3 w-full max-w-lg rounded-2xl border border-ink-700 bg-ink-950 px-5 py-3" data-testid="admin-timetable">
+          <summary className="cursor-pointer text-sm font-semibold">📅 Horario y ausencias</summary>
+          <div className="mt-3"><TimetableEditor compact load={() => backend.timetable(d.id)} save={(t) => backend.saveTimetable(t, d.id)} /></div>
+        </details>
+      )}
       {d && (
           <details className="mt-3 w-full max-w-lg rounded-2xl border border-ink-700 bg-ink-950 px-5 py-3" data-testid="admin-private">
             <summary className="cursor-pointer text-sm font-semibold">🏠 Domicilio y contacto de emergencia <span className="text-xs font-normal text-ink-500">(solo administración)</span></summary>

@@ -174,6 +174,18 @@ await page.screenshot({ path: `${SHOTS}/7e-driver-invite.png` });
 await clickText('[data-testid="invite-dialog"] button', "Cerrar");
 await page.waitForFunction(() => document.querySelector('[data-testid="driver-row-Pedro Gómez"]')?.innerText.includes("AB123ZZ"));
 assert(true, "new driver listed with their vehicle");
+// Timetable: Monday 05:00–14:00, copied to Tuesday–Friday, shows in the list
+await clickText('[data-testid="driver-row-Pedro Gómez"] button', "Editar");
+await page.waitForSelector('[data-testid="admin-timetable"]');
+await page.click('[data-testid="admin-timetable"] summary');
+await page.click('[data-testid="add-1"]');
+await clickText('[data-testid="timetable"] button', "Copiar el horario del lunes");
+await page.click('[data-testid="timetable-save"]');
+await page.waitForFunction(() => /Horario guardado/.test(document.querySelector('[data-testid="timetable"]')?.innerText ?? ""));
+await page.screenshot({ path: `${SHOTS}/7f-timetable.png`, fullPage: true });
+await clickText('[data-testid="driver-form"] button', "Cancelar");
+await page.waitForFunction(() => document.querySelector('[data-testid="driver-row-Pedro Gómez"]')?.innerText.includes("L–V 05:00–14:00"));
+assert(true, "timetable saved and shown in the drivers list (L–V 05:00–14:00)");
 await clickText('[data-testid="drivers-admin"] [role="tab"]', "Documentación");
 await page.waitForSelector('[data-testid="doc-row"]');
 assert(await page.$eval('[data-testid="drivers-admin"]', (e) => e.innerText.includes("Falta") && e.innerText.includes("Venció") && e.innerText.includes("Solo avisos")), "documents table shows missing and expired documents, warn-only by default");

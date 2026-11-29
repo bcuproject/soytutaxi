@@ -184,6 +184,11 @@ export interface Backend {
   setSecrets(values: Record<string, string>, clear?: string[]): Promise<SecretStatus[]>;
   accounts(): Promise<Account[]>;
   driverPrivate(): Promise<DriverPrivate>;
+  /** A driver's timetable: their own (no id) or, for staff, any driver's. */
+  timetable(driverId?: string): Promise<Timetable>;
+  saveTimetable(t: Timetable, driverId?: string): Promise<Timetable>;
+  timetables(): Promise<Record<string, Timetable>>;
+  whoWorks(at: string, minutes: number): Promise<WhoWorks[]>;
   saveDriverPrivate(p: DriverPrivate): Promise<DriverPrivate>;
   adminDriverPrivate(driverId: string): Promise<DriverPrivate>;
   adminSaveDriverPrivate(driverId: string, p: DriverPrivate): Promise<DriverPrivate>;
@@ -204,6 +209,14 @@ export interface DriverPrivate {
   homeAddress?: string | null; homeLat?: number | null; homeLng?: number | null; homeArea?: string | null;
   kinName?: string | null; kinPhone?: string | null; kinRelation?: string | null; updatedAt?: string | null;
 }
+/** Weekly hours (weekday 0 = Sunday; end ≤ start runs past midnight) and time off. */
+export interface Timetable {
+  shifts: { weekday: number; start: string; end: string }[];
+  timeOff: { id?: string; from: string; to: string; note?: string | null }[];
+  requireTimetable?: boolean;
+}
+export interface WhoWorks { driverId: string; name: string; works: boolean; hasTimetable: boolean; timeOff: boolean }
+
 export interface MorningCandidate {
   driverId: string; name: string; start: "home" | "previous_job" | "unknown"; area: string | null; driveMin: number | null;
   readyAt: string | null; slackMin: number | null; feasible: boolean; weekJobs: number; rank: number; offered: boolean;
@@ -626,6 +639,16 @@ class DemoBackend implements Backend {
       discountPercent: 0, paymentTermsDays: 15, active: true, notes: null, unbilled: [], upcoming: 0, outstanding: [], invoices: [] },
   ];
   async accounts() { return this.demoAccounts; }
+  private demoTimetables: Record<string, Timetable> = {
+    me: { shifts: [1, 2, 3, 4, 5].map((w) => ({ weekday: w, start: "05:00", end: "14:00" })), timeOff: [] },
+  };
+  async timetable(id?: string) { return this.demoTimetables[id ?? "me"] ?? { shifts: [], timeOff: [], requireTimetable: false }; }
+  async saveTimetable(t: Timetable, id?: string) {
+    for (const x of t.shifts) if (x.weekday < 0 || x.weekday > 6 || !/^\d\d:\d\d$/.test(x.start) || !/^\d\d:\d\d$/.test(x.end) || x.start === x.end) throw new CommandError("invalid_timetable");
+    return (this.demoTimetables[id ?? "me"] = { ...t, requireTimetable: false });
+  }
+  async timetables() { return this.demoTimetables; }
+  async whoWorks(): Promise<WhoWorks[]> { return []; }
   private demoPrivate: Record<string, DriverPrivate> = {};
   async driverPrivate() { return this.demoPrivate.me ?? {}; }
   async saveDriverPrivate(p: DriverPrivate) { return (this.demoPrivate.me = { ...p, homeArea: p.homeLat ? "Palermo" : null, updatedAt: new Date().toISOString() }); }
@@ -1103,6 +1126,10 @@ class SupabaseBackend implements Backend {
   }
   async accounts() { return this.rpc<Account[]>("finance_accounts"); }
   async driverPrivate() { return this.rpc<DriverPrivate>("driver_private_get"); }
+  async timetable(id?: string) { return this.rpc<Timetable>("driver_timetable_get", id ? { p_driver: id } : {}); }
+  async saveTimetable(t: Timetable, id?: string) { return this.rpc<Timetable>("driver_timetable_set", { p: t, ...(id ? { p_driver: id } : {}) }); }
+  async timetables() { return this.rpc<Record<string, Timetable>>("dispatch_timetables"); }
+  async whoWorks(at: string, minutes: number) { return this.rpc<WhoWorks[]>("dispatch_who_works", { p_at: at, p_minutes: minutes }); }
   async saveDriverPrivate(p: DriverPrivate) { return this.rpc<DriverPrivate>("driver_private_set", { p }); }
   async adminDriverPrivate(id: string) { return this.rpc<DriverPrivate>("admin_driver_private_get", { p_driver: id }); }
   async adminSaveDriverPrivate(id: string, p: DriverPrivate) { return this.rpc<DriverPrivate>("admin_driver_private_set", { p_driver: id, p }); }

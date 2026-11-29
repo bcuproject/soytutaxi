@@ -139,6 +139,25 @@ describe("morning allocation", () => {
   });
 });
 
+describe("morning allocation and timetables", () => {
+  it("a driver whose shift starts after they'd have to leave home isn't picked; one who starts earlier is", async () => {
+    await q("update booking_offers set status = 'expired' where status = 'open'");
+    await q("update drivers set on_shift = false");
+    const b = await job(1, "05:30");
+    await q("update booking_offers set status = 'expired' where booking_id = $1 and status = 'open'", [b.id]);
+    await q("update bookings set morning_state = null, morning_rounds = 0 where id = $1", [b.id]);
+    const days = [0, 1, 2, 3, 4, 5, 6];
+    // Diego lives ~9 min away but only starts at 05:25 (would have to leave ~05:21); Javier starts at 04:00
+    await as(ADMIN, "select driver_timetable_set($1::jsonb, $2) as r", [JSON.stringify({ shifts: days.map((w) => ({ weekday: w, start: "05:25", end: "14:00" })) }), DIEGO]);
+    await as(ADMIN, "select driver_timetable_set($1::jsonb, $2) as r", [JSON.stringify({ shifts: days.map((w) => ({ weekday: w, start: "04:00", end: "12:00" })) }), JAVIER]);
+    await q("update assignments set state = 'released' where driver_id = $1", [JAVIER]);
+    const c = await q("select driver_id from app.morning_candidates((select b from bookings b where id = $1))", [b.id]);
+    const ids = c.map((x: { driver_id: string }) => x.driver_id);
+    expect(ids).not.toContain(DIEGO);
+    expect(ids[0]).toBe(JAVIER);
+  });
+});
+
 describe("hotel QR codes", () => {
   it("staff make a code; the public lookup shows only the hotel; a booking is tagged, not billed", async () => {
     const acc = await as(ADMIN, "select admin_save_account(null, 'Hotel Alvear', 'hotel', null, null, null, 'Av. Alvear 1891', 0, 30, true, null) as r");
