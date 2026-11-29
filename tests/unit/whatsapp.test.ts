@@ -374,6 +374,30 @@ describe("Reminder and rating notifications", () => {
     const rt = await composeNotification("notify.passenger.rating", { ...ctx, state: "closed" }, opts);
     expect(rt.send && rt.message.type === "list" && rt.message.rows.map((x) => x.id)).toEqual([5, 4, 3, 2, 1].map((n) => `rate:${ctx.bookingId}:${n}`));
   });
+
+  it("driver on the way / arrived: tracking link to the passenger, template outside the 24 h window", async () => {
+    const { composeNotification } = await import("@shared/whatsapp/notify.ts");
+    const ctx = {
+      bookingId: "0b5c1a3e-1111-4222-8333-444455556666", reference: "STT-AB12CD", state: "confirmed", source: "web", direction: "to_airport" as const,
+      airport: "EZE", zone: "Palermo", pickupAt: "2026-11-28T15:00:00Z", flight: null, passengers: 2, largeBags: 2, amountMinor: 5000000, currency: "ARS",
+      idempotencyKey: "k".repeat(20), operatorId: cfg.operatorId,
+      passenger: { name: "Ana", phone: "+5491155550002", locale: "es-AR", lastInboundAt: NOW.toISOString() },
+      driver: { id: "d", name: "Carlos Gómez", phone: null, verified: true, plate: "AB123CD", vehicle: "Toyota Corolla", lastInboundAt: null }, offer: null,
+    };
+    const opts = { now: NOW, timezone: cfg.timezone, publicAppUrl: "https://x.test", statusTokenSecret: "s",
+      templates: { "notify.passenger.on_the_way": { name: "stt_driver_on_the_way", language: "es_AR" } } };
+    const r = await composeNotification("notify.passenger.on_the_way", ctx, opts);
+    expect(r.send && r.to).toBe("5491155550002");
+    expect(r.send && r.message.type === "text" && r.message.text).toMatch(/Carlos ya salió a buscarte.*AB123CD.*https:\/\/x\.test\/reserva\/STT-AB12CD\?t=/s);
+    const a = await composeNotification("notify.passenger.arrived", ctx, opts);
+    expect(a.send && a.message.type === "text" && a.message.text).toMatch(/Carlos llegó al punto de encuentro/);
+    // Outside the window: the approved template with driver, car and link.
+    const old = { ...ctx, passenger: { ...ctx.passenger, lastInboundAt: null } };
+    const t = await composeNotification("notify.passenger.on_the_way", old, opts);
+    expect(t.send && t.message.type === "template" && t.message).toMatchObject({ name: "stt_driver_on_the_way", params: ["Carlos", "Toyota Corolla · AB123CD", expect.stringMatching(/reserva\/STT-AB12CD/)] });
+    expect((await composeNotification("notify.passenger.arrived", old, opts)).send).toBe(false);   // no template yet → not sent
+    expect((await composeNotification("notify.passenger.on_the_way", { ...ctx, state: "cancelled" }, opts)).send).toBe(false);
+  });
 });
 
 describe("WhatsApp assistant — free questions with the customer's memory", () => {

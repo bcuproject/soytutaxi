@@ -9,7 +9,7 @@ import type {
   Vehicle, BookingSource, AssignmentState, TripStage,
 } from "../domain/types.ts";
 import {
-  ApiError, type Actor, type BookingStatusView, type CancelTerms, type CreateBookingArgs, type CreateBookingResult, type QuoteRow, type Store,
+  ApiError, type Actor, type BookingStatusView, type CancelTerms, type PassengerTrip, type CreateBookingArgs, type CreateBookingResult, type QuoteRow, type Store,
 } from "./store.ts";
 
 interface MemQuote extends QuoteRow {
@@ -227,7 +227,45 @@ export class MemoryStore implements Store {
         : b.state === "cancelled" ? [] : this.terms(b).allowed ? ["contact_staff", "request_change", "cancel"] : ["contact_staff", "request_change"],
       rating: this.ratings.get(b.id) ?? null,
       createdAt: b.createdAt,
+      trip: b.state === "confirmed" ? this.demoTrip(b) : null,
     };
+  }
+
+  // --- demo tracking: the car drives in a straight line to the pickup over 10 minutes ------------
+  private demoStarted = new Map<string, number>();
+  private demoTrip(b: MemBooking): PassengerTrip | null {
+    const s = this.assignments.find((x) => x.bookingId === b.id && x.state === "confirmed");
+    if (!s) return null;
+    const d = this.drivers.find((x) => x.id === s.driverId);
+    const v = this.vehicles.find((x) => x.id === s.vehicleId);
+    const AP: Record<string, { lat: number; lng: number }> = { EZE: { lat: -34.8222, lng: -58.5358 }, AEP: { lat: -34.5592, lng: -58.4156 } };
+    const place = b.journey.pickup as { lat?: number; lng?: number } | null;
+    const pick = b.journey.direction === "from_airport" ? AP[b.journey.airportIata] ?? AP.EZE
+      : typeof place?.lat === "number" && typeof place?.lng === "number" ? { lat: place.lat, lng: place.lng } : { lat: -34.5875, lng: -58.43 };
+    const started = this.demoStarted.get(b.id) ?? null;
+    let driver: PassengerTrip["driver"] = null, eta: number | null = null;
+    if (started !== null && (s.tripStage === "en_route" || s.tripStage === "at_pickup")) {
+      const TRIP_MS = 10 * 60_000;
+      const f = Math.min(1, (this.clock().getTime() - started) / TRIP_MS);
+      if (f >= 1 && s.tripStage === "en_route") s.tripStage = "at_pickup";
+      const from = { lat: pick.lat + 0.035, lng: pick.lng + 0.04 };
+      const k = s.tripStage === "at_pickup" ? 1 : f;
+      driver = { lat: from.lat + (pick.lat - from.lat) * k, lng: from.lng + (pick.lng - from.lng) * k,
+        heading: (Math.atan2(pick.lng - from.lng, pick.lat - from.lat) * 180 / Math.PI + 360) % 360, at: this.clock().toISOString() };
+      eta = s.tripStage === "en_route" ? Math.max(1, Math.ceil((1 - f) * 10)) : null;
+    }
+    return { stage: s.tripStage, driverName: (d?.fullName ?? "").split(" ")[0], vehicle: v?.description ?? v?.vehicleClass ?? "", plate: v?.plate ?? "",
+      pickupPoint: pick, startedAt: started !== null ? new Date(started).toISOString() : null, driver, etaMin: eta };
+  }
+  /** Demo: the driver taps "Salgo para buscar" for this booking. */
+  demoDriverStart(reference: string, tokenHash: string): boolean {
+    const b = [...this.bookings.values()].find((x) => x.reference === reference && x.statusTokenHash === tokenHash);
+    const s = b && this.assignments.find((x) => x.bookingId === b.id && x.state === "confirmed");
+    if (!b || !s || s.tripStage !== "scheduled") return false;
+    s.tripStage = "en_route";
+    this.demoStarted.set(b.id, this.clock().getTime());
+    this.events.push({ bookingId: b.id, kind: "trip.stage_changed", fromValue: "scheduled", toValue: "en_route", actor: "driver", at: this.clock().toISOString(), payload: {} });
+    return true;
   }
 
   private ratings = new Map<string, number>();

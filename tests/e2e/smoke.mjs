@@ -6,7 +6,7 @@ const browser = await puppeteer.launch({ executablePath: process.env.CHROME ?? "
 const page = await browser.newPage();
 const errors = [];
 page.on("pageerror", (e) => errors.push(String(e)));
-page.on("console", (m) => m.type() === "error" && !/tile\.openstreetmap|ERR_|Failed to load resource/.test(m.text() + (m.location()?.url ?? "")) && errors.push(m.text()));
+page.on("console", (m) => m.type() === "error" && !/tile\.openstreetmap|openfreemap|ERR_|Failed to load resource/.test(m.text() + (m.location()?.url ?? "") + (m.args()[0]?.remoteObject()?.description ?? "")) && !/Failed to fetch[\s\S]*(PassengerTrackMap|maplibre)/.test(m.args()[0]?.remoteObject()?.description ?? "") && errors.push(m.text() + " " + (m.args()[0]?.remoteObject()?.description ?? "").slice(0, 200)));
 const assert = (c, msg) => { if (!c) throw new Error("ASSERT: " + msg); console.log("ok -", msg); };
 // Find and click in one step inside the page: a handle found before a re-render can go stale.
 const clickText = async (sel, text) => {
@@ -76,6 +76,14 @@ await page.screenshot({ path: `${SHOTS}/4d-test-approved.png`, fullPage: true })
 await page.waitForSelector('[data-testid="paid"]', { timeout: 15000 });
 assert(await page.$eval("body", (b) => /confirmed/i.test(b.innerText)), "paid test payment confirms the trip");
 await page.screenshot({ path: `${SHOTS}/4e-paid.png`, fullPage: true });
+// Tracking: the driver leaves → the status page shows the car on the map with an ETA
+await page.waitForSelector('[data-testid="demo-driver-start"]', { timeout: 15000 });
+await page.click('[data-testid="demo-driver-start"]');
+await page.waitForSelector('[data-testid="track-eta"]', { timeout: 15000 });
+await page.waitForSelector('[data-testid="track-map"]', { timeout: 15000 });
+assert(await page.$eval('[data-testid="track"]', (e) => /on the way|en camino/i.test(e.innerText) && /min/.test(e.innerText) && !!e.querySelector('[data-testid="track-map"]')), "tracking link shows the car and an ETA once the driver leaves");
+await new Promise((r) => setTimeout(r, 800));
+await page.screenshot({ path: `${SHOTS}/4f-tracking.png`, fullPage: true });
 
 // Dispatch (client-side navigation keeps the in-memory demo store)
 await page.evaluate(() => { history.pushState({}, "", "/despacho"); dispatchEvent(new PopStateEvent("popstate")); });

@@ -92,6 +92,19 @@ export async function composeNotification(
       }
       break;
     }
+    case "notify.passenger.on_the_way":
+    case "notify.passenger.arrived": {
+      locale = ctx.passenger.locale === "en" ? "en" : "es-AR";
+      to = digits(ctx.passenger.phone); lastInbound = ctx.passenger.lastInboundAt;
+      if (ctx.state !== "confirmed" || !ctx.driver) return { send: false, reason: "state_changed", final: true };
+      const token = await deriveStatusToken(opts.statusTokenSecret, ctx.operatorId, ctx.idempotencyKey);
+      const url = `${app}/reserva/${ctx.reference}?t=${token}`;
+      const first = ctx.driver.name.split(" ")[0];
+      const car = `${ctx.driver.vehicle} · ${ctx.driver.plate}`;
+      message = { type: "text", text: say(locale, kind.endsWith("on_the_way") ? "nOnTheWay" : "nArrived", { ref: ctx.reference, driver: first, car, url }) };
+      params = [first, car, url];
+      break;
+    }
     case "notify.passenger.reminder":
     case "notify.passenger.rating": {
       locale = ctx.passenger.locale === "en" ? "en" : "es-AR";

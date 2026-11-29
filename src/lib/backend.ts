@@ -161,6 +161,8 @@ export interface Backend {
   payCheckout(reference: string, token: string): Promise<string>;
   /** Test mode only: approve or reject a test checkout (no money moves). */
   paySimulate(reference: string, token: string, attemptId: string, approve: boolean): Promise<{ outcome: string }>;
+  /** Demo only: pretend the driver tapped "Salgo para buscar". */
+  demoDriverStart?(reference: string, token: string): Promise<boolean>;
   myFlights(): Promise<{ flights: MyFlight[]; configured: boolean }>;
 
   // --- Drivers: documents, pay, reports ----------------------------------------------------------
@@ -580,6 +582,10 @@ class DemoBackend implements Backend {
   }
   async paySimulate(reference: string, token: string, attemptId: string, approve: boolean) {
     return this.store.demoPay(reference, await sha256Hex(token), attemptId, approve);
+  }
+  /** Demo only: the driver of this booking leaves for the pickup (live: the driver's own app does this). */
+  async demoDriverStart(reference: string, token: string): Promise<boolean> {
+    return this.store.demoDriverStart(reference, await sha256Hex(token));
   }
   private demoOps = demoOps();
   async compliance() { return this.demoOps.compliance; }

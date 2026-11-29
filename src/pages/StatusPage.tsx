@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import type { BookingStatusView, CancelTerms } from "@shared/api/store.ts";
+import type { BookingStatusView, CancelTerms, PassengerTrip } from "@shared/api/store.ts";
 import type { NormalizedJourney } from "@shared/domain/types.ts";
 import { Badge, Button } from "../components/ui";
 import { backend } from "../lib/backend";
@@ -9,6 +9,7 @@ import { useI18n } from "../lib/i18n";
 import { TripSummary, useConfig } from "./BookingPage";
 
 const STEPS = ["needs_driver", "held", "confirmed"] as const;
+const PassengerTrackMap = lazy(() => import("../components/PassengerTrackMap"));
 
 export default function StatusPage() {
   const { ref = "" } = useParams();
@@ -39,6 +40,18 @@ export default function StatusPage() {
     const i = setInterval(() => setTick((x) => x + 1), 15_000);
     return () => clearInterval(i);
   }, [waiting]);
+
+  // Driver on the way / at the pickup: refresh every 10 s. Trip coming up (next 3 h): every 30 s, so the
+  // map appears by itself when the driver leaves.
+  const stage = view && view !== "missing" ? view.trip?.stage ?? null : null;
+  const soon = view && view !== "missing" && view.bookingState === "confirmed"
+    && new Date(view.agreedPickupAt).getTime() - Date.now() < 3 * 3600_000;
+  const every = stage === "en_route" || stage === "at_pickup" ? 10_000 : soon && (stage === "scheduled" || stage === null) ? 30_000 : 0;
+  useEffect(() => {
+    if (!every) return;
+    const i = setInterval(() => setTick((x) => x + 1), every);
+    return () => clearInterval(i);
+  }, [every]);
 
   if (view === null) return <div className="py-24 text-center text-ink-400">…</div>;
   if (view === "missing") {
@@ -82,6 +95,8 @@ export default function StatusPage() {
           </ol>
         )}
 
+        {view.trip && <TrackCard trip={view.trip} view={view} token={sp.get("t") ?? ""} locale={locale} onChange={() => setTick((x) => x + 1)} />}
+
         <TripSummary j={journey} t={t} locale={locale} vehicle={vc ? (locale === "en" ? vc.labelEn : vc.labelEs) : view.vehicleClass} />
 
         <div className="mt-4 flex items-center justify-between rounded-xl bg-ink-800 px-4 py-3 text-sm">
@@ -106,6 +121,60 @@ export default function StatusPage() {
             className="mt-6 block text-center text-sm text-cab-400 hover:text-cab-500">{t("status.help")} →</a>
         )}
       </div>
+    </div>
+  );
+}
+
+function TrackCard({ trip, view, token, locale, onChange }: { trip: PassengerTrip; view: BookingStatusView; token: string; locale: string; onChange: () => void }) {
+  const en = locale === "en";
+  const live = trip.stage === "en_route" || trip.stage === "at_pickup";
+  const car = `${trip.vehicle} · ${trip.plate}`;
+  const ago = trip.driver ? Math.max(0, Math.round((Date.now() - new Date(trip.driver.at).getTime()) / 60_000)) : null;
+  const head = trip.stage === "en_route" ? (en ? `${trip.driverName} is on the way` : `${trip.driverName} está en camino`)
+    : trip.stage === "at_pickup" ? (en ? `${trip.driverName} has arrived` : `${trip.driverName} llegó`)
+    : trip.stage === "onboard" ? (en ? "Enjoy your trip" : "¡Buen viaje!")
+    : (en ? `Your driver: ${trip.driverName}` : `Tu chofer: ${trip.driverName}`);
+  return (
+    <div className={`mt-5 rounded-2xl border p-4 ${live ? "border-cab-500/50 bg-cab-500/10" : "border-ink-700"}`} data-testid="track">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <div className="font-semibold">{head}</div>
+          <div className="mt-0.5 text-sm text-ink-300">🚘 {car}</div>
+        </div>
+        {trip.stage === "en_route" && trip.etaMin !== null && (
+          <div className="text-right" data-testid="track-eta">
+            <div className="text-2xl font-bold tabular-nums text-cab-400">{trip.etaMin} min</div>
+            <div className="text-[11px] text-ink-400">{en ? "approx." : "aprox."}</div>
+          </div>
+        )}
+      </div>
+      {trip.stage === "at_pickup" && (
+        <p className="mt-2 text-sm text-ink-200">{view.direction === "from_airport"
+          ? (en ? `Waiting for you: ${view.meetingPoint.en}` : `Te espera en: ${view.meetingPoint.es}`)
+          : (en ? "Your driver is outside." : "Tu chofer te espera afuera.")}</p>
+      )}
+      {live && (
+        <div className="mt-3">
+          <Suspense fallback={<div className="h-64 rounded-xl bg-ink-800" />}>
+            <PassengerTrackMap car={trip.driver} pickup={trip.pickupPoint} />
+          </Suspense>
+          <p className="mt-2 text-[11px] text-ink-400">
+            {trip.driver ? (en ? `Location updated ${ago === 0 ? "just now" : `${ago} min ago`} · refreshes by itself`
+              : `Ubicación actualizada ${ago === 0 ? "recién" : `hace ${ago} min`} · se actualiza sola`)
+              : (en ? "Waiting for the driver's location…" : "Esperando la ubicación del chofer…")}
+          </p>
+        </div>
+      )}
+      {trip.stage === "scheduled" && (
+        <p className="mt-2 text-sm text-ink-400">{en ? "When your driver leaves to pick you up, you'll be able to follow the car here."
+          : "Cuando tu chofer salga a buscarte vas a poder seguir el auto acá."}</p>
+      )}
+      {backend.mode === "demo" && trip.stage === "scheduled" && backend.demoDriverStart && (
+        <Button variant="outline" className="mt-3 w-full text-sm" data-testid="demo-driver-start"
+          onClick={() => backend.demoDriverStart!(view.reference, token).then(onChange)}>
+          {en ? "Demo: the driver leaves to pick you up" : "Demo: el chofer sale a buscarte"}
+        </Button>
+      )}
     </div>
   );
 }

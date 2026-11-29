@@ -443,9 +443,12 @@ function JobCard({ job: j, now, busy, act, primary = false }: {
       )}
       {primary && j.state === "confirmed" && next && (
         <Button className="mt-3 w-full py-4 text-base" disabled={busy} data-testid="next-stage"
-          onClick={() => act(() => backend.progress(j.assignmentId, next.stage, j.version), next.stage === "complete" ? "Viaje terminado. ¡Gracias!" : undefined)}>
+          onClick={() => act(() => backend.progress(j.assignmentId, next.stage, j.version), next.stage === "complete" ? "Viaje terminado. ¡Gracias!" : next.stage === "en_route" ? "Avisamos al pasajero que vas en camino." : undefined)}>
           {next.label}
         </Button>
+      )}
+      {primary && j.state === "confirmed" && next?.stage === "en_route" && (
+        <p className="mt-1.5 text-center text-[11px] text-ink-400">El pasajero recibe por WhatsApp un link para seguirte en el mapa. Dejá el turno activo para que vea tu ubicación.</p>
       )}
       {j.canDrop && (
         confirmDrop ? (

@@ -386,6 +386,16 @@ var SupabaseStore = class {
     if (error) throw mapPgError(error);
     return { bookingId: data.booking_id, reference: data.reference, state: data.state, replay: data.replay };
   }
+  async hotelByCode(code) {
+    const { data, error } = await this.db.rpc("hotel_by_code", { p_code: code });
+    if (error) throw mapPgError(error);
+    return data ?? null;
+  }
+  async tagReferral(bookingId, code) {
+    const { data, error } = await this.db.rpc("booking_set_referral", { p_booking: bookingId, p_code: code });
+    if (error) throw mapPgError(error);
+    return data === true;
+  }
   async getBookingStatus(reference, tokenHash) {
     const { data, error } = await this.db.rpc("get_booking_status", { p_reference: reference, p_status_token_hash: tokenHash });
     if (error) throw mapPgError(error);
@@ -1750,6 +1760,20 @@ var TEMPLATES = [
     example: ["STT-AB12CD", "s\xE1bado 28/11, 10:30", "https://bcuproject.github.io/soytutaxi/reserva/STT-AB12CD"]
   },
   {
+    kind: "notify.passenger.on_the_way",
+    name: "stt_driver_on_the_way",
+    category: "UTILITY",
+    body: "\u{1F698} Tu chofer {{1}} ya sali\xF3 a buscarte en {{2}}. Segu\xED el auto en vivo y mir\xE1 cu\xE1nto falta: {{3}} \xA1Hasta pronto!",
+    example: ["Carlos", "Toyota Corolla \xB7 AB123CD", "https://bcuproject.github.io/soytutaxi/reserva/STT-AB12CD"]
+  },
+  {
+    kind: "notify.passenger.arrived",
+    name: "stt_driver_arrived",
+    category: "UTILITY",
+    body: "\u{1F4CD} Tu chofer {{1}} lleg\xF3 al punto de encuentro con {{2}}. Estado y mapa: {{3}} \xA1Te esperamos!",
+    example: ["Carlos", "Toyota Corolla \xB7 AB123CD", "https://bcuproject.github.io/soytutaxi/reserva/STT-AB12CD"]
+  },
+  {
     kind: "notify.passenger.rating",
     name: "stt_trip_rating",
     category: "UTILITY",
@@ -2207,6 +2231,24 @@ function parseFlightAs(body, wantDate) {
     return { ...n, airport: f?.arrival?.iata ?? "", date: localDate(f?.arrival?.scheduled) || f?.flight_date || "" };
   }).filter((x) => !!x && (!wantDate || x.date === wantDate));
 }
+function parseDepartureAs(body, airport, wantDate) {
+  for (const f of body?.data ?? []) {
+    if (String(f?.departure?.iata ?? "").toUpperCase() !== airport.toUpperCase()) continue;
+    if (wantDate && localDate(f?.departure?.scheduled) !== wantDate) continue;
+    const n = normaliseAs(f, "dep");
+    if (!n) continue;
+    return {
+      number: n.number,
+      airline: n.airline,
+      scheduled: n.scheduled,
+      estimated: n.estimated,
+      destination: f?.arrival?.iata ?? null,
+      destinationCity: String(f?.arrival?.airport ?? ""),
+      terminal: n.terminal
+    };
+  }
+  return null;
+}
 function aviationStack(cfg, fetchImpl = fetch, now = () => Date.now()) {
   let scheme = "https";
   async function get(path, params) {
@@ -2240,6 +2282,16 @@ function aviationStack(cfg, fetchImpl = fetch, now = () => Date.now()) {
         return parseFlightAs(await get("flights", { flight_iata: code, flight_date: date, limit: "10" }), date);
       } catch {
         return [];
+      }
+    },
+    async departure(number, airport, date) {
+      const code = number.toUpperCase().replace(/\s+/g, "");
+      const hit = parseDepartureAs(await get("flights", { flight_iata: code, limit: "10" }), airport, date);
+      if (hit) return hit;
+      try {
+        return parseDepartureAs(await get("flights", { flight_iata: code, flight_date: date, limit: "10" }), airport, date);
+      } catch {
+        return null;
       }
     }
   };
@@ -2428,6 +2480,8 @@ var es = {
   offerError: "No se pudo tomar el viaje: {reason}",
   nReminder: "\u23F0 *Recordatorio de tu viaje {ref}*\n\n{route}\n\u{1F5D3}\uFE0F {when}{driver}\n\nSi necesit\xE1s cambiar o cancelar, respond\xE9 ac\xE1 o entr\xE1 a: {url}",
   nReminderDriver: "\n\u{1F698} {driver} \xB7 {vehicle} \xB7 {plate}",
+  nOnTheWay: "\u{1F698} *{driver} ya sali\xF3 a buscarte* ({ref})\n{car}\n\nSegu\xED el auto en vivo: {url}",
+  nArrived: "\u{1F4CD} *{driver} lleg\xF3 al punto de encuentro* ({ref})\n{car}\n\nEstado y mapa: {url}",
   nRating: "\u{1F64F} \xA1Gracias por viajar con SoyTuTaxi! \xBFC\xF3mo estuvo tu viaje *{ref}*?",
   rateButton: "Calificar",
   rate_5: "\u2B50\u2B50\u2B50\u2B50\u2B50 Excelente",
@@ -2579,6 +2633,8 @@ Or tap a button (or type *1* book \xB7 *2* my booking \xB7 *3* talk to a person)
   offerError: "Couldn't take the trip: {reason}",
   nReminder: "\u23F0 *Reminder for your trip {ref}*\n\n{route}\n\u{1F5D3}\uFE0F {when}{driver}\n\nNeed to change or cancel? Reply here or open: {url}",
   nReminderDriver: "\n\u{1F698} {driver} \xB7 {vehicle} \xB7 {plate}",
+  nOnTheWay: "\u{1F698} *{driver} is on the way to pick you up* ({ref})\n{car}\n\nFollow the car live: {url}",
+  nArrived: "\u{1F4CD} *{driver} has arrived at the pickup point* ({ref})\n{car}\n\nStatus and map: {url}",
   nRating: "\u{1F64F} Thanks for riding with SoyTuTaxi! How was your trip *{ref}*?",
   rateButton: "Rate",
   rate_5: "\u2B50\u2B50\u2B50\u2B50\u2B50 Excellent",
@@ -3846,6 +3902,20 @@ async function composeNotification(kind, ctx, opts) {
         message = { type: "text", text: say(locale, "nRefund", { ref: ctx.reference }) };
         params = [ctx.reference];
       }
+      break;
+    }
+    case "notify.passenger.on_the_way":
+    case "notify.passenger.arrived": {
+      locale = ctx.passenger.locale === "en" ? "en" : "es-AR";
+      to = digits(ctx.passenger.phone);
+      lastInbound = ctx.passenger.lastInboundAt;
+      if (ctx.state !== "confirmed" || !ctx.driver) return { send: false, reason: "state_changed", final: true };
+      const token = await deriveStatusToken(opts.statusTokenSecret, ctx.operatorId, ctx.idempotencyKey);
+      const url = `${app}/reserva/${ctx.reference}?t=${token}`;
+      const first2 = ctx.driver.name.split(" ")[0];
+      const car = `${ctx.driver.vehicle} \xB7 ${ctx.driver.plate}`;
+      message = { type: "text", text: say(locale, kind.endsWith("on_the_way") ? "nOnTheWay" : "nArrived", { ref: ctx.reference, driver: first2, car, url }) };
+      params = [first2, car, url];
       break;
     }
     case "notify.passenger.reminder":

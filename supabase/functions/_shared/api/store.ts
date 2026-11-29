@@ -79,6 +79,17 @@ export interface BookingStatusView {
   allowedActions: string[];
   rating?: number | null;
   createdAt: string;
+  /** Confirmed driver and live tracking (driver position only while on the way / at the pickup). */
+  trip?: PassengerTrip | null;
+}
+
+export interface PassengerTrip {
+  stage: "scheduled" | "en_route" | "at_pickup" | "onboard" | "complete" | "no_show";
+  driverName: string; vehicle: string; plate: string;
+  pickupPoint: { lat: number; lng: number } | null;
+  startedAt: string | null;
+  driver: { lat: number; lng: number; heading: number | null; at: string } | null;
+  etaMin: number | null;
 }
 
 /**
