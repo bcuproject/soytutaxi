@@ -122,8 +122,16 @@ export function parsePlace(text: string): string | null {
   const stop = String.raw`(?=\s*(?:[.,;!?]|$|\s(?:en|de|del|para|por|somos|y|con|a las|que|mañana|manana|hoy|el|la)\b))`;
   let m = new RegExp(String.raw`\b((?:hotel|hostel|apart(?:\s*hotel)?|edificio)\s+[\p{L}\d'&-]+(?:\s+[\p{L}\d'&-]+){0,4}?)` + stop, "iu").exec(text);
   if (m) return m[1].replace(/\s+/g, " ").trim().replace(/\b\p{L}/gu, (c) => c.toUpperCase()).slice(0, 120);
-  m = /\b(?:hasta|hacia|a|en|para|desde)\s+((?:av\.?|avenida|calle)\s+)?((?:\p{Lu}[\p{L}.']+)(?:\s+\p{Lu}[\p{L}.']+){0,3})\s+(\d{2,5})\b/u.exec(text);
-  if (m && !/^(EZE|AEP|AR|LA)$/i.test(m[2])) return `${m[1] ?? ""}${m[2]} ${m[3]}`.trim().slice(0, 120);
+  // "hasta Honduras 5600", "hasta la calle Gorriti al 4300", "a la avenida Santa Fe al 3200", "en Av. Callao 1234".
+  // After "calle"/"avenida" the name may be lower case (voice transcripts); "al 4300" is how Argentines say the block.
+  m = /\b(?:[Hh]asta|[Hh]acia|[Aa]|[Ee]n|[Pp]ara|[Dd]esde|[Pp]or)\s+(?:la\s+|el\s+)?(?:([Aa]v\.?|[Aa]venida|[Cc]alle|[Pp]asaje)\s+([\p{L}.']+(?:\s+[\p{L}.']+){0,3}?)|((?:\p{Lu}[\p{L}.']+)(?:\s+\p{Lu}[\p{L}.']+){0,3}))\s+(?:al\s+|n(?:ro|°|º|umero)?\.?\s*)?(\d{2,5})\b(?![:.]\d|\s*(?:hs|h|horas|am|pm|a\.m|p\.m)\b)/u.exec(text);
+  if (m) {
+    const kind = (m[1] ?? "").toLowerCase();
+    const name = (m[2] ?? m[3]).replace(/\b\p{L}/gu, (c) => c.toUpperCase());
+    if (!/^(EZE|AEP|AR|LA|Las|La|El|Ezeiza|Aeroparque)$/i.test(name) && !/^(aeropuerto|vuelo)\b/i.test(name)) {
+      return `${kind.startsWith("av") ? "Av. " : ""}${name} ${m[4]}`.trim().slice(0, 120);
+    }
+  }
   return null;
 }
 

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { parseFlight, wordsToDigits } from "@shared/whatsapp/parse.ts";
+import { parseFlight, parsePlace, wordsToDigits } from "@shared/whatsapp/parse.ts";
 import { MemoryStore } from "@shared/api/memoryStore.ts";
 import type { Extractor } from "@shared/whatsapp/ai.ts";
 import { handleMessage, type ConversationState, type EngineDeps } from "@shared/whatsapp/engine.ts";
@@ -68,4 +68,12 @@ it("voice notes without the AI: spoken time, hotel, people and bags; a fresh req
   await say("Quiero reservar un taxi desde el aeropuerto de Ezeiza hasta el hotel Alvear Palace mañana a las tres de la tarde.");
   expect(conv.draft).toMatchObject({ direction: "from_airport", airport: "EZE", placeText: "Hotel Alvear Palace", time: "15:00" });
   expect(conv.draft.passengers).toBeUndefined();                              // the old trip's details are gone
+});
+
+it("addresses as Argentines say them in voice notes (30/11 20:42)", () => {
+  expect(parsePlace("Buenas, necesito un traslado desde Ezeiza hasta la calle Gorriti al 4300 en Palermo.")).toBe("Gorriti 4300");
+  expect(parsePlace("a la avenida santa fe al 3200")).toBe("Av. Santa Fe 3200");
+  expect(parsePlace("hasta Honduras 5600 en Palermo")).toBe("Honduras 5600");
+  expect(parsePlace("hasta el hotel familiar Gorriti. Somos dos")).toBe("Hotel Familiar Gorriti");
+  for (const t of ["llego a las 6 en Ezeiza", "somos 2 en el vuelo AR 1393", "desde Ezeiza a Palermo", "a las 16 horas", "Llego a Ezeiza mañana 10:30 en el AR1303", "llego a Ezeiza 10:30", "a Aeroparque 18 hs"]) expect([t, parsePlace(t)]).toEqual([t, null]);
 });
