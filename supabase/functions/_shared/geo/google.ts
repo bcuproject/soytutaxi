@@ -6,7 +6,12 @@ import { computeQuote } from "../domain/quote.ts";
 import { zonesContaining } from "../domain/geo.ts";
 import type { JourneyInput, OperatorConfig } from "../domain/types.ts";
 
-export interface GeoPlace { label: string; lat: number; lng: number }
+export interface GeoPlace {
+  label: string; lat: number; lng: number;
+  /** Google only knows this place with ANOTHER house number than the one said ("Gorriti 359" → Espacio Gorriti, Gorriti 3914):
+   *  never used silently, only offered as "¿Quisiste decir …?". */
+  differs?: boolean;
+}
 export interface Geocoder { find(text: string): Promise<GeoPlace | null> }
 
 // deno-lint-ignore no-explicit-any
@@ -40,6 +45,17 @@ export function isPrecise(q: string, top: Any): boolean {
   return isPoi || hasDoor;
 }
 
+/** The house number in what was said ("Gorriti 3944, Palermo" → "3944"), or null. */
+export function doorOf(q: string): string | null {
+  if (/\by\b|\besquina\b|\s&\s/i.test(q)) return null;
+  return (String(q).match(/\b(\d{1,5})\b/) ?? [])[1] ?? null;
+}
+
+/** Does Google's address carry that exact house number? ("Gorriti 3944, C1172 CABA" has 3944; "Gorriti 3914" doesn't.) */
+export function hasDoor(addr: string, door: string): boolean {
+  return new RegExp(`(^|[^\\d])${door}([^\\d]|$)`).test(String(addr ?? "").replace(/\b[A-Z]\d{4}[A-Z]{0,3}\b/g, " "));
+}
+
 /** "Hotel Alvear, Av. Alvear 1891, C1129 CABA, Argentina" without repeating the name. */
 export function placeLabel(name: string, addr: string): string {
   const tidy = (x: string) => String(x ?? "").replace(/\s+/g, " ").replace(/\s*,\s*/g, ", ").trim().replace(/^,+|,+$/g, "").trim();
@@ -50,6 +66,14 @@ export function placeLabel(name: string, addr: string): string {
 }
 
 export function googleGeocoder(key: string, fetchImpl: typeof fetch = fetch): Geocoder {
+  let warned = "";
+  function warn(what: string, status: string, msg?: string) {
+    // REQUEST_DENIED usually means that API isn't switched on for the key in Google Cloud: say so once per run.
+    if (warned !== `${what}:${status}`) {
+      warned = `${what}:${status}`;
+      console.warn(`google ${what}: ${status}${msg ? ` (${String(msg).slice(0, 160)})` : ""}`);
+    }
+  }
   async function places(q: string): Promise<GeoPlace | null> {
     const r = await fetchImpl("https://places.googleapis.com/v1/places:searchText", {
       method: "POST",
@@ -57,9 +81,21 @@ export function googleGeocoder(key: string, fetchImpl: typeof fetch = fetch): Ge
       body: JSON.stringify({ textQuery: q, regionCode: "ar", languageCode: "es", maxResultCount: 5, locationBias: { circle: { center: BA, radius: 50_000 } } }),
       signal: AbortSignal.timeout(6000),
     }).catch(() => null);
+    if (r && !r.ok) warn("places", String(r.status), await r.text().catch(() => ""));
     const j = r?.ok ? await r.json().catch(() => null) : null;
-    const p = (j?.places ?? []).find((x: Any) => (x.types ?? []).some((t: string) => PLACE_TYPES.includes(t)) && x.location);
-    return p ? { label: placeLabel(p.displayName?.text ?? "", p.formattedAddress ?? ""), lat: p.location.latitude, lng: p.location.longitude } : null;
+    const list: Any[] = (j?.places ?? []).filter((x: Any) => x.location);
+    const door = doorOf(q);
+    const tidy = (p: Any, differs = false): GeoPlace => ({ label: placeLabel(p.displayName?.text ?? "", p.formattedAddress ?? ""),
+      lat: p.location.latitude, lng: p.location.longitude, ...(differs ? { differs: true } : {}) });
+    if (door) {
+      // An address with a house number: only a hit at THAT number counts (a building, hotel or the address itself).
+      const same = list.find((x) => hasDoor(x.formattedAddress ?? "", door));
+      if (same) return tidy(same);
+      const other = list.find((x) => (x.types ?? []).some((t: string) => PLACE_TYPES.includes(t)));
+      return other ? tidy(other, true) : null;
+    }
+    const p = list.find((x: Any) => (x.types ?? []).some((t: string) => PLACE_TYPES.includes(t)));
+    return p ? tidy(p) : null;
   }
   async function geocode(q: string): Promise<GeoPlace | null> {
     const u = new URL("https://maps.googleapis.com/maps/api/geocode/json");
@@ -70,6 +106,8 @@ export function googleGeocoder(key: string, fetchImpl: typeof fetch = fetch): Ge
     u.searchParams.set("key", key);
     const r = await fetchImpl(u, { signal: AbortSignal.timeout(6000) }).catch(() => null);
     const j = r?.ok ? await r.json().catch(() => null) : null;
+    if (!r?.ok) warn("geocode", String(r?.status ?? "no answer"));
+    else if (j?.status && j.status !== "OK" && j.status !== "ZERO_RESULTS") warn("geocode", j.status, j.error_message);
     const top = j?.results?.[0];
     if (!top || !isPrecise(q, top)) return null;
     return { label: placeLabel("", top.formatted_address), lat: top.geometry.location.lat, lng: top.geometry.location.lng };
@@ -82,6 +120,8 @@ export function googleGeocoder(key: string, fetchImpl: typeof fetch = fetch): Ge
         const p = await places(q);
         if (p) return p;
       }
+      // Addresses: Geocoding first; if it can't place the door (or is switched off for the key), Places — which only
+      // counts a hit at the same house number, else offers its best guess as "differs".
       return (await geocode(q)) ?? (looksLikePlace(q) ? null : await places(q));
     },
   };
@@ -96,6 +136,8 @@ export interface PlacedQuote {
   zoneChangedTo: string | null;
   /** Google found it, but outside every zone we serve. */
   outsideZones: boolean;
+  /** Not found as said, but Google has this place with another house number: ask "¿Quisiste decir …?". */
+  suggestion?: string | null;
 }
 
 /**
@@ -109,7 +151,11 @@ export async function quoteWithPlace(input: JourneyInput, cfg: OperatorConfig, o
   if (!geo || !input.place?.text) return { result: plain(), found: null, zoneChangedTo: null, outsideZones: false };
   // A zone name helps Google with short addresses ("Honduras 5600" → in Palermo).
   const query = zoneName && !new RegExp(zoneName.split(/[ /(]/)[0], "i").test(input.place.text) ? `${input.place.text}, ${zoneName}` : input.place.text;
-  const found = await geo.find(query).catch(() => null) ?? (query !== input.place.text ? await geo.find(input.place.text).catch(() => null) : null);
+  let found = await geo.find(query).catch(() => null) ?? (query !== input.place.text ? await geo.find(input.place.text).catch(() => null) : null);
+  if (found?.differs) {      // never swap the house number silently
+    return { result: plain(), found: null, zoneChangedTo: null, outsideZones: false, suggestion: found.label };
+  }
+  found = found ?? null;
   if (!found) return { result: plain(), found: null, zoneChangedTo: null, outsideZones: false };
   const at = { ...input, place: { text: found.label, lat: found.lat, lng: found.lng } };
   let result = computeQuote(at, cfg, opts);

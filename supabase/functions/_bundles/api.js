@@ -317,18 +317,25 @@ function looksLikePlace(q) {
 function isPrecise(q, top) {
   const types = top?.types ?? [];
   const comps = top?.address_components ?? [];
-  const hasDoor = comps.some((c) => (c.types ?? []).includes("street_number"));
+  const hasDoor2 = comps.some((c) => (c.types ?? []).includes("street_number"));
   const isPoi = types.some((t) => POI_TYPES.includes(t));
   if (/\d/.test(q) && !/\by\b|\besquina\b|\s&\s/i.test(q)) {
-    if (!hasDoor && !isPoi) return false;
+    if (!hasDoor2 && !isPoi) return false;
     const want = (q.match(/\b(\d{1,5})\b/) ?? [])[1];
     const got = comps.find((c) => (c.types ?? []).includes("street_number"))?.long_name;
-    if (hasDoor && want && got && !String(got).split(/\D+/).includes(want) && !isPoi) return false;
+    if (hasDoor2 && want && got && !String(got).split(/\D+/).includes(want) && !isPoi) return false;
     return true;
   }
-  if (/\by\b|\besquina\b|\s&\s/i.test(q)) return types.includes("intersection") || hasDoor || isPoi;
+  if (/\by\b|\besquina\b|\s&\s/i.test(q)) return types.includes("intersection") || hasDoor2 || isPoi;
   if (top?.partial_match && !isPoi) return false;
-  return isPoi || hasDoor;
+  return isPoi || hasDoor2;
+}
+function doorOf(q) {
+  if (/\by\b|\besquina\b|\s&\s/i.test(q)) return null;
+  return (String(q).match(/\b(\d{1,5})\b/) ?? [])[1] ?? null;
+}
+function hasDoor(addr, door) {
+  return new RegExp(`(^|[^\\d])${door}([^\\d]|$)`).test(String(addr ?? "").replace(/\b[A-Z]\d{4}[A-Z]{0,3}\b/g, " "));
 }
 function placeLabel(name, addr) {
   const tidy = (x) => String(x ?? "").replace(/\s+/g, " ").replace(/\s*,\s*/g, ", ").trim().replace(/^,+|,+$/g, "").trim();
@@ -338,6 +345,13 @@ function placeLabel(name, addr) {
   return `${n}, ${a}`;
 }
 function googleGeocoder(key2, fetchImpl = fetch) {
+  let warned = "";
+  function warn(what, status2, msg) {
+    if (warned !== `${what}:${status2}`) {
+      warned = `${what}:${status2}`;
+      console.warn(`google ${what}: ${status2}${msg ? ` (${String(msg).slice(0, 160)})` : ""}`);
+    }
+  }
   async function places(q) {
     const r = await fetchImpl("https://places.googleapis.com/v1/places:searchText", {
       method: "POST",
@@ -345,9 +359,24 @@ function googleGeocoder(key2, fetchImpl = fetch) {
       body: JSON.stringify({ textQuery: q, regionCode: "ar", languageCode: "es", maxResultCount: 5, locationBias: { circle: { center: BA, radius: 5e4 } } }),
       signal: AbortSignal.timeout(6e3)
     }).catch(() => null);
+    if (r && !r.ok) warn("places", String(r.status), await r.text().catch(() => ""));
     const j = r?.ok ? await r.json().catch(() => null) : null;
-    const p = (j?.places ?? []).find((x) => (x.types ?? []).some((t) => PLACE_TYPES.includes(t)) && x.location);
-    return p ? { label: placeLabel(p.displayName?.text ?? "", p.formattedAddress ?? ""), lat: p.location.latitude, lng: p.location.longitude } : null;
+    const list = (j?.places ?? []).filter((x) => x.location);
+    const door = doorOf(q);
+    const tidy = (p2, differs = false) => ({
+      label: placeLabel(p2.displayName?.text ?? "", p2.formattedAddress ?? ""),
+      lat: p2.location.latitude,
+      lng: p2.location.longitude,
+      ...differs ? { differs: true } : {}
+    });
+    if (door) {
+      const same = list.find((x) => hasDoor(x.formattedAddress ?? "", door));
+      if (same) return tidy(same);
+      const other = list.find((x) => (x.types ?? []).some((t) => PLACE_TYPES.includes(t)));
+      return other ? tidy(other, true) : null;
+    }
+    const p = list.find((x) => (x.types ?? []).some((t) => PLACE_TYPES.includes(t)));
+    return p ? tidy(p) : null;
   }
   async function geocode(q) {
     const u = new URL("https://maps.googleapis.com/maps/api/geocode/json");
@@ -358,6 +387,8 @@ function googleGeocoder(key2, fetchImpl = fetch) {
     u.searchParams.set("key", key2);
     const r = await fetchImpl(u, { signal: AbortSignal.timeout(6e3) }).catch(() => null);
     const j = r?.ok ? await r.json().catch(() => null) : null;
+    if (!r?.ok) warn("geocode", String(r?.status ?? "no answer"));
+    else if (j?.status && j.status !== "OK" && j.status !== "ZERO_RESULTS") warn("geocode", j.status, j.error_message);
     const top = j?.results?.[0];
     if (!top || !isPrecise(q, top)) return null;
     return { label: placeLabel("", top.formatted_address), lat: top.geometry.location.lat, lng: top.geometry.location.lng };
@@ -378,7 +409,11 @@ async function quoteWithPlace(input, cfg, opts, geo2, zoneName, keepZone = false
   const plain = () => computeQuote(input, cfg, opts);
   if (!geo2 || !input.place?.text) return { result: plain(), found: null, zoneChangedTo: null, outsideZones: false };
   const query = zoneName && !new RegExp(zoneName.split(/[ /(]/)[0], "i").test(input.place.text) ? `${input.place.text}, ${zoneName}` : input.place.text;
-  const found = await geo2.find(query).catch(() => null) ?? (query !== input.place.text ? await geo2.find(input.place.text).catch(() => null) : null);
+  let found = await geo2.find(query).catch(() => null) ?? (query !== input.place.text ? await geo2.find(input.place.text).catch(() => null) : null);
+  if (found?.differs) {
+    return { result: plain(), found: null, zoneChangedTo: null, outsideZones: false, suggestion: found.label };
+  }
+  found = found ?? null;
   if (!found) return { result: plain(), found: null, zoneChangedTo: null, outsideZones: false };
   const at = { ...input, place: { text: found.label, lat: found.lat, lng: found.lng } };
   let result = computeQuote(at, cfg, opts);

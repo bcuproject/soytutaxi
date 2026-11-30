@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { googleGeocoder, isPrecise, looksLikePlace, placeLabel, quoteWithPlace, type Geocoder } from "@shared/geo/google.ts";
+import { doorOf, googleGeocoder, hasDoor, isPrecise, looksLikePlace, placeLabel, quoteWithPlace, type Geocoder } from "@shared/geo/google.ts";
 import { localWallToUtc, parseBoardAs, parseFlightAs } from "@shared/flights/aviationstack.ts";
 import { demoOperatorConfig } from "@shared/domain/fixtures.ts";
 import { MemoryStore } from "@shared/api/memoryStore.ts";
@@ -44,6 +44,36 @@ describe("Google address check", () => {
     expect(await g.find("Honduras 5600")).toMatchObject({ label: "Honduras 5600, C1414 CABA", lng: -58.433 });
     expect(calls[1]).toContain("geocode/json");
     expect(calls[1]).toContain("key=K");
+  });
+
+  it("never swaps the house number: Gorriti 359 isn't Espacio Gorriti (3914); Gorriti 3944 finds the hotel at 3944", async () => {
+    expect(doorOf("Gorriti 3944, Palermo")).toBe("3944");
+    expect(doorOf("Honduras y Fitz Roy")).toBeNull();
+    expect(hasDoor("Hotel Familiar Gorriti, Gorriti 3944, C1172ACL CABA", "3944")).toBe(true);
+    expect(hasDoor("Espacio Gorriti, Gorriti 3914, C1172ACL CABA", "359")).toBe(false);
+    expect(hasDoor("Gorriti 3944, C1172ACL CABA", "1172")).toBe(false);          // the postcode isn't a door
+    const placesOnly = (places: unknown[]) => (async (url: string | URL) => {
+      if (String(url).includes("geocode/json")) return new Response(JSON.stringify({ status: "REQUEST_DENIED", error_message: "API not enabled", results: [] }));
+      return new Response(JSON.stringify({ places }));
+    }) as typeof fetch;
+    const hotel = { displayName: { text: "Hotel Familiar Gorriti" }, formattedAddress: "Gorriti 3944, C1172ACL Cdad. Autónoma de Buenos Aires, Argentina",
+      location: { latitude: -34.5954, longitude: -58.4204 }, types: ["lodging"] };
+    const espacio = { displayName: { text: "Espacio Gorriti" }, formattedAddress: "Gorriti 3914, C1172ACL Cdad. Autónoma de Buenos Aires, Argentina",
+      location: { latitude: -34.5955, longitude: -58.4200 }, types: ["event_venue", "establishment"] };
+    const premise = { displayName: { text: "" }, formattedAddress: "Gorriti 3944, C1172ACL Cdad. Autónoma de Buenos Aires, Argentina",
+      location: { latitude: -34.5954, longitude: -58.4204 }, types: ["premise"] };
+    // Geocoding switched off for the key: Places still places the address, at the same number.
+    expect(await googleGeocoder("K", placesOnly([espacio, hotel])).find("Gorriti 3944, Palermo")).toMatchObject({ label: "Hotel Familiar Gorriti, Gorriti 3944, C1172ACL Cdad. Autónoma de Buenos Aires" });
+    expect(await googleGeocoder("K", placesOnly([premise])).find("Gorriti 3944, Palermo")).toMatchObject({ lat: -34.5954 });
+    expect((await googleGeocoder("K", placesOnly([premise])).find("Gorriti 3944, Palermo"))?.differs).toBeUndefined();
+    // Only another number known: offered, flagged, never used as the address.
+    expect(await googleGeocoder("K", placesOnly([espacio])).find("Gorriti 359, Palermo")).toMatchObject({ differs: true });
+    const asked = await quoteWithPlace(trip({ place: { text: "Gorriti 359" } }), cfg, { now: NOW },
+      { async find() { return { label: "Espacio Gorriti, Gorriti 3914, CABA", lat: -34.59, lng: -58.42, differs: true }; } }, "Palermo");
+    expect(asked.found).toBeNull();
+    expect(asked.suggestion).toBe("Espacio Gorriti, Gorriti 3914, CABA");
+    if (asked.result.kind === "invalid") throw new Error();
+    expect(asked.result.journey.pickup.label).toBe("Gorriti 359");      // the quote keeps what was said until they confirm
   });
 
   it("saves the exact point; moves to the right zone; never blocks when outside our zones", async () => {
