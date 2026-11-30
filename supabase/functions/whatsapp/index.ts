@@ -219,6 +219,8 @@ const deps: ServiceDeps = {
       : undefined;
   },
   geocoder: () => geocoderNow(),
+  // The SoyTuTaxi banner on top of the booking summary (WA_REVIEW_IMAGE to use another; "off" for none).
+  reviewImage: env("WA_REVIEW_IMAGE") === "off" ? null : env("WA_REVIEW_IMAGE") || "https://raw.githubusercontent.com/bcuproject/soytutaxi/main/public/wa-header.png",
   // Voice notes on either number: same WhatsApp token downloads them; Fish Audio turns them into text.
   async transcribe(mediaId: string) {
     const wa = sec("WHATSAPP_ACCESS_TOKEN"), fish = sec("FISH_AUDIO_API_KEY");

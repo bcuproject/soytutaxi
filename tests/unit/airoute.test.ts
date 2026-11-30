@@ -27,3 +27,42 @@ describe("AI key: provider picked from the key, so only AI_API_KEY is needed", (
     expect(seen[0]).toEqual({ url: "https://api.openai.com/v1/chat/completions", auth: "Bearer sk-proj-abc", model: "gpt-4o-mini" });
   });
 });
+
+import { toGraphPayload } from "@shared/whatsapp/meta.ts";
+describe("booking summary card", () => {
+  it("sends the banner as the message picture, with the footer and the buttons", () => {
+    const p = toGraphPayload("5491100000000", { type: "buttons", text: "🚕 *SoyTuTaxi — Resumen de tu reserva*", footer: "SoyTuTaxi — Siempre a tu lado",
+      headerImage: "https://raw.githubusercontent.com/bcuproject/soytutaxi/main/public/wa-header.png", buttons: [{ id: "review:confirm", title: "✅ Confirmar" }] }) as Record<string, any>;
+    expect(p.interactive.header).toEqual({ type: "image", image: { link: "https://raw.githubusercontent.com/bcuproject/soytutaxi/main/public/wa-header.png" } });
+    expect(p.interactive.footer).toEqual({ text: "SoyTuTaxi — Siempre a tu lado" });
+    expect(p.interactive.action.buttons[0].reply.id).toBe("review:confirm");
+    const plain = toGraphPayload("5491100000000", { type: "buttons", text: "x", buttons: [{ id: "a", title: "A" }] }) as Record<string, any>;
+    expect(plain.interactive.header).toBeUndefined();
+  });
+});
+
+import { MemoryStore } from "@shared/api/memoryStore.ts";
+import { handleMessage, type ConversationState, type EngineDeps } from "@shared/whatsapp/engine.ts";
+import { previewOf } from "@shared/whatsapp/meta.ts";
+import { demoOperatorConfig } from "@shared/domain/fixtures.ts";
+describe("📅 Fecha y hora on the summary", () => {
+  it("shows the button, and tapping it asks for the date again keeping everything else", async () => {
+    const NOW = new Date("2026-11-27T12:00:00Z"); const cfg = demoOperatorConfig();
+    const deps: EngineDeps = { cfg, now: NOW, store: new MemoryStore(() => NOW), ai: null, statusTokenSecret: "s", publicAppUrl: "https://x.test", bookingsForPhone: async () => [] };
+    let conv: ConversationState = { id: "c1", operatorId: cfg.operatorId, waId: "549110", profileName: "Max", kind: "passenger", locale: "es-AR", step: "carry",
+      draft: { direction: "from_airport", airport: "EZE", zoneCode: "palermo", placeText: "Honduras 5600", date: "2026-11-28", time: "06:00", flight: "AR1393", passengers: 2, largeBags: 2 } };
+    const tap = async (id: string) => {
+      const r = await handleMessage(conv, { id: `w${id}`, from: "549110", timestamp: 0, rawType: "interactive", type: "reply", replyId: id, replyTitle: id } as never, deps);
+      conv = { ...conv, step: r.step, draft: r.draft, locale: r.locale };
+      return r.replies;
+    };
+    const review = await tap("carry:1");
+    const card = review.at(-1)!;
+    expect(card.type === "buttons" && card.buttons.map((b) => b.title)).toEqual(["✅ Confirmar", "📅 Fecha y hora", "✏️ Cambiar"]);
+    expect(previewOf(card)).toContain("Escribí *staff*");
+    const next = (await tap("change:when")).map(previewOf).join("\n");
+    expect(next).toContain("¿Qué día llegás?");
+    expect(conv.draft.date).toBeUndefined();
+    expect(conv.draft).toMatchObject({ placeText: "Honduras 5600", flight: "AR1393", passengers: 2 });
+  });
+});

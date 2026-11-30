@@ -104,7 +104,7 @@ describe("WhatsApp webhook → booking (database)", () => {
     expect(lastText() || JSON.stringify(sent.at(-1)!.m)).toContain("Recoleta");          // asks for the address
     await say("Av. Alvear 1891");
     const review = sent.at(-1)!.m as Extract<Outbound, { type: "buttons" }>;
-    expect(review.text).toContain("Revisá tu viaje");
+    expect(review.text).toContain("Resumen de tu reserva");
     await tap("review:confirm");
     await tap("name:profile");
     await tap("pay:pay_on_pickup_cash");

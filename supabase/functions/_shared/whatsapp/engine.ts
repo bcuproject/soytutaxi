@@ -90,6 +90,8 @@ const POINT_RE = /\b(?:punto|point)\s+([a-z0-9]{6,24})\b/i;
 
 export interface EngineDeps {
   cfg: OperatorConfig;
+  /** Picture on top of the booking summary (public https PNG/JPG). Absent: no picture. */
+  reviewImage?: string | null;
   now: Date;
   store: Store;
   ai?: Extractor | null;
@@ -886,20 +888,32 @@ class Turn {
     const cfg = this.deps.cfg;
     const zone = cfg.zones.find((z) => z.code === d.zoneCode)?.name ?? "";
     const typed = d.geoLabel ?? d.placeText ?? "";
-    const place = `${typed}${zone && !typed.includes(zone) ? ` (${zone})` : ""}`;
-    const route = d.direction === "from_airport" ? this.t("routeFrom", { airport: d.airport!, place }) : this.t("routeTo", { airport: d.airport!, place });
+    // ✅ when Google confirmed the address (or the passenger shared their location), as on the 247 CarZ summary.
+    const checked = !!d.geoLabel || d.lat != null;
+    const place = `${typed}${zone && !typed.includes(zone) ? ` (${zone})` : ""} ${checked ? "✅" : this.t("unverified")}`;
+    const ap = cfg.airports.find((a) => a.iata === d.airport);
+    const airport = `${ap?.name ?? d.airport} (${d.airport}) ✅`;
+    const [from, to] = d.direction === "from_airport" ? [airport, place] : [place, airport];
+    const modes = cfg.policy.config.allowed_payment_modes
+      .filter((m) => ["prepaid", "pay_on_pickup_cash", "pay_on_pickup_card"].includes(m))
+      .map((m) => this.t(`payMode_${m}` as Parameters<typeof say>[1]));
+    const pay = modes.length ? this.t("reviewPay", { modes: modes.join(this.t("reviewPayOr")) }) : "";
     const mins = Math.max(1, Math.round((new Date(d.quoteExpiresAt!).getTime() - this.deps.now.getTime()) / 60000));
+    const brand = cfg.name || "SoyTuTaxi";
     this.step = "review";
     this.replies.push({
       type: "buttons",
+      ...(this.deps.reviewImage ? { headerImage: this.deps.reviewImage } : {}),
       text: this.t("review", {
-        route, when: this.when(d.pickupAt!),
-        flight: d.flight ? `✈️ ${d.flight} · ${d.time}\n` : "",
-        people: this.t("people", { pax: d.passengers!, bags: d.largeBags!, carry: d.carryOn! }),
+        brand, from, to, when: this.when(d.pickupAt!),
+        flight: d.flight ? this.t("reviewFlight", { flight: d.flight, time: d.time! }) : "",
+        people: this.t("reviewPeople", { pax: d.passengers!, bags: d.largeBags!, carry: d.carryOn! }),
         vehicle: this.vehicleLabel(d.vehicleClass!), price: formatMoney(d.fare!.total, d.fare!.currency, this.locale),
-        demo: d.fare!.demo ? this.t("demo") : "", mins,
-      }) + (d.buffer ? this.t("pickupNote", { buffer: d.buffer }) : ""),
-      buttons: [{ id: "review:confirm", title: this.t("btnConfirm") }, { id: "review:change", title: this.t("btnChange") }, { id: "review:staff", title: this.t("btnStaff") }],
+        demo: d.fare!.demo ? this.t("demo") : "", mins, pay,
+      }) + (d.buffer ? this.t("pickupNote", { buffer: d.buffer }) : "") + this.t("reviewStaff"),
+      footer: this.t("reviewFooter", { brand }),
+      // WhatsApp allows 3 buttons: 📅 opens the date & time picker straight away; a person is one word away ("staff").
+      buttons: [{ id: "review:confirm", title: this.t("btnConfirm") }, { id: "change:when", title: this.t("btnWhen") }, { id: "review:change", title: this.t("btnChange") }],
     });
   }
 
