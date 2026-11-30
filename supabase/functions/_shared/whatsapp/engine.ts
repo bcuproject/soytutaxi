@@ -910,9 +910,10 @@ class Turn {
         people: this.t("reviewPeople", { pax: d.passengers!, bags: d.largeBags!, carry: d.carryOn! }),
         vehicle: this.vehicleLabel(d.vehicleClass!), price: formatMoney(d.fare!.total, d.fare!.currency, this.locale),
         demo: d.fare!.demo ? this.t("demo") : "", mins, pay,
-      }) + (d.buffer ? this.t("pickupNote", { buffer: d.buffer }) : ""),
+      }) + (d.buffer ? this.t("pickupNote", { buffer: d.buffer }) : "") + this.t("reviewStaff"),
       footer: this.t("reviewFooter", { brand }),
-      buttons: [{ id: "review:confirm", title: this.t("btnConfirm") }, { id: "review:change", title: this.t("btnChange") }, { id: "review:staff", title: this.t("btnStaff") }],
+      // WhatsApp allows 3 buttons: 📅 opens the date & time picker straight away; a person is one word away ("staff").
+      buttons: [{ id: "review:confirm", title: this.t("btnConfirm") }, { id: "change:when", title: this.t("btnWhen") }, { id: "review:change", title: this.t("btnChange") }],
     });
   }
 

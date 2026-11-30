@@ -2580,6 +2580,8 @@ var es = {
   btnConfirm: "\u2705 Confirmar",
   btnChange: "\u270F\uFE0F Cambiar",
   btnStaff: "\u{1F464} Staff",
+  btnWhen: "\u{1F4C5} Fecha y hora",
+  reviewStaff: "\n_\xBFQuer\xE9s hablar con una persona? Escrib\xED *staff*._",
   askChange: "\xBFQu\xE9 quer\xE9s cambiar?",
   changeButton: "Cambiar",
   chRoute: "Recorrido",
@@ -2775,6 +2777,8 @@ Or tap a button (or type *1* book \xB7 *2* my booking \xB7 *3* talk to a person)
   btnConfirm: "\u2705 Confirm",
   btnChange: "\u270F\uFE0F Change",
   btnStaff: "\u{1F464} Staff",
+  btnWhen: "\u{1F4C5} Date & time",
+  reviewStaff: "\n_To talk to a person, type *staff*._",
   askChange: "What would you like to change?",
   changeButton: "Change",
   chRoute: "Route",
@@ -4325,9 +4329,10 @@ ${this.t("flowHint")}`,
         demo: d.fare.demo ? this.t("demo") : "",
         mins,
         pay
-      }) + (d.buffer ? this.t("pickupNote", { buffer: d.buffer }) : ""),
+      }) + (d.buffer ? this.t("pickupNote", { buffer: d.buffer }) : "") + this.t("reviewStaff"),
       footer: this.t("reviewFooter", { brand }),
-      buttons: [{ id: "review:confirm", title: this.t("btnConfirm") }, { id: "review:change", title: this.t("btnChange") }, { id: "review:staff", title: this.t("btnStaff") }]
+      // WhatsApp allows 3 buttons: 📅 opens the date & time picker straight away; a person is one word away ("staff").
+      buttons: [{ id: "review:confirm", title: this.t("btnConfirm") }, { id: "change:when", title: this.t("btnWhen") }, { id: "review:change", title: this.t("btnChange") }]
     });
   }
   // ------------------------------------------------------------------------------- booking
