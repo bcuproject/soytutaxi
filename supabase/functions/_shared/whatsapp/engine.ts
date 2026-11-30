@@ -290,7 +290,9 @@ class Turn {
 
     // Free text
     const extracted = await this.understand();
-    if (extracted.language && ["menu", "done"].includes(this.step) && !this.hasAnyField()) this.locale = extracted.language;
+    // Reply in the passenger's language: at the start, or whenever they write/speak a full sentence in the other one.
+    if (extracted.language && ((["menu", "done"].includes(this.step) && !this.hasAnyField())
+      || this.text.split(/\s+/).filter(Boolean).length >= 6)) this.locale = extracted.language;
     const stepBefore = this.step;
     const captured = this.applyStepText(extracted);
     // Typed answers to the last two questions (name, payment) carry on with the booking, like the buttons do.
@@ -500,7 +502,8 @@ class Turn {
     const cfg = this.deps.cfg;
     const e = extractAll(this.text, cfg.zones, this.today, this.locale);
     const words = this.text.split(/\s+/).filter(Boolean).length;
-    const useAi = this.deps.ai && words >= 4 && !["name", "address", "time", "flight"].includes(this.step);
+    const useAi = this.deps.ai && words >= 4 && !["name", "address", "time"].includes(this.step)
+      && !(this.step === "flight" && parseFlight(this.text, true));
     if (!useAi) return e;
     const weekday = new Intl.DateTimeFormat("en-US", { timeZone: cfg.timezone, weekday: "long" }).format(this.deps.now);
     const ai = await this.deps.ai!.extract(this.text, {
@@ -554,9 +557,13 @@ class Turn {
         return false;
       }
       case "flight": {
-        const f = parseFlight(t);
+        const f = parseFlight(t, true) ?? e.flight ?? null;
         if (f) { this.draft.flight = f; this.clearQuote(); return true; }
-        this.textOut(this.t("badFlight"));
+        // A voice note or message with other trip details (a new request, the time, the hotel…) isn't a wrong
+        // flight number: take those details and ask for the flight again, without the "not valid" warning.
+        const other = e.direction || e.airport || e.zoneCode || e.placeText || e.date || e.time
+          || e.passengers !== undefined || e.largeBags !== undefined || e.carryOn !== undefined || e.wantsStaff;
+        if (!other) this.textOut(this.t("badFlight"));
         return false;
       }
       case "date": case "date_pick": {
