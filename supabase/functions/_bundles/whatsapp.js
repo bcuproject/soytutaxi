@@ -498,12 +498,16 @@ function makeExtractor(cfg, fetchImpl = fetch) {
             messages: [{ role: "system", content: system }, { role: "user", content: text.slice(0, 800) }]
           })
         });
-        if (!r.ok) return null;
+        if (!r.ok) {
+          console.warn(`ai extract: HTTP ${r.status} ${(await r.text().catch(() => "")).slice(0, 160)}`);
+          return null;
+        }
         const j = await r.json();
         const raw = String(j?.choices?.[0]?.message?.content ?? "").replace(/^```(?:json)?|```$/g, "").trim();
         const obj = JSON.parse(raw);
         return obj && typeof obj === "object" ? obj : null;
-      } catch {
+      } catch (err) {
+        console.warn(`ai extract failed: ${err?.name ?? "error"}`);
         return null;
       } finally {
         clearTimeout(timer);
@@ -2944,17 +2948,84 @@ function parseDate(text, today, locale) {
   return null;
 }
 function parseTime(text) {
-  const t = strip(text);
+  const t = clockWords(strip(text));
   let m = /\b([01]?\d|2[0-3])[:.h]([0-5]\d)\s*(am|pm|a\.?m\.?|p\.?m\.?)?\b/.exec(t);
   if (m) return fmt2(+m[1], +m[2], m[3]);
   m = /\b(1[0-2]|0?[1-9])\s*(am|pm|a\.m\.|p\.m\.)\b/.exec(t);
   if (m) return fmt2(+m[1], 0, m[2]);
-  m = /\b([01]?\d|2[0-3])\s*(?:hs|hrs|h)\b/.exec(t);
+  m = /\b([01]?\d|2[0-3])\s*(?:hs|hrs|h|horas)\b/.exec(t);
   if (m) return fmt2(+m[1], 0);
   m = /\ba las\s+([01]?\d|2[0-3])\b/.exec(t);
   if (m) return fmt2(+m[1], 0);
   m = /^\s*([01]?\d|2[0-3])\s*$/.exec(t);
   if (m) return fmt2(+m[1], 0);
+  return null;
+}
+var HOURS = {
+  una: 1,
+  uno: 1,
+  dos: 2,
+  tres: 3,
+  cuatro: 4,
+  cinco: 5,
+  seis: 6,
+  siete: 7,
+  ocho: 8,
+  nueve: 9,
+  diez: 10,
+  once: 11,
+  doce: 12,
+  trece: 13,
+  catorce: 14,
+  quince: 15,
+  dieciseis: 16,
+  diecisiete: 17,
+  dieciocho: 18,
+  diecinueve: 19,
+  veinte: 20,
+  veintiuna: 21,
+  veintiuno: 21,
+  veintidos: 22,
+  veintitres: 23
+};
+var MINUTES = {
+  "y media": 30,
+  "y cuarto": 15,
+  "menos cuarto": -15,
+  "y diez": 10,
+  "y veinte": 20,
+  "y cinco": 5,
+  "y quince": 15,
+  "y cuarenta": 40,
+  "y cuarenta y cinco": 45,
+  "menos diez": -10,
+  "menos cinco": -5
+};
+function clockWords(t) {
+  const hourWord = Object.keys(HOURS).sort((x, y) => y.length - x.length).join("|");
+  const minWord = Object.keys(MINUTES).sort((x, y) => y.length - x.length).join("|");
+  const re = new RegExp(`\\ba (?:las|la)\\s+(${hourWord}|\\d{1,2})(?:\\s+(${minWord}))?(?:\\s+(?:hs|horas))?(?:\\s+(?:de la|a la|por la)\\s+(manana|madrugada|tarde|noche))?\\b(?![:.]\\d)`, "g");
+  return t.replace(re, (m, h, mins, part) => {
+    let hh = HOURS[h] ?? Number(h);
+    if (!(hh >= 0 && hh <= 23)) return m;
+    if (!mins && !part && /^\d+$/.test(h)) return m;
+    let mm = mins ? MINUTES[mins] : 0;
+    if (part === "tarde" && hh < 12) hh += 12;
+    if (part === "noche" && hh < 12 && hh >= 6) hh += 12;
+    if (part === "noche" && hh === 12) hh = 0;
+    if (mm < 0) {
+      hh = (hh + 23) % 24;
+      mm += 60;
+    }
+    return `a las ${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+  });
+}
+function parsePlace(text) {
+  const stop = String.raw`(?=\s*(?:[.,;!?]|$|\s(?:en|de|del|para|por|somos|y|con|a las|que|mañana|manana|hoy|el|la)\b))`;
+  let m = new RegExp(String.raw`\b((?:hotel|hostel|apart(?:\s*hotel)?|edificio)\s+[\p{L}\d'&-]+(?:\s+[\p{L}\d'&-]+){0,4}?)` + stop, "iu").exec(text);
+  if (m) return m[1].replace(/\s+/g, " ").trim().replace(/\b\p{L}/gu, (c) => c.toUpperCase()).slice(0, 120);
+  m = /\b(?:hasta|hacia|a|en|para|desde)\s+((?:av\.?|avenida|calle)\s+)?((?:\p{Lu}[\p{L}.']+)(?:\s+\p{Lu}[\p{L}.']+){0,3})\s+(\d{2,5})\b/u.exec(text);
+  if (m && !/^(EZE|AEP|AR|LA)$/i.test(m[2])) return `${m[1] ?? ""}${m[2]} ${m[3]}`.trim().slice(0, 120);
   return null;
 }
 function fmt2(h, min, ampm) {
@@ -3237,6 +3308,8 @@ function extractAll(text, zones, today, locale) {
   if (tm && !/^\s*\d{1,2}\s*$/.test(text)) e.time = tm;
   const f = parseFlight2(text);
   if (f) e.flight = f;
+  const place = parsePlace(text);
+  if (place) e.placeText = place;
   const p = parseCount(text, "passengers");
   if (p !== null) e.passengers = p;
   const l = parseCount(text, "large");
@@ -3416,6 +3489,10 @@ var Turn = class {
     }
     const extracted = await this.understand();
     if (extracted.language && (["menu", "done"].includes(this.step) && !this.hasAnyField() || this.text.split(/\s+/).filter(Boolean).length >= 6)) this.locale = extracted.language;
+    if (!["menu", "done", "review", "name", "payment"].includes(this.step) && wantsBooking(this.text) && (extracted.direction || extracted.airport) && (extracted.placeText || extracted.zoneCode || extracted.date || extracted.time)) {
+      this.resetDraft();
+      this.step = "direction";
+    }
     const stepBefore = this.step;
     const captured = this.applyStepText(extracted);
     if (stepBefore === "name" && captured) return this.confirm();
@@ -3693,7 +3770,8 @@ ${lines.join("\n\n")}`);
     if (!e.direction && (ai.direction === "from_airport" || ai.direction === "to_airport")) e.direction = ai.direction;
     if (!e.airport && (ai.airport === "EZE" || ai.airport === "AEP")) e.airport = ai.airport;
     if (!e.zoneCode && ai.zone && cfg.zones.some((z) => z.active && z.code === ai.zone)) e.zoneCode = ai.zone;
-    if (!e.placeText && ai.address && String(ai.address).trim().length >= 3) e.placeText = String(ai.address).trim().slice(0, 200);
+    const aiAddr = ai.address ? String(ai.address).trim() : "";
+    if (aiAddr.length >= 3 && (!e.placeText || aiAddr.length > e.placeText.length && strip(aiAddr).includes(strip(e.placeText)))) e.placeText = aiAddr.slice(0, 200);
     if (!e.date && !e.dateOptions && ai.date && parseDate(String(ai.date), this.today, "es-AR")?.date) e.date = parseDate(String(ai.date), this.today, "es-AR").date;
     if (!e.time && ai.time) {
       const tm = parseTime(String(ai.time));
@@ -3716,7 +3794,7 @@ ${lines.join("\n\n")}`);
     const t = this.text;
     switch (this.step) {
       case "address":
-        if (t.length >= 3 && !e.placeText) {
+        if (t.length >= 3) {
           this.draft.placeText = t.slice(0, 200);
           this.clearQuote();
           return true;
@@ -3952,6 +4030,12 @@ ${lines.join("\n\n")}`);
         d.dateOptions = ok;
         return this.askDatePick();
       }
+    }
+    if (!d.zoneCode && d.placeText && this.deps.geocoder && d.zoneLooked !== d.placeText) {
+      d.zoneLooked = d.placeText;
+      const hit = await this.deps.geocoder.find(d.placeText).catch(() => null);
+      const z = hit && !hit.differs ? zonesContaining(hit.lng, hit.lat, this.deps.cfg.zones.filter((x) => x.active))[0] : void 0;
+      if (z) d.zoneCode = z.code;
     }
     for (const f of FIELD_ORDER) {
       if (f === "flight" && d.direction !== "from_airport") continue;

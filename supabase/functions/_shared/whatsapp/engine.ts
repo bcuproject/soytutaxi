@@ -32,6 +32,8 @@ export interface Draft {
   /** Google confirmed the address (label shown in the review); geoAsked = we already asked again once. */
   geoLabel?: string;
   geoAsked?: boolean;
+  /** The hotel/address was looked up on the map to find its zone (once per address). */
+  zoneLooked?: string;
   date?: string;
   dateOptions?: string[];
   time?: string;
@@ -293,6 +295,13 @@ class Turn {
     // Reply in the passenger's language: at the start, or whenever they write/speak a full sentence in the other one.
     if (extracted.language && ((["menu", "done"].includes(this.step) && !this.hasAnyField())
       || this.text.split(/\s+/).filter(Boolean).length >= 6)) this.locale = extracted.language;
+    // A fresh request in the middle of an old, unfinished booking ("Quiero reservar un taxi desde Ezeiza hasta el
+    // hotel…"): start from it, so nothing from the old draft (another hotel, time or flight) is kept by mistake.
+    if (!["menu", "done", "review", "name", "payment"].includes(this.step) && wantsBooking(this.text)
+        && (extracted.direction || extracted.airport) && (extracted.placeText || extracted.zoneCode || extracted.date || extracted.time)) {
+      this.resetDraft();
+      this.step = "direction";
+    }
     const stepBefore = this.step;
     const captured = this.applyStepText(extracted);
     // Typed answers to the last two questions (name, payment) carry on with the booking, like the buttons do.
@@ -515,7 +524,9 @@ class Turn {
     if (!e.direction && (ai.direction === "from_airport" || ai.direction === "to_airport")) e.direction = ai.direction;
     if (!e.airport && (ai.airport === "EZE" || ai.airport === "AEP")) e.airport = ai.airport;
     if (!e.zoneCode && ai.zone && cfg.zones.some((z) => z.active && z.code === ai.zone)) e.zoneCode = ai.zone;
-    if (!e.placeText && ai.address && String(ai.address).trim().length >= 3) e.placeText = String(ai.address).trim().slice(0, 200);
+    // The AI's address wins when it's the fuller version of what the parser read ("Hotel Fierro, Soler 5862" vs "Hotel Fierro").
+    const aiAddr = ai.address ? String(ai.address).trim() : "";
+    if (aiAddr.length >= 3 && (!e.placeText || (aiAddr.length > e.placeText.length && strip(aiAddr).includes(strip(e.placeText))))) e.placeText = aiAddr.slice(0, 200);
     if (!e.date && !e.dateOptions && ai.date && parseDate(String(ai.date), this.today, "es-AR")?.date) e.date = parseDate(String(ai.date), this.today, "es-AR")!.date;
     if (!e.time && ai.time) { const tm = parseTime(String(ai.time)); if (tm) e.time = tm; }
     if (!e.flight && ai.flight) { const f = parseFlight(String(ai.flight)); if (f) e.flight = f; }
@@ -533,7 +544,7 @@ class Turn {
     const t = this.text;
     switch (this.step) {
       case "address":
-        if (t.length >= 3 && !e.placeText) { this.draft.placeText = t.slice(0, 200); this.clearQuote(); return true; }
+        if (t.length >= 3) { this.draft.placeText = t.slice(0, 200); this.clearQuote(); return true; }
         return false;
       case "name":
         if (t.length >= 2) { this.draft.name = t.slice(0, 120); return true; }
@@ -682,6 +693,14 @@ class Turn {
       if (ok.length === 1) { d.date = ok[0]; delete d.dateOptions; }
       else if (ok.length === 0) { delete d.dateOptions; this.textOut(this.t("badDate")); return this.ask("date"); }
       else { d.dateOptions = ok; return this.askDatePick(); }
+    }
+    // The hotel or address is known but not its zone ("…hasta el hotel familiar Gorriti"): find the zone on the
+    // map instead of asking. Only a place at the same house number counts; otherwise the zone question stays.
+    if (!d.zoneCode && d.placeText && this.deps.geocoder && d.zoneLooked !== d.placeText) {
+      d.zoneLooked = d.placeText;
+      const hit = await this.deps.geocoder.find(d.placeText).catch(() => null);
+      const z = hit && !hit.differs ? zonesContaining(hit.lng, hit.lat, this.deps.cfg.zones.filter((x) => x.active))[0] : undefined;
+      if (z) d.zoneCode = z.code;
     }
     for (const f of FIELD_ORDER) {
       if (f === "flight" && d.direction !== "from_airport") continue;
