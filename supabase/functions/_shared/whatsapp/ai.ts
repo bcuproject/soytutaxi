@@ -33,10 +33,30 @@ export interface AiConfig {
 
 export const LOVABLE_GATEWAY = "https://ai.gateway.lovable.dev/v1";
 
-export function makeExtractor(cfg: AiConfig, fetchImpl: typeof fetch = fetch): Extractor {
-  const base = (cfg.baseUrl || LOVABLE_GATEWAY).replace(/\/$/, "");
+export interface AiRoute { provider: string; base: string; model: string; headers: Record<string, string> }
+
+/** Where a key goes, from what the key looks like, so only AI_API_KEY is needed:
+ *  sk_… Lovable gateway · sk-or-… OpenRouter · sk-… OpenAI · AIza… Google Gemini. AI_BASE_URL / AI_MODEL still override. */
+export function aiRoute(cfg: AiConfig): AiRoute {
+  const key = cfg.apiKey.trim();
+  const auto: [string, string, string] =
+    key.startsWith("sk_") ? ["lovable", LOVABLE_GATEWAY, "google/gemini-3-flash-preview"]
+    : key.startsWith("sk-or-") ? ["openrouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini"]
+    : key.startsWith("sk-") ? ["openai", "https://api.openai.com/v1", "gpt-4o-mini"]
+    : key.startsWith("AIza") ? ["gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"]
+    : ["lovable", LOVABLE_GATEWAY, "google/gemini-3-flash-preview"];
+  const base = (cfg.baseUrl || auto[1]).replace(/\/$/, "");
   const lovable = base.includes("ai.gateway.lovable.dev");
-  const model = cfg.model || (lovable ? "google/gemini-3-flash-preview" : "gpt-4o-mini");
+  const provider = cfg.baseUrl ? (lovable ? "lovable" : new URL(base).hostname) : auto[0];
+  const model = cfg.model || (cfg.baseUrl ? (lovable ? "google/gemini-3-flash-preview" : "gpt-4o-mini") : auto[2]);
+  const headers: Record<string, string> = lovable
+    ? { "Lovable-API-Key": key, "X-Lovable-AIG-SDK": "custom", "Content-Type": "application/json" }
+    : { Authorization: `Bearer ${key}`, "Content-Type": "application/json" };
+  return { provider, base, model, headers };
+}
+
+export function makeExtractor(cfg: AiConfig, fetchImpl: typeof fetch = fetch): Extractor {
+  const { provider, base, model, headers } = aiRoute(cfg);
   return {
     async extract(text, ctx) {
       const system = [
@@ -54,9 +74,7 @@ export function makeExtractor(cfg: AiConfig, fetchImpl: typeof fetch = fetch): E
         const r = await fetchImpl(`${base}/chat/completions`, {
           method: "POST",
           signal: ctrl.signal,
-          headers: lovable
-            ? { "Lovable-API-Key": cfg.apiKey, "X-Lovable-AIG-SDK": "custom", "Content-Type": "application/json" }
-            : { Authorization: `Bearer ${cfg.apiKey}`, "Content-Type": "application/json" },
+          headers,
           body: JSON.stringify({
             model,
             temperature: 0,
@@ -64,13 +82,13 @@ export function makeExtractor(cfg: AiConfig, fetchImpl: typeof fetch = fetch): E
             messages: [{ role: "system", content: system }, { role: "user", content: text.slice(0, 800) }],
           }),
         });
-        if (!r.ok) { console.warn(`ai extract: HTTP ${r.status} ${(await r.text().catch(() => "")).slice(0, 160)}`); return null; }
+        if (!r.ok) { console.warn(`ai extract (${provider} ${model}): HTTP ${r.status} ${(await r.text().catch(() => "")).slice(0, 160)}`); return null; }
         const j = await r.json();
         const raw = String(j?.choices?.[0]?.message?.content ?? "").replace(/^```(?:json)?|```$/g, "").trim();
         const obj = JSON.parse(raw);
         return obj && typeof obj === "object" ? (obj as AiFields) : null;
       } catch (err) {
-        console.warn(`ai extract failed: ${(err as Error)?.name ?? "error"}`);
+        console.warn(`ai extract (${provider} ${model}) failed: ${(err as Error)?.name ?? "error"}`);
         return null;   // never block the chat on AI
       } finally {
         clearTimeout(timer);
@@ -123,9 +141,7 @@ CUSTOMER: ${JSON.stringify(i.customer)}`;
 }
 
 export function makeAssistant(cfg: AiConfig, fetchImpl: typeof fetch = fetch): Assistant {
-  const base = (cfg.baseUrl || LOVABLE_GATEWAY).replace(/\/$/, "");
-  const lovable = base.includes("ai.gateway.lovable.dev");
-  const model = cfg.model || (lovable ? "google/gemini-3-flash-preview" : "gpt-4o-mini");
+  const { provider, base, model, headers } = aiRoute(cfg);
   const ACTIONS: AssistantAction[] = ["answer", "book", "bookings", "cancel", "staff"];
   return {
     async reply(input) {
@@ -134,13 +150,13 @@ export function makeAssistant(cfg: AiConfig, fetchImpl: typeof fetch = fetch): A
       try {
         const r = await fetchImpl(`${base}/chat/completions`, {
           method: "POST", signal: ctrl.signal,
-          headers: { "content-type": "application/json", authorization: `Bearer ${cfg.apiKey}` },
+          headers,
           body: JSON.stringify({
             model, temperature: 0.2, response_format: { type: "json_object" },
             messages: [{ role: "system", content: assistantPrompt(input) }, { role: "user", content: input.text.slice(0, 1000) }],
           }),
         });
-        if (!r.ok) return null;
+        if (!r.ok) { console.warn(`ai assistant (${provider} ${model}): HTTP ${r.status} ${(await r.text().catch(() => "")).slice(0, 160)}`); return null; }
         const j = await r.json();
         const raw = String(j?.choices?.[0]?.message?.content ?? "").replace(/^```(?:json)?|```$/g, "").trim();
         const o = JSON.parse(raw);
@@ -149,7 +165,8 @@ export function makeAssistant(cfg: AiConfig, fetchImpl: typeof fetch = fetch): A
         if (o.action === "answer" && !reply) return null;
         const reference = typeof o.reference === "string" && /^[A-Z0-9-]{4,20}$/i.test(o.reference) ? o.reference.toUpperCase() : null;
         return { action: o.action, reply, reference, language: o.language === "en" || o.language === "es" ? o.language : null };
-      } catch {
+      } catch (err) {
+        console.warn(`ai assistant (${provider} ${model}) failed: ${(err as Error)?.name ?? "error"}`);
         return null;   // never block the chat on AI
       } finally {
         clearTimeout(timer);

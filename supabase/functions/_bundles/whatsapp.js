@@ -469,10 +469,18 @@ function mapPgError(e) {
 
 // supabase/functions/_shared/whatsapp/ai.ts
 var LOVABLE_GATEWAY = "https://ai.gateway.lovable.dev/v1";
-function makeExtractor(cfg, fetchImpl = fetch) {
-  const base = (cfg.baseUrl || LOVABLE_GATEWAY).replace(/\/$/, "");
+function aiRoute(cfg) {
+  const key = cfg.apiKey.trim();
+  const auto = key.startsWith("sk_") ? ["lovable", LOVABLE_GATEWAY, "google/gemini-3-flash-preview"] : key.startsWith("sk-or-") ? ["openrouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini"] : key.startsWith("sk-") ? ["openai", "https://api.openai.com/v1", "gpt-4o-mini"] : key.startsWith("AIza") ? ["gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"] : ["lovable", LOVABLE_GATEWAY, "google/gemini-3-flash-preview"];
+  const base = (cfg.baseUrl || auto[1]).replace(/\/$/, "");
   const lovable = base.includes("ai.gateway.lovable.dev");
-  const model = cfg.model || (lovable ? "google/gemini-3-flash-preview" : "gpt-4o-mini");
+  const provider = cfg.baseUrl ? lovable ? "lovable" : new URL(base).hostname : auto[0];
+  const model = cfg.model || (cfg.baseUrl ? lovable ? "google/gemini-3-flash-preview" : "gpt-4o-mini" : auto[2]);
+  const headers = lovable ? { "Lovable-API-Key": key, "X-Lovable-AIG-SDK": "custom", "Content-Type": "application/json" } : { Authorization: `Bearer ${key}`, "Content-Type": "application/json" };
+  return { provider, base, model, headers };
+}
+function makeExtractor(cfg, fetchImpl = fetch) {
+  const { provider, base, model, headers } = aiRoute(cfg);
   return {
     async extract(text, ctx) {
       const system = [
@@ -490,7 +498,7 @@ function makeExtractor(cfg, fetchImpl = fetch) {
         const r = await fetchImpl(`${base}/chat/completions`, {
           method: "POST",
           signal: ctrl.signal,
-          headers: lovable ? { "Lovable-API-Key": cfg.apiKey, "X-Lovable-AIG-SDK": "custom", "Content-Type": "application/json" } : { Authorization: `Bearer ${cfg.apiKey}`, "Content-Type": "application/json" },
+          headers,
           body: JSON.stringify({
             model,
             temperature: 0,
@@ -499,7 +507,7 @@ function makeExtractor(cfg, fetchImpl = fetch) {
           })
         });
         if (!r.ok) {
-          console.warn(`ai extract: HTTP ${r.status} ${(await r.text().catch(() => "")).slice(0, 160)}`);
+          console.warn(`ai extract (${provider} ${model}): HTTP ${r.status} ${(await r.text().catch(() => "")).slice(0, 160)}`);
           return null;
         }
         const j = await r.json();
@@ -507,7 +515,7 @@ function makeExtractor(cfg, fetchImpl = fetch) {
         const obj = JSON.parse(raw);
         return obj && typeof obj === "object" ? obj : null;
       } catch (err) {
-        console.warn(`ai extract failed: ${err?.name ?? "error"}`);
+        console.warn(`ai extract (${provider} ${model}) failed: ${err?.name ?? "error"}`);
         return null;
       } finally {
         clearTimeout(timer);
@@ -542,9 +550,7 @@ FACTS: ${JSON.stringify(i.facts)}
 CUSTOMER: ${JSON.stringify(i.customer)}`;
 }
 function makeAssistant(cfg, fetchImpl = fetch) {
-  const base = (cfg.baseUrl || LOVABLE_GATEWAY).replace(/\/$/, "");
-  const lovable = base.includes("ai.gateway.lovable.dev");
-  const model = cfg.model || (lovable ? "google/gemini-3-flash-preview" : "gpt-4o-mini");
+  const { provider, base, model, headers } = aiRoute(cfg);
   const ACTIONS = ["answer", "book", "bookings", "cancel", "staff"];
   return {
     async reply(input) {
@@ -554,7 +560,7 @@ function makeAssistant(cfg, fetchImpl = fetch) {
         const r = await fetchImpl(`${base}/chat/completions`, {
           method: "POST",
           signal: ctrl.signal,
-          headers: { "content-type": "application/json", authorization: `Bearer ${cfg.apiKey}` },
+          headers,
           body: JSON.stringify({
             model,
             temperature: 0.2,
@@ -562,7 +568,10 @@ function makeAssistant(cfg, fetchImpl = fetch) {
             messages: [{ role: "system", content: assistantPrompt(input) }, { role: "user", content: input.text.slice(0, 1e3) }]
           })
         });
-        if (!r.ok) return null;
+        if (!r.ok) {
+          console.warn(`ai assistant (${provider} ${model}): HTTP ${r.status} ${(await r.text().catch(() => "")).slice(0, 160)}`);
+          return null;
+        }
         const j = await r.json();
         const raw = String(j?.choices?.[0]?.message?.content ?? "").replace(/^```(?:json)?|```$/g, "").trim();
         const o = JSON.parse(raw);
@@ -571,7 +580,8 @@ function makeAssistant(cfg, fetchImpl = fetch) {
         if (o.action === "answer" && !reply) return null;
         const reference = typeof o.reference === "string" && /^[A-Z0-9-]{4,20}$/i.test(o.reference) ? o.reference.toUpperCase() : null;
         return { action: o.action, reply, reference, language: o.language === "en" || o.language === "es" ? o.language : null };
-      } catch {
+      } catch (err) {
+        console.warn(`ai assistant (${provider} ${model}) failed: ${err?.name ?? "error"}`);
         return null;
       } finally {
         clearTimeout(timer);

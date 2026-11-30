@@ -26,8 +26,8 @@ Supabase dashboard → project **soytutaxi** → **Edge Functions → Secrets** 
 | `WHATSAPP_PHONE_NUMBER_ID` | the phone number ID from step 1.3 |
 | `WHATSAPP_APP_SECRET` | the app secret from step 1.5 (used to verify that webhooks really come from Meta) |
 | `WHATSAPP_VERIFY_TOKEN` | any long random text you make up, e.g. `stt-` + 30 random characters |
-| `AI_API_KEY` | *optional* — the Lovable AI gateway key (same one BlackCabUnite uses). Without it the bot still works with its built-in Spanish/English parser and buttons. |
-| `AI_BASE_URL`, `AI_MODEL` | *optional* — only to use OpenAI/Gemini directly instead of the Lovable gateway |
+| `AI_API_KEY` | *optional* — any of: an **OpenAI** key (`sk-…`), a **Google Gemini** key (`AIza…`), an **OpenRouter** key (`sk-or-…`) or a **Lovable AI gateway** key (`sk_…`). The provider is picked from the key. Without it the bot still works with its built-in Spanish/English parser and buttons. |
+| `AI_BASE_URL`, `AI_MODEL` | *optional* — only to override the provider/model picked from the key (e.g. another OpenAI-compatible provider) |
 | `WHATSAPP_TEMPLATES` | *optional* — see step 5 |
 
 ## 3. Point Meta's webhook at Supabase
