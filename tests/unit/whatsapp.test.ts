@@ -63,7 +63,8 @@ describe("WhatsApp booking — guided buttons", () => {
     expect(review).toContain("*Origen:* Aeropuerto Internacional Ezeiza (EZE) ✅");
     expect(review).toContain("*Destino:* Honduras 5600 (Palermo) ⚠️");      // no map in this test: not confirmed
     expect(review).toContain("*Vuelo:* AR1303 · aterriza 10:30");
-    expect(review).toContain("SoyTuTaxi — Resumen de tu reserva");
+    expect(review).toContain("🚕 *Resumen de tu reserva*");
+    expect(review).not.toContain("SoyTuTaxi");
     expect(review).toContain("Tu tarifa fija");
     expect(review).toContain("Sedán Premium");
     expect(review).toMatch(/USD\s*30,00/);
