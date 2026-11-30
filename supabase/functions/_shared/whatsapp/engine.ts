@@ -14,7 +14,7 @@ import { customerFacts, operatorFacts, type CustomerContext } from "./facts.ts";
 import { say } from "./copy.ts";
 import type { InboundMessage, Outbound } from "./meta.ts";
 import {
-  extractAll, parseCount, parseDate, parseFlight, parseTime, strip, wantsBooking, wantsCancel, wantsMenu, wantsStaff, wantsStatus,
+  extractAll, mentionsDay, parseCount, parseDate, parseFlight, parseTime, strip, wantsBooking, wantsCancel, wantsMenu, wantsStaff, wantsStatus,
   type Extracted,
 } from "./parse.ts";
 
@@ -278,7 +278,9 @@ class Turn {
     if (this.msg.type === "audio") { this.textOut(this.t("voiceFailed")); return; }   // voice note we couldn't transcribe
 
     // A question in the middle of a booking: answer it, then repeat the pending question.
-    if (this.deps.assistant && !["menu", "done", "handoff", "review"].includes(this.step) && looksLikeQuestion(this.text)) {
+    // …but a message that carries trip details ("¿qué tal? llego mañana a las seis al hotel…") is booking data, not a question.
+    if (this.deps.assistant && !["menu", "done", "handoff", "review"].includes(this.step) && looksLikeQuestion(this.text)
+        && !hasTripDetails(extractAll(this.text, this.deps.cfg.zones, this.today, this.locale))) {
       if ((await this.askAssistant(this.step)) === "handled") return this.next();
     }
 
@@ -527,7 +529,8 @@ class Turn {
     // The AI's address wins when it's the fuller version of what the parser read ("Hotel Fierro, Soler 5862" vs "Hotel Fierro").
     const aiAddr = ai.address ? String(ai.address).trim() : "";
     if (aiAddr.length >= 3 && (!e.placeText || (aiAddr.length > e.placeText.length && strip(aiAddr).includes(strip(e.placeText))))) e.placeText = aiAddr.slice(0, 200);
-    if (!e.date && !e.dateOptions && ai.date && parseDate(String(ai.date), this.today, "es-AR")?.date) e.date = parseDate(String(ai.date), this.today, "es-AR")!.date;
+    // The AI may fill in today when no day was said: only take its date when the message mentions a day.
+    if (!e.date && !e.dateOptions && ai.date && mentionsDay(this.text) && parseDate(String(ai.date), this.today, "es-AR")?.date) e.date = parseDate(String(ai.date), this.today, "es-AR")!.date;
     if (!e.time && ai.time) { const tm = parseTime(String(ai.time)); if (tm) e.time = tm; }
     if (!e.flight && ai.flight) { const f = parseFlight(String(ai.flight)); if (f) e.flight = f; }
     const n = (v: unknown, max: number) => (Number.isInteger(v) && (v as number) >= 0 && (v as number) <= max ? (v as number) : undefined);
@@ -1009,8 +1012,16 @@ class Turn {
 }
 
 /** "¿Cuántas valijas entran?", "do you have child seats", "donde me espera el chofer" … */
+/** Small-talk questions that open a message ("Hola, ¿qué tal?", "how are you?") don't make it a question. */
+const SMALL_TALK = /[¿]?\s*(que tal|qué tal|como estas|cómo estás|como esta|cómo está|como va|cómo va|todo bien|como andas|cómo andás|cómo andas|how are you|how's it going)\s*[?]?/gi;
+
+export function hasTripDetails(e: Extracted): boolean {
+  return !!(e.direction || e.airport || e.zoneCode || e.placeText || e.date || e.dateOptions || e.time || e.flight)
+    || e.passengers !== undefined || e.largeBags !== undefined || e.carryOn !== undefined;
+}
+
 export function looksLikeQuestion(text: string) {
-  const t = text.trim().toLowerCase();
+  const t = text.replace(SMALL_TALK, " ").replace(/^[\s,.!]*(hola|buenas|buen dia|buenos dias|buenas tardes|buenas noches|hi|hello|hey)[\s,.!]*/i, "").trim().toLowerCase();
   if (/[?¿]/.test(t)) return true;
   return /^(como|cómo|cuanto|cuánto|cuanta|cuánta|cuantos|cuántos|donde|dónde|cuando|cuándo|puedo|pueden|aceptan|tienen|hay|incluye|es posible|se puede|how|what|where|when|can i|can you|do you|does|is it|is there|are there|will)\b/.test(t)
     && t.split(/\s+/).length >= 3;

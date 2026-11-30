@@ -77,3 +77,40 @@ it("addresses as Argentines say them in voice notes (30/11 20:42)", () => {
   expect(parsePlace("hasta el hotel familiar Gorriti. Somos dos")).toBe("Hotel Familiar Gorriti");
   for (const t of ["llego a las 6 en Ezeiza", "somos 2 en el vuelo AR 1393", "desde Ezeiza a Palermo", "a las 16 horas", "Llego a Ezeiza mañana 10:30 en el AR1303", "llego a Ezeiza 10:30", "a Aeroparque 18 hs"]) expect([t, parsePlace(t)]).toEqual([t, null]);
 });
+
+it("small talk isn't a question; a voice note with trip details is booking data (30/11 21:16)", async () => {
+  const { looksLikeQuestion } = await import("@shared/whatsapp/engine.ts");
+  const { mentionsDay } = await import("@shared/whatsapp/parse.ts");
+  expect(looksLikeQuestion("Hola, ¿qué tal? Mira, llego mañana a las seis y necesito que me lleven hasta el hotel Familiar Gorriti.")).toBe(false);
+  expect(looksLikeQuestion("¿Dónde me espera el chofer?")).toBe(true);
+  expect(looksLikeQuestion("Hola, ¿tienen sillas para bebé?")).toBe(true);
+  expect(mentionsDay("Buenas, necesito un traslado desde Ezeiza hasta la calle Gorriti al 4300 en Palermo.")).toBe(false);
+  expect(mentionsDay("llego mañana a las seis")).toBe(true);
+  expect(mentionsDay("el 3 de diciembre")).toBe(true);
+  expect(mentionsDay("vuelvo el viernes")).toBe(true);
+  expect(mentionsDay("28/11 14:30")).toBe(true);
+
+  const NOW = new Date("2026-11-30T21:16:00Z");
+  const cfg = demoOperatorConfig();
+  let asked = 0;
+  // An AI that, like the real one tonight, fills in today's date although no day was said.
+  const ai: Extractor = { extract: async () => ({ direction: "from_airport", airport: "EZE", address: "calle Gorriti al 4300", date: "2026-11-30", language: "es" }) };
+  const deps: EngineDeps = { cfg, now: NOW, store: new MemoryStore(() => NOW), ai, statusTokenSecret: "s", publicAppUrl: "https://x.test", bookingsForPhone: async () => [],
+    assistant: { async reply() { asked++; return { action: "answer", reply: "Necesito que me confirmes la hora de llegada…", language: "es" }; } } };
+  let conv: ConversationState = { id: "c1", operatorId: cfg.operatorId, waId: "5491100000000", profileName: "Max", kind: "passenger", locale: "es-AR", step: "time",
+    draft: { direction: "from_airport", airport: "EZE", zoneCode: "palermo", placeText: "Gorriti 4300" } };
+  const say = async (text: string) => {
+    const r = await handleMessage(conv, { id: `w${text.length}`, from: conv.waId, timestamp: 0, rawType: "audio", type: "text", text, voice: true } as never, deps);
+    conv = { ...conv, step: r.step, draft: r.draft, locale: r.locale };
+    return r.replies.map(previewOf).join("\n");
+  };
+  await say("Hola, ¿qué tal? Mira, llego mañana a las seis y necesito que me lleven hasta el hotel Familiar Gorriti. Somos dos personas y llevamos dos valijas grandes.");
+  expect(asked).toBe(0);                                                       // not sent to the assistant
+  expect(conv.draft).toMatchObject({ date: "2026-12-01", time: "06:00", passengers: 2, largeBags: 2 });
+  expect(conv.draft.placeText).toMatch(/Gorriti/);
+
+  conv = { ...conv, step: "date", draft: {} };
+  const r = await say("Buenas, necesito un traslado desde Ezeiza hasta la calle Gorriti al 4300 en Palermo.");
+  expect(conv.draft.date).toBeUndefined();                                     // the AI's "today" isn't taken
+  expect(r).toContain("¿Qué día llegás?");
+});
