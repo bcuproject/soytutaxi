@@ -109,6 +109,8 @@ export interface VoiceDeps {
   /** Memory: what we know about this number (bookings, WhatsApp, previous calls), and saving this call's transcript. */
   customerContext?(phone: string): Promise<CustomerContext | null>;
   saveTranscript?(providerCallId: string, transcript: string): Promise<void>;
+  /** The call record shows the booking it made (desk "Llamadas" list). */
+  linkBooking?(providerCallId: string, bookingId: string): Promise<void>;
   transferFailed?(providerCallId: string): Promise<void>;
   /** WhatsApp message to the caller (within the 24 h window the call opened). */
   sendWhatsApp(call: VoiceCall, m: Outbound): Promise<boolean>;
@@ -197,6 +199,11 @@ export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>)
         vehicleClass: str(args.vehicleClass, 30) || null, locale: lang,
       }, cfg, { now: deps.now }, geo, zone?.name);
       // Not on the map: ask for street and number (or hotel name) once; if the caller insists, price it as said.
+      if (geo && !placed.found && placed.suggestion && !args.addressConfirmed) {
+        return { status: 200, body: { ok: false, addressNotFound: true, didYouMean: placed.suggestion, problems: [L(
+          `esa altura no figura en el mapa, pero está «${placed.suggestion}». Preguntá «¿Quisiste decir ${placed.suggestion}?». Si dice que sí, llamá a get_quote con esa dirección; si no, pedí la calle y la altura de nuevo, número por número. Si insiste en lo que dijo, address_confirmed=true`,
+          `that house number isn't on the map, but "${placed.suggestion}" is. Ask "Did you mean ${placed.suggestion}?". If yes, call get_quote with that address; if not, ask for the street and number again, digit by digit. If they insist on what they said, address_confirmed=true`)] } };
+      }
       if (geo && !placed.found && !args.addressConfirmed) {
         return { status: 200, body: { ok: false, addressNotFound: true, problems: [L(
           "no encontré esa dirección en el mapa: pedí calle y altura (o el nombre del hotel) y el barrio. Si el pasajero insiste en esa dirección, volvé a llamar a get_quote con address_confirmed=true",
@@ -254,6 +261,7 @@ export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>)
           contact, paymentMode, notes, statusTokenHash: await sha256Hex(statusToken), actorId: null,
           flightExceptionReason: null, requestId: `voice-${callId}`.slice(0, 120),
         });
+        if (b.bookingId) await deps.linkBooking?.(callId, b.bookingId).catch(() => undefined);
         const url = `${deps.publicAppUrl.replace(/\/$/, "")}/reserva/${b.reference}?t=${statusToken}`;
         // A second trip booked in the same call, the other way round, is the return trip: link the two.
         let returnOf: string | null = null;

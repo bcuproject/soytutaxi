@@ -1026,18 +1026,25 @@ function looksLikePlace(q) {
 function isPrecise(q, top) {
   const types = top?.types ?? [];
   const comps = top?.address_components ?? [];
-  const hasDoor = comps.some((c) => (c.types ?? []).includes("street_number"));
+  const hasDoor2 = comps.some((c) => (c.types ?? []).includes("street_number"));
   const isPoi = types.some((t) => POI_TYPES.includes(t));
   if (/\d/.test(q) && !/\by\b|\besquina\b|\s&\s/i.test(q)) {
-    if (!hasDoor && !isPoi) return false;
+    if (!hasDoor2 && !isPoi) return false;
     const want = (q.match(/\b(\d{1,5})\b/) ?? [])[1];
     const got = comps.find((c) => (c.types ?? []).includes("street_number"))?.long_name;
-    if (hasDoor && want && got && !String(got).split(/\D+/).includes(want) && !isPoi) return false;
+    if (hasDoor2 && want && got && !String(got).split(/\D+/).includes(want) && !isPoi) return false;
     return true;
   }
-  if (/\by\b|\besquina\b|\s&\s/i.test(q)) return types.includes("intersection") || hasDoor || isPoi;
+  if (/\by\b|\besquina\b|\s&\s/i.test(q)) return types.includes("intersection") || hasDoor2 || isPoi;
   if (top?.partial_match && !isPoi) return false;
-  return isPoi || hasDoor;
+  return isPoi || hasDoor2;
+}
+function doorOf(q) {
+  if (/\by\b|\besquina\b|\s&\s/i.test(q)) return null;
+  return (String(q).match(/\b(\d{1,5})\b/) ?? [])[1] ?? null;
+}
+function hasDoor(addr, door) {
+  return new RegExp(`(^|[^\\d])${door}([^\\d]|$)`).test(String(addr ?? "").replace(/\b[A-Z]\d{4}[A-Z]{0,3}\b/g, " "));
 }
 function placeLabel(name, addr) {
   const tidy = (x) => String(x ?? "").replace(/\s+/g, " ").replace(/\s*,\s*/g, ", ").trim().replace(/^,+|,+$/g, "").trim();
@@ -1047,6 +1054,13 @@ function placeLabel(name, addr) {
   return `${n}, ${a}`;
 }
 function googleGeocoder(key, fetchImpl = fetch) {
+  let warned = "";
+  function warn(what, status2, msg) {
+    if (warned !== `${what}:${status2}`) {
+      warned = `${what}:${status2}`;
+      console.warn(`google ${what}: ${status2}${msg ? ` (${String(msg).slice(0, 160)})` : ""}`);
+    }
+  }
   async function places(q) {
     const r = await fetchImpl("https://places.googleapis.com/v1/places:searchText", {
       method: "POST",
@@ -1054,9 +1068,24 @@ function googleGeocoder(key, fetchImpl = fetch) {
       body: JSON.stringify({ textQuery: q, regionCode: "ar", languageCode: "es", maxResultCount: 5, locationBias: { circle: { center: BA, radius: 5e4 } } }),
       signal: AbortSignal.timeout(6e3)
     }).catch(() => null);
+    if (r && !r.ok) warn("places", String(r.status), await r.text().catch(() => ""));
     const j = r?.ok ? await r.json().catch(() => null) : null;
-    const p = (j?.places ?? []).find((x) => (x.types ?? []).some((t) => PLACE_TYPES.includes(t)) && x.location);
-    return p ? { label: placeLabel(p.displayName?.text ?? "", p.formattedAddress ?? ""), lat: p.location.latitude, lng: p.location.longitude } : null;
+    const list = (j?.places ?? []).filter((x) => x.location);
+    const door = doorOf(q);
+    const tidy = (p2, differs = false) => ({
+      label: placeLabel(p2.displayName?.text ?? "", p2.formattedAddress ?? ""),
+      lat: p2.location.latitude,
+      lng: p2.location.longitude,
+      ...differs ? { differs: true } : {}
+    });
+    if (door) {
+      const same = list.find((x) => hasDoor(x.formattedAddress ?? "", door));
+      if (same) return tidy(same);
+      const other = list.find((x) => (x.types ?? []).some((t) => PLACE_TYPES.includes(t)));
+      return other ? tidy(other, true) : null;
+    }
+    const p = list.find((x) => (x.types ?? []).some((t) => PLACE_TYPES.includes(t)));
+    return p ? tidy(p) : null;
   }
   async function geocode(q) {
     const u = new URL("https://maps.googleapis.com/maps/api/geocode/json");
@@ -1067,6 +1096,8 @@ function googleGeocoder(key, fetchImpl = fetch) {
     u.searchParams.set("key", key);
     const r = await fetchImpl(u, { signal: AbortSignal.timeout(6e3) }).catch(() => null);
     const j = r?.ok ? await r.json().catch(() => null) : null;
+    if (!r?.ok) warn("geocode", String(r?.status ?? "no answer"));
+    else if (j?.status && j.status !== "OK" && j.status !== "ZERO_RESULTS") warn("geocode", j.status, j.error_message);
     const top = j?.results?.[0];
     if (!top || !isPrecise(q, top)) return null;
     return { label: placeLabel("", top.formatted_address), lat: top.geometry.location.lat, lng: top.geometry.location.lng };
@@ -1087,7 +1118,11 @@ async function quoteWithPlace(input, cfg, opts, geo, zoneName, keepZone = false)
   const plain = () => computeQuote(input, cfg, opts);
   if (!geo || !input.place?.text) return { result: plain(), found: null, zoneChangedTo: null, outsideZones: false };
   const query = zoneName && !new RegExp(zoneName.split(/[ /(]/)[0], "i").test(input.place.text) ? `${input.place.text}, ${zoneName}` : input.place.text;
-  const found = await geo.find(query).catch(() => null) ?? (query !== input.place.text ? await geo.find(input.place.text).catch(() => null) : null);
+  let found = await geo.find(query).catch(() => null) ?? (query !== input.place.text ? await geo.find(input.place.text).catch(() => null) : null);
+  if (found?.differs) {
+    return { result: plain(), found: null, zoneChangedTo: null, outsideZones: false, suggestion: found.label };
+  }
+  found = found ?? null;
   if (!found) return { result: plain(), found: null, zoneChangedTo: null, outsideZones: false };
   const at = { ...input, place: { text: found.label, lat: found.lat, lng: found.lng } };
   let result = computeQuote(at, cfg, opts);
@@ -1259,6 +1294,12 @@ async function voiceTool(deps2, input) {
         vehicleClass: str(args.vehicleClass, 30) || null,
         locale: lang
       }, cfg, { now: deps2.now }, geo, zone?.name);
+      if (geo && !placed.found && placed.suggestion && !args.addressConfirmed) {
+        return { status: 200, body: { ok: false, addressNotFound: true, didYouMean: placed.suggestion, problems: [L(
+          `esa altura no figura en el mapa, pero est\xE1 \xAB${placed.suggestion}\xBB. Pregunt\xE1 \xAB\xBFQuisiste decir ${placed.suggestion}?\xBB. Si dice que s\xED, llam\xE1 a get_quote con esa direcci\xF3n; si no, ped\xED la calle y la altura de nuevo, n\xFAmero por n\xFAmero. Si insiste en lo que dijo, address_confirmed=true`,
+          `that house number isn't on the map, but "${placed.suggestion}" is. Ask "Did you mean ${placed.suggestion}?". If yes, call get_quote with that address; if not, ask for the street and number again, digit by digit. If they insist on what they said, address_confirmed=true`
+        )] } };
+      }
       if (geo && !placed.found && !args.addressConfirmed) {
         return { status: 200, body: { ok: false, addressNotFound: true, problems: [L(
           "no encontr\xE9 esa direcci\xF3n en el mapa: ped\xED calle y altura (o el nombre del hotel) y el barrio. Si el pasajero insiste en esa direcci\xF3n, volv\xE9 a llamar a get_quote con address_confirmed=true",
@@ -1352,6 +1393,7 @@ async function voiceTool(deps2, input) {
           flightExceptionReason: null,
           requestId: `voice-${callId}`.slice(0, 120)
         });
+        if (b.bookingId) await deps2.linkBooking?.(callId, b.bookingId).catch(() => void 0);
         const url = `${deps2.publicAppUrl.replace(/\/$/, "")}/reserva/${b.reference}?t=${statusToken}`;
         let returnOf = null;
         if (!b.replay && b.bookingId && deps2.store.linkReturn) {
@@ -4944,6 +4986,10 @@ Deno.serve(async (req) => {
       transferFailed: (id) => waDb.callTransferFailed(id),
       customerContext: (phone) => waDb.customerContext(cfg.operatorId, phone),
       saveTranscript: (id, t) => waDb.callTranscript(id, t),
+      async linkBooking(id, bookingId) {
+        const { error } = await db.from("wa_calls").update({ booking_id: bookingId }).eq("provider_call_id", id).is("booking_id", null);
+        if (error) console.warn(`wa_calls booking link: ${error.message}`);
+      },
       geocoder: geocoderNow(),
       flightStatus: (f, d) => flightStatus(f, d, cfg.timezone),
       async sendWhatsApp(call, m) {

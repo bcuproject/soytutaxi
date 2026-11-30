@@ -283,6 +283,10 @@ Deno.serve(async (req) => {
       transferFailed: (id) => waDb.callTransferFailed!(id),
       customerContext: (phone) => waDb.customerContext!(cfg.operatorId, phone),
       saveTranscript: (id, t) => waDb.callTranscript!(id, t),
+      async linkBooking(id, bookingId) {
+        const { error } = await db.from("wa_calls").update({ booking_id: bookingId }).eq("provider_call_id", id).is("booking_id", null);
+        if (error) console.warn(`wa_calls booking link: ${error.message}`);
+      },
       geocoder: geocoderNow(),
       flightStatus: (f, d) => flightStatus(f, d, cfg.timezone),
       async sendWhatsApp(call: VoiceCall, m) {
