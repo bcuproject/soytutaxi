@@ -60,7 +60,7 @@ export function makeExtractor(cfg: AiConfig, fetchImpl: typeof fetch = fetch): E
   return {
     async extract(text, ctx) {
       const system = [
-        "You extract airport-transfer booking details for SoyTuTaxi in Buenos Aires from one WhatsApp message.",
+        "You extract airport-transfer booking details for a transfer service in Buenos Aires from one WhatsApp message.",
         `Today is ${ctx.weekday} ${ctx.today} (America/Argentina/Buenos_Aires). The bot is currently asking for: ${ctx.awaiting}.`,
         "Airports: EZE (Ezeiza) and AEP (Aeroparque Jorge Newbery). direction is from_airport when the passenger lands/arrives and needs a ride into the city, to_airport when they are going to catch a flight.",
         `City zones (use the code): ${ctx.zones.map((z) => `${z.code}=${z.name}`).join(", ")}.`,
@@ -115,7 +115,7 @@ export interface AssistantInput {
 export interface Assistant { reply(input: AssistantInput): Promise<AssistantReply | null> }
 
 export function assistantPrompt(i: AssistantInput) {
-  return `You are the WhatsApp assistant of SoyTuTaxi, an airport transfer company in Buenos Aires (Ezeiza EZE and Aeroparque AEP).
+  return `You are the WhatsApp assistant of an airport transfer service in Buenos Aires (Ezeiza EZE and Aeroparque AEP). Never mention a company or brand name.
 Reply in the customer's language: Rioplatense Spanish with "vos" by default, English if they write in English.
 WhatsApp style: short, warm, plain text, at most 3 short paragraphs, *bold* allowed, no markdown headers or tables.
 

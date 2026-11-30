@@ -43,7 +43,9 @@ const ids = (rs: Outbound[]) => rs.flatMap((r) => (r.type === "buttons" ? r.butt
 
 describe("WhatsApp booking — guided buttons", () => {
   it("books end to end with buttons and lists (Spanish)", async () => {
-    expect(all(await send("hola"))).toContain("SoyTuTaxi");
+    const hello = all(await send("hola"));
+    expect(hello).toContain("asistente de traslados");
+    expect(hello).not.toContain("SoyTuTaxi");
     expect(ids(await send({ reply: "menu:book" }))).toEqual(["dir:from_airport", "dir:to_airport", "menu:staff"]);
     expect(ids(await send({ reply: "dir:from_airport" }))).toEqual(["ap:EZE", "ap:AEP"]);
     expect(ids(await send({ reply: "ap:EZE" }))).toContain("zone:palermo");

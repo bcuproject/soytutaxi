@@ -46,7 +46,7 @@ const PAY: Record<string, [string, string]> = {
 export function operatorFacts(cfg: OperatorConfig, now: Date) {
   const pc = cfg.policy.config;
   return {
-    operator: cfg.name, demo: cfg.demoMode || cfg.policy.isDemo,
+    demo: cfg.demoMode || cfg.policy.isDemo,
     now: localWhen(now.toISOString(), cfg.timezone, "es-AR"), today: utcToLocalDate(now, cfg.timezone),
     airports: cfg.airports.filter((a) => a.active).map((a) => ({ code: a.iata, name: a.name, meetingPointEs: a.meetingPointEs, meetingPointEn: a.meetingPointEn })),
     zones: cfg.zones.filter((z) => z.active).map((z) => ({ code: z.code, name: z.name })),
