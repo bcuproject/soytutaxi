@@ -517,7 +517,10 @@ class Turn {
     const cfg = this.deps.cfg;
     const e = extractAll(this.text, cfg.zones, this.today, this.locale);
     const words = this.text.split(/\s+/).filter(Boolean).length;
-    const useAi = this.deps.ai && words >= 4 && !["name", "address", "time"].includes(this.step)
+    // Short answers to the question asked stay with the parser; a long message (a whole new request in a voice note)
+    // is read by the AI whatever the bot was asking.
+    const useAi = this.deps.ai && words >= 4 && this.step !== "name"
+      && (words >= 8 || !["address", "time"].includes(this.step))
       && !(this.step === "flight" && parseFlight(this.text, true));
     if (!useAi) return e;
     const weekday = new Intl.DateTimeFormat("en-US", { timeZone: cfg.timezone, weekday: "long" }).format(this.deps.now);
@@ -551,6 +554,10 @@ class Turn {
     const t = this.text;
     switch (this.step) {
       case "address":
+        // The address alone ("Honduras 5600, depto 3B") is taken as written; a sentence with other trip details
+        // ("…desde el hotel familiar Gorriti hasta Ezeiza, somos tres…") gives only the place it names.
+        if (e.placeText && hasTripDetails({ ...e, placeText: undefined })) { this.draft.placeText = e.placeText; this.clearQuote(); return true; }
+        if (hasTripDetails(e) && !e.placeText) return false;
         if (t.length >= 3) { this.draft.placeText = t.slice(0, 200); this.clearQuote(); return true; }
         return false;
       case "name":
