@@ -1,6 +1,6 @@
 import { eligibilityReasons, orderedClasses } from "./capacity.ts";
 import { matchFare } from "./fare.ts";
-import { isValidLatLng, pointInZone, zonesContaining } from "./geo.ts";
+import { isValidLatLng, pointInZone, zoneFor, zonesContaining } from "./geo.ts";
 import {
   addDaysLocal, addMinutes, isValidLocalDate, isValidLocalTime, localToUtc, utcToLocalDate, utcToLocalTime,
 } from "./time.ts";
@@ -67,7 +67,8 @@ export function computeQuote(input: JourneyInput, cfg: OperatorConfig, opts: Quo
     if (!isValidLatLng(lat, lng)) {
       errors.push({ field: "place.coordinates", code: "invalid_coordinates" });
     } else if (zone) {
-      if (pointInZone(lng as number, lat, zone)) {
+      // Inside the zone, or just past its edge with no other zone closer (same rule as zoneFor).
+      if (pointInZone(lng as number, lat, zone) || zoneFor(lng as number, lat, cfg.zones)?.id === zone.id) {
         verified = true;
       } else {
         const actual = zonesContaining(lng as number, lat, cfg.zones);

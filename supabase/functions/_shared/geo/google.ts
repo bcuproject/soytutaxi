@@ -3,7 +3,7 @@
 // (driver map, navigation) and the zone matches where the address really is.
 // Without GOOGLE_MAPS_API_KEY nothing changes: quotes work as before, without coordinates.
 import { computeQuote } from "../domain/quote.ts";
-import { zonesContaining } from "../domain/geo.ts";
+import { zoneFor, zonesContaining } from "../domain/geo.ts";
 import type { JourneyInput, OperatorConfig } from "../domain/types.ts";
 
 export interface GeoPlace {
@@ -163,9 +163,18 @@ export async function quoteWithPlace(input: JourneyInput, cfg: OperatorConfig, o
   if (result.kind === "invalid" && result.errors.some((e) => e.field === "place.coordinates")) {
     // keepZone (website): the passenger chose the zone and saw its price; keep it and only save the point.
     const inside = keepZone ? [] : zonesContaining(found.lng, found.lat, cfg.zones);
+    const near = keepZone || inside.length ? undefined : zoneFor(found.lng, found.lat, cfg.zones);
     if (inside.length) {
       zoneChangedTo = inside[0].code;
       result = computeQuote({ ...at, zoneCode: inside[0].code }, cfg, opts);
+    } else if (near) {
+      // Just past a zone's edge: priced as the nearest zone, with Google's confirmed point.
+      if (near.code !== input.zoneCode) zoneChangedTo = near.code;
+      result = computeQuote({ ...input, zoneCode: near.code, place: { text: found.label } }, cfg, opts);
+      if (result.kind !== "invalid") {
+        const city = result.journey.direction === "from_airport" ? result.journey.dropoff : result.journey.pickup;
+        city.lat = found.lat; city.lng = found.lng; city.verified = true;
+      }
     } else {
       outsideZones = !keepZone;
       result = computeQuote({ ...input, place: { text: found.label } }, cfg, opts);

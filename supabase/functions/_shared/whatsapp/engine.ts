@@ -4,7 +4,7 @@
 
 import { canonicalJson, deriveStatusToken, sessionHash, sha256Hex } from "../domain/crypto.ts";
 import { formatMoney } from "../domain/fare.ts";
-import { zonesContaining } from "../domain/geo.ts";
+import { zoneFor } from "../domain/geo.ts";
 import { quoteWithPlace, type Geocoder } from "../geo/google.ts";
 import { addDaysLocal, addMinutes, utcToLocalDate } from "../domain/time.ts";
 import type { Direction, Locale, OperatorConfig, PaymentMode, VehicleOption } from "../domain/types.ts";
@@ -627,7 +627,7 @@ class Turn {
 
   private applyLocation() {
     const { lat, lng, name, address } = this.msg.location!;
-    const z = zonesContaining(lng, lat, this.deps.cfg.zones)[0];
+    const z = zoneFor(lng, lat, this.deps.cfg.zones);
     if (!z) { this.textOut(this.t("outside")); this.step = "zone"; return this.next(); }
     this.draft.zoneCode = z.code;
     this.draft.lat = lat; this.draft.lng = lng;
@@ -713,7 +713,7 @@ class Turn {
     if (!d.zoneCode && d.placeText && this.deps.geocoder && d.zoneLooked !== d.placeText) {
       d.zoneLooked = d.placeText;
       const hit = await this.deps.geocoder.find(d.placeText).catch(() => null);
-      const z = hit && !hit.differs ? zonesContaining(hit.lng, hit.lat, this.deps.cfg.zones.filter((x) => x.active))[0] : undefined;
+      const z = hit && !hit.differs ? zoneFor(hit.lng, hit.lat, this.deps.cfg.zones) : undefined;
       if (z) d.zoneCode = z.code;
     }
     // Price first (like the BCU chat): once the route is known, show the fixed fare with a 📅 button; the passenger
