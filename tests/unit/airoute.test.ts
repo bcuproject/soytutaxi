@@ -93,3 +93,25 @@ describe("price first, like the BCU chat (30/11 21:34)", () => {
     expect(next).toContain("número de vuelo");
   });
 });
+
+describe("going TO the airport in a voice note (30/11 22:01)", () => {
+  it("'desde el hotel familiar Gorriti hasta Ezeiza … el vuelo sale a las diez' while the bot waited for another address", async () => {
+    const { parseDirection, parsePlace } = await import("@shared/whatsapp/parse.ts");
+    const said = "Hola, necesito reservar un traslado para mañana a las seis y media de la mañana, desde el hotel familiar Gorriti hasta Ezeiza. Somos tres pasajeros, tenemos dos valijas y el vuelo sale a las diez.";
+    expect(parseDirection(said)).toBe("to_airport");
+    expect(parsePlace(said)).toBe("Hotel Familiar Gorriti");
+    expect(parseDirection("desde Ezeiza hasta la calle Gorriti al 4300")).toBe("from_airport");
+    expect(parseDirection("llego a Ezeiza mañana, voy hasta Palermo")).toBe("from_airport");
+
+    const NOW = new Date("2026-11-30T22:01:00Z"); const cfg = demoOperatorConfig();
+    const deps: EngineDeps = { cfg, now: NOW, store: new MemoryStore(() => NOW), ai: null, statusTokenSecret: "s", publicAppUrl: "https://x.test", bookingsForPhone: async () => [],
+      geocoder: { async find() { return { label: "Hotel Familiar Gorriti, Gorriti 3944, CABA", lat: -34.585, lng: -58.43 }; } } };
+    let conv: ConversationState = { id: "c1", operatorId: cfg.operatorId, waId: "447424993772", profileName: "Max", kind: "passenger", locale: "es-AR", step: "address",
+      draft: { direction: "from_airport", airport: "EZE", zoneCode: "microcentro" } };
+    const r = await handleMessage(conv, { id: "w1", from: conv.waId, timestamp: 0, rawType: "audio", type: "text", text: said, voice: true } as never, deps);
+    conv = { ...conv, step: r.step, draft: r.draft, locale: r.locale };
+    expect(conv.draft).toMatchObject({ direction: "to_airport", airport: "EZE", placeText: "Hotel Familiar Gorriti", date: "2026-12-01", time: "06:30", passengers: 3, largeBags: 2 });
+    expect(conv.draft.zoneCode).toBe("palermo");                       // from the map, not the old Microcentro
+    expect(r.replies.map(previewOf).join("\n")).not.toContain("¿Tu viaje es *desde*");
+  });
+});

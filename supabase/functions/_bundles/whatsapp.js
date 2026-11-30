@@ -3061,7 +3061,7 @@ function clockWords(t) {
   });
 }
 function parsePlace(text) {
-  const stop = String.raw`(?=\s*(?:[.,;!?]|$|\s(?:en|de|del|para|por|somos|y|con|a las|que|mañana|manana|hoy|el|la)\b))`;
+  const stop = String.raw`(?=\s*(?:[.,;!?]|$|\s(?:en|de|del|para|por|somos|y|con|a las|que|mañana|manana|hoy|el|la|hasta|hacia|desde|al|a)\b))`;
   let m = new RegExp(String.raw`\b((?:hotel|hostel|apart(?:\s*hotel)?|edificio)\s+[\p{L}\d'&-]+(?:\s+[\p{L}\d'&-]+){0,4}?)` + stop, "iu").exec(text);
   if (m) return m[1].replace(/\s+/g, " ").trim().replace(/\b\p{L}/gu, (c) => c.toUpperCase()).slice(0, 120);
   m = /\b(?:[Hh]asta|[Hh]acia|[Aa]|[Ee]n|[Pp]ara|[Dd]esde|[Pp]or)\s+(?:la\s+|el\s+)?(?:([Aa]v\.?|[Aa]venida|[Cc]alle|[Pp]asaje)\s+([\p{L}.']+(?:\s+[\p{L}.']+){0,3}?)|((?:\p{Lu}[\p{L}.']+)(?:\s+\p{Lu}[\p{L}.']+){0,3}))\s+(?:al\s+|n(?:ro|°|º|umero)?\.?\s*)?(\d{2,5})\b(?![:.]\d|\s*(?:hs|h|horas|am|pm|a\.m|p\.m)\b)/u.exec(text);
@@ -3292,7 +3292,7 @@ function parseAirport(text) {
 function parseDirection(text) {
   const t = strip(text);
   if (/\b(llego|llegamos|llega|aterrizo|aterrizamos|aterriza|arrive|arriving|arrival|landing|land at|i land|we land)\b/.test(t)) return "from_airport";
-  if (/\b(al aeropuerto|hacia el aeropuerto|a ezeiza|a aeroparque|para ezeiza|para aeroparque|to the airport|to eze|to aep|to ezeiza|to aeroparque|mi vuelo sale|my flight leaves|departure|departing|salgo|me voy)\b/.test(t)) return "to_airport";
+  if (/\b(al aeropuerto|hacia el aeropuerto|hasta el aeropuerto|a ezeiza|a aeroparque|para ezeiza|para aeroparque|hasta ezeiza|hasta aeroparque|hacia ezeiza|hacia aeroparque|to the airport|to eze|to aep|to ezeiza|to aeroparque|mi vuelo sale|el vuelo sale|vuelo sale|sale mi vuelo|sale el vuelo|tomo el vuelo|tengo que tomar un vuelo|my flight leaves|flight leaves|catch (a|my) flight|departure|departing|salgo|me voy)\b/.test(t)) return "to_airport";
   if (/\b(desde el aeropuerto|del aeropuerto|desde ezeiza|desde aeroparque|de ezeiza|de aeroparque|from the airport|from eze|from aep|from ezeiza|from aeroparque|llego|aterrizo|aterriza|arrive|arriving|arrival|landing|land at|pick me up at (the )?airport|recoger en)\b/.test(t)) return "from_airport";
   return null;
 }
@@ -3806,7 +3806,7 @@ ${lines.join("\n\n")}`);
     const cfg = this.deps.cfg;
     const e = extractAll(this.text, cfg.zones, this.today, this.locale);
     const words = this.text.split(/\s+/).filter(Boolean).length;
-    const useAi = this.deps.ai && words >= 4 && !["name", "address", "time"].includes(this.step) && !(this.step === "flight" && parseFlight2(this.text, true));
+    const useAi = this.deps.ai && words >= 4 && this.step !== "name" && (words >= 8 || !["address", "time"].includes(this.step)) && !(this.step === "flight" && parseFlight2(this.text, true));
     if (!useAi) return e;
     const weekday = new Intl.DateTimeFormat("en-US", { timeZone: cfg.timezone, weekday: "long" }).format(this.deps.now);
     const ai = await this.deps.ai.extract(this.text, {
@@ -3844,6 +3844,12 @@ ${lines.join("\n\n")}`);
     const t = this.text;
     switch (this.step) {
       case "address":
+        if (e.placeText && hasTripDetails({ ...e, placeText: void 0 })) {
+          this.draft.placeText = e.placeText;
+          this.clearQuote();
+          return true;
+        }
+        if (hasTripDetails(e) && !e.placeText) return false;
         if (t.length >= 3) {
           this.draft.placeText = t.slice(0, 200);
           this.clearQuote();

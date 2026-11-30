@@ -119,7 +119,7 @@ function clockWords(t: string): string {
 /** A hotel or a street and number in a free sentence ("…que me lleven hasta el hotel familiar Gorriti. Somos dos…",
  *  "…hasta Honduras 5600 en Palermo"). As the passenger said it, for the map to check; null if there is none. */
 export function parsePlace(text: string): string | null {
-  const stop = String.raw`(?=\s*(?:[.,;!?]|$|\s(?:en|de|del|para|por|somos|y|con|a las|que|mañana|manana|hoy|el|la)\b))`;
+  const stop = String.raw`(?=\s*(?:[.,;!?]|$|\s(?:en|de|del|para|por|somos|y|con|a las|que|mañana|manana|hoy|el|la|hasta|hacia|desde|al|a)\b))`;
   let m = new RegExp(String.raw`\b((?:hotel|hostel|apart(?:\s*hotel)?|edificio)\s+[\p{L}\d'&-]+(?:\s+[\p{L}\d'&-]+){0,4}?)` + stop, "iu").exec(text);
   if (m) return m[1].replace(/\s+/g, " ").trim().replace(/\b\p{L}/gu, (c) => c.toUpperCase()).slice(0, 120);
   // "hasta Honduras 5600", "hasta la calle Gorriti al 4300", "a la avenida Santa Fe al 3200", "en Av. Callao 1234".
@@ -272,7 +272,7 @@ export function parseDirection(text: string): Direction | null {
   const t = strip(text);
   // Arrival verbs decide first: "llego a Ezeiza" means FROM the airport even though it contains "a Ezeiza".
   if (/\b(llego|llegamos|llega|aterrizo|aterrizamos|aterriza|arrive|arriving|arrival|landing|land at|i land|we land)\b/.test(t)) return "from_airport";
-  if (/\b(al aeropuerto|hacia el aeropuerto|a ezeiza|a aeroparque|para ezeiza|para aeroparque|to the airport|to eze|to aep|to ezeiza|to aeroparque|mi vuelo sale|my flight leaves|departure|departing|salgo|me voy)\b/.test(t)) return "to_airport";
+  if (/\b(al aeropuerto|hacia el aeropuerto|hasta el aeropuerto|a ezeiza|a aeroparque|para ezeiza|para aeroparque|hasta ezeiza|hasta aeroparque|hacia ezeiza|hacia aeroparque|to the airport|to eze|to aep|to ezeiza|to aeroparque|mi vuelo sale|el vuelo sale|vuelo sale|sale mi vuelo|sale el vuelo|tomo el vuelo|tengo que tomar un vuelo|my flight leaves|flight leaves|catch (a|my) flight|departure|departing|salgo|me voy)\b/.test(t)) return "to_airport";
   if (/\b(desde el aeropuerto|del aeropuerto|desde ezeiza|desde aeroparque|de ezeiza|de aeroparque|from the airport|from eze|from aep|from ezeiza|from aeroparque|llego|aterrizo|aterriza|arrive|arriving|arrival|landing|land at|pick me up at (the )?airport|recoger en)\b/.test(t)) return "from_airport";
   return null;
 }
