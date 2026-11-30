@@ -38,7 +38,7 @@ export const DEMO_AIRPORTS: Airport[] = [
 const box = (w: number, s: number, e: number, n: number): [number, number][] => [[w, s], [e, s], [e, n], [w, n], [w, s]];
 
 export const DEMO_ZONES: Zone[] = [
-  { id: "b2222222-0000-4000-8000-000000000001", code: "palermo", name: "Palermo", polygon: [box(-58.445, -34.595, -58.400, -34.560)], active: true },
+  { id: "b2222222-0000-4000-8000-000000000001", code: "palermo", name: "Palermo", polygon: [box(-58.445, -34.605, -58.400, -34.560)], active: true },
   { id: "b2222222-0000-4000-8000-000000000002", code: "recoleta", name: "Recoleta", polygon: [box(-58.400, -34.600, -58.380, -34.580)], active: true },
   { id: "b2222222-0000-4000-8000-000000000003", code: "microcentro", name: "Microcentro / Retiro", polygon: [box(-58.380, -34.612, -58.367, -34.590)], active: true },
   { id: "b2222222-0000-4000-8000-000000000004", code: "puerto_madero", name: "Puerto Madero", polygon: [box(-58.367, -34.625, -58.355, -34.595)], active: true },

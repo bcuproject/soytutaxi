@@ -157,3 +157,29 @@ describe("AviationStack format", () => {
     expect(parseBoardAs(BODY, "arr", Date.parse("2026-11-29T12:00:00Z"), Date.parse("2026-11-29T13:00:00Z"))).toEqual([]);
   });
 });
+
+describe("zone gaps (30/11: Hotel Familiar Gorriti is 50 m south of the Palermo box)", () => {
+  it("an address just past a zone's edge gets the nearest zone; far away stays outside", async () => {
+    const { zoneFor, kmToZone } = await import("@shared/domain/geo.ts");
+    const palermo = cfg.zones.find((z) => z.code === "palermo")!;
+    expect(kmToZone(-58.4204, -34.5954, palermo)).toBeLessThan(0.1);
+    expect(zoneFor(-58.4204, -34.5954, cfg.zones)?.code).toBe("palermo");          // Gorriti 3944
+    expect(zoneFor(-58.43, -34.58, cfg.zones)?.code).toBe("palermo");              // inside
+    expect(zoneFor(-58.5, -34.7, cfg.zones)).toBeUndefined();                       // really outside (≈10 km)
+    expect(zoneFor(-64.18, -31.4, cfg.zones)).toBeUndefined();                      // Córdoba
+  });
+
+  it("quotes Gorriti 3944 as Palermo with the map point confirmed, for typed and shared locations", async () => {
+    const gorriti = { label: "Hotel Familiar Gorriti, Gorriti 3944, CABA", lat: -34.5954, lng: -58.4204 };
+    const typed = await quoteWithPlace(trip({ zoneCode: "recoleta" }), cfg, { now: NOW }, fake({ honduras: gorriti }), "Recoleta");
+    expect(typed.zoneChangedTo).toBe("palermo");
+    expect(typed.outsideZones).toBe(false);
+    if (typed.result.kind === "invalid") throw new Error(JSON.stringify(typed.result.errors));
+    expect(typed.result.journey.zoneCode).toBe("palermo");
+    expect(typed.result.journey.pickup).toMatchObject({ lat: -34.5954, verified: true });
+    const { computeQuote } = await import("@shared/domain/quote.ts");
+    const shared = computeQuote(trip({ place: { text: "Ubicación enviada", lat: -34.5954, lng: -58.4204 } }), cfg, { now: NOW });
+    if (shared.kind === "invalid") throw new Error(JSON.stringify(shared.errors));
+    expect(shared.journey.pickup).toMatchObject({ verified: true });
+  });
+});

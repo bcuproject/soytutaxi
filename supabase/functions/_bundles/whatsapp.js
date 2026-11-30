@@ -867,6 +867,33 @@ function pointInZone(lng, lat, zone) {
 function zonesContaining(lng, lat, zones) {
   return zones.filter((z) => z.active && pointInZone(lng, lat, z));
 }
+function kmToZone(lng, lat, zone) {
+  if (pointInZone(lng, lat, zone)) return 0;
+  const ring = zone.polygon[0] ?? [];
+  const kx = 111.32 * Math.cos(lat * Math.PI / 180), ky = 110.57;
+  let best = Infinity;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const ax = (ring[j][0] - lng) * kx, ay = (ring[j][1] - lat) * ky, bx = (ring[i][0] - lng) * kx, by = (ring[i][1] - lat) * ky;
+    const dx = bx - ax, dy = by - ay, len = dx * dx + dy * dy;
+    const t = len ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len)) : 0;
+    best = Math.min(best, Math.hypot(ax + t * dx, ay + t * dy));
+  }
+  return best;
+}
+function zoneFor(lng, lat, zones, maxKm = 1.5) {
+  const inside = zonesContaining(lng, lat, zones)[0];
+  if (inside) return inside;
+  let best, bestKm = Infinity;
+  for (const z of zones) {
+    if (!z.active || !z.polygon.length) continue;
+    const km = kmToZone(lng, lat, z);
+    if (km < bestKm) {
+      bestKm = km;
+      best = z;
+    }
+  }
+  return bestKm <= maxKm ? best : void 0;
+}
 function isValidLatLng(lat, lng) {
   return typeof lat === "number" && typeof lng === "number" && Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
 }
@@ -909,7 +936,7 @@ function computeQuote(input, cfg, opts) {
     if (!isValidLatLng(lat, lng)) {
       errors.push({ field: "place.coordinates", code: "invalid_coordinates" });
     } else if (zone) {
-      if (pointInZone(lng, lat, zone)) {
+      if (pointInZone(lng, lat, zone) || zoneFor(lng, lat, cfg.zones)?.id === zone.id) {
         verified = true;
       } else {
         const actual = zonesContaining(lng, lat, cfg.zones);
@@ -1144,9 +1171,19 @@ async function quoteWithPlace(input, cfg, opts, geo, zoneName, keepZone = false)
   let zoneChangedTo = null, outsideZones = false;
   if (result.kind === "invalid" && result.errors.some((e) => e.field === "place.coordinates")) {
     const inside = keepZone ? [] : zonesContaining(found.lng, found.lat, cfg.zones);
+    const near = keepZone || inside.length ? void 0 : zoneFor(found.lng, found.lat, cfg.zones);
     if (inside.length) {
       zoneChangedTo = inside[0].code;
       result = computeQuote({ ...at, zoneCode: inside[0].code }, cfg, opts);
+    } else if (near) {
+      if (near.code !== input.zoneCode) zoneChangedTo = near.code;
+      result = computeQuote({ ...input, zoneCode: near.code, place: { text: found.label } }, cfg, opts);
+      if (result.kind !== "invalid") {
+        const city = result.journey.direction === "from_airport" ? result.journey.dropoff : result.journey.pickup;
+        city.lat = found.lat;
+        city.lng = found.lng;
+        city.verified = true;
+      }
     } else {
       outsideZones = !keepZone;
       result = computeQuote({ ...input, place: { text: found.label } }, cfg, opts);
@@ -3948,7 +3985,7 @@ ${lines.join("\n\n")}`);
   }
   applyLocation() {
     const { lat, lng, name, address } = this.msg.location;
-    const z = zonesContaining(lng, lat, this.deps.cfg.zones)[0];
+    const z = zoneFor(lng, lat, this.deps.cfg.zones);
     if (!z) {
       this.textOut(this.t("outside"));
       this.step = "zone";
@@ -4090,7 +4127,7 @@ ${lines.join("\n\n")}`);
     if (!d.zoneCode && d.placeText && this.deps.geocoder && d.zoneLooked !== d.placeText) {
       d.zoneLooked = d.placeText;
       const hit = await this.deps.geocoder.find(d.placeText).catch(() => null);
-      const z = hit && !hit.differs ? zonesContaining(hit.lng, hit.lat, this.deps.cfg.zones.filter((x) => x.active))[0] : void 0;
+      const z = hit && !hit.differs ? zoneFor(hit.lng, hit.lat, this.deps.cfg.zones) : void 0;
       if (z) d.zoneCode = z.code;
     }
     if (!d.date && !d.dateOptions && d.direction && d.airport && d.zoneCode && d.placeText && d.previewed !== this.routeKey() && await this.preview()) return;
