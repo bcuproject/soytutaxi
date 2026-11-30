@@ -34,6 +34,8 @@ export interface Draft {
   geoAsked?: boolean;
   /** The hotel/address was looked up on the map to find its zone (once per address). */
   zoneLooked?: string;
+  /** The price card was shown for this route (before the day and time), so it isn't repeated. */
+  previewed?: string;
   date?: string;
   dateOptions?: string[];
   time?: string;
@@ -657,7 +659,7 @@ class Turn {
         break;
       case "change":
         if (val === "route") { for (const k of ["direction", "airport", "zoneCode", "placeText", "lat", "lng", "flight"] as const) delete this.draft[k]; }
-        if (val === "when") { delete this.draft.date; delete this.draft.time; }
+        if (val === "when") { delete this.draft.date; delete this.draft.time; this.draft.previewed = this.routeKey(); }   // 📅 → straight to the picker
         if (val === "flight") delete this.draft.flight;
         if (val === "people") { delete this.draft.passengers; delete this.draft.largeBags; delete this.draft.carryOn; delete this.draft.vehicleClass; }
         if (val === "vehicle") return this.askVehicle();
@@ -707,6 +709,10 @@ class Turn {
       const z = hit && !hit.differs ? zonesContaining(hit.lng, hit.lat, this.deps.cfg.zones.filter((x) => x.active))[0] : undefined;
       if (z) d.zoneCode = z.code;
     }
+    // Price first (like the BCU chat): once the route is known, show the fixed fare with a 📅 button; the passenger
+    // picks the day and time after. Fares don't depend on the time, so the price shown is the price booked.
+    if (!d.date && !d.dateOptions && d.direction && d.airport && d.zoneCode && d.placeText
+        && d.previewed !== this.routeKey() && await this.preview()) return;
     for (const f of FIELD_ORDER) {
       if (f === "flight" && d.direction !== "from_airport") continue;
       if (d[f] === undefined || d[f] === "") return this.ask(f);
@@ -883,17 +889,66 @@ class Turn {
     return this.showReview();
   }
 
-  private showReview() {
-    const d = this.draft as Draft & { fare?: { total: number; currency: string; demo: boolean }; pickupAt?: string; buffer?: number | null };
-    const cfg = this.deps.cfg;
+  private routeKey() {
+    const d = this.draft;
+    return [d.direction, d.airport, d.zoneCode, d.placeText, d.passengers ?? "", d.largeBags ?? ""].join("|");
+  }
+
+  /** The price card before the day and time. False if it can't be priced yet (the normal questions go on). */
+  private async preview(): Promise<boolean> {
+    const d = this.draft, cfg = this.deps.cfg;
+    d.previewed = this.routeKey();
+    const pax = d.passengers ?? 1, bags = d.largeBags ?? 1, carry = d.carryOn ?? 0;
+    const input = {
+      direction: d.direction!, airport: d.airport!, zoneCode: d.zoneCode!, place: { text: d.placeText!, lat: d.lat ?? null, lng: d.lng ?? null },
+      date: addDaysLocal(this.today, 1), time: "12:00", flightDesignator: null,       // any day: the fare doesn't change with it
+      passengers: pax, largeBags: bags, carryOn: carry, vehicleClass: d.vehicleClass ?? null, locale: this.locale,
+    };
+    const geo = d.lat != null ? null : this.deps.geocoder ?? null;
+    const placed = await quoteWithPlace(input, cfg, { now: this.deps.now, allowMissingFlight: true }, geo,
+      cfg.zones.find((z) => z.code === d.zoneCode)?.name).catch(() => null);
+    if (!placed || placed.result.kind !== "priced") return false;
+    if (placed.found) {
+      d.geoLabel = placed.found.label;
+      if (placed.zoneChangedTo && placed.zoneChangedTo !== d.zoneCode) d.zoneCode = placed.zoneChangedTo;
+    }
+    const r = placed.result;
+    const { from, to } = this.places();
+    const brand = cfg.name || "SoyTuTaxi";
+    this.step = "date";                         // the card is the date question: typing "mañana 06:00" works too
+    this.replies.push({
+      type: "buttons",
+      ...(this.deps.reviewImage ? { headerImage: this.deps.reviewImage } : {}),
+      text: this.t("preview", {
+        brand, from, to,
+        people: d.passengers !== undefined ? this.t("previewPeople", { pax, bags }) : this.t("previewPeopleGuess", { pax, bags }),
+        vehicle: this.vehicleLabel(r.vehicleClass), price: formatMoney(r.fare.totalMinor, r.fare.currency, this.locale),
+        demo: r.fare.isDemo ? this.t("demo") : "",
+      }),
+      footer: this.t("reviewFooter", { brand }),
+      buttons: [{ id: "change:when", title: this.t("btnWhen") }, { id: "review:change", title: this.t("btnChange") }, { id: "review:staff", title: this.t("btnStaff") }],
+    });
+    return true;
+  }
+
+  /** Origen / Destino lines for the summary cards, with ✅ when the map confirmed the place. */
+  private places() {
+    const d = this.draft, cfg = this.deps.cfg;
     const zone = cfg.zones.find((z) => z.code === d.zoneCode)?.name ?? "";
     const typed = d.geoLabel ?? d.placeText ?? "";
-    // ✅ when Google confirmed the address (or the passenger shared their location), as on the 247 CarZ summary.
     const checked = !!d.geoLabel || d.lat != null;
     const place = `${typed}${zone && !typed.includes(zone) ? ` (${zone})` : ""} ${checked ? "✅" : this.t("unverified")}`;
     const ap = cfg.airports.find((a) => a.iata === d.airport);
     const airport = `${ap?.name ?? d.airport} (${d.airport}) ✅`;
     const [from, to] = d.direction === "from_airport" ? [airport, place] : [place, airport];
+    return { from, to };
+  }
+
+  private showReview() {
+    const d = this.draft as Draft & { fare?: { total: number; currency: string; demo: boolean }; pickupAt?: string; buffer?: number | null };
+    const cfg = this.deps.cfg;
+    // ✅ when Google confirmed the address (or the passenger shared their location), as on the 247 CarZ summary.
+    const { from, to } = this.places();
     const modes = cfg.policy.config.allowed_payment_modes
       .filter((m) => ["prepaid", "pay_on_pickup_cash", "pay_on_pickup_card"].includes(m))
       .map((m) => this.t(`payMode_${m}` as Parameters<typeof say>[1]));
