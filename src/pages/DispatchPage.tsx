@@ -912,7 +912,7 @@ function PaymentTestSwitch() {
           <div className="font-semibold text-white">{st.testMode ? "🧪 Modo prueba: activado" : st.mpEnvironment === "test" ? "🧪 Mercado Pago de prueba" : "💳 Cobros reales con Mercado Pago"}</div>
           <p className="mt-0.5 text-xs text-ink-300">{st.testMode
             ? "Los pasajeros pagan en una pantalla de prueba: el pago simulado confirma el viaje y avisa por WhatsApp, como uno real. No se cobra nada."
-            : st.mpEnvironment === "test" ? "Checkout de prueba de Mercado Pago con tus credenciales de prueba. No se cobra nada; los pasajeros reales no pueden pagar."
+            : st.mpEnvironment === "test" ? "Credenciales de prueba de Mercado Pago: se paga con un usuario comprador de prueba. No se cobra nada; los pasajeros reales no pueden pagar."
             : "Los pasajeros pagan de verdad en el checkout de Mercado Pago."}</p>
         </div>
         <button type="button" role="switch" aria-checked={st.testMode} onClick={flip} data-testid="pay-test-toggle"
@@ -924,7 +924,7 @@ function PaymentTestSwitch() {
         <div className="mt-3 grid gap-1.5" role="radiogroup" aria-label="Credenciales de Mercado Pago" data-testid="mp-env">
           <span className="text-xs text-ink-300">¿Qué credenciales de Mercado Pago cargaste?</span>
           {([["live", "Reales (producción)", "Cobra de verdad."],
-             ["test", "De prueba", "Checkout de prueba de Mercado Pago: pagá con un usuario comprador de prueba y tarjetas de prueba. No se cobra."]] as const).map(([v, label, hint]) => (
+             ["test", "De prueba", "Pagá con un usuario comprador de prueba (en una ventana de incógnito) y tarjetas de prueba. No se cobra."]] as const).map(([v, label, hint]) => (
             <label key={v} className={cx("flex cursor-pointer items-start gap-2 rounded-lg border px-3 py-2 text-xs",
               (st.mpEnvironment ?? "live") === v ? "border-cab-500 bg-ink-950" : "border-ink-700")}>
               <input type="radio" name="mp-env" className="mt-0.5" checked={(st.mpEnvironment ?? "live") === v} data-testid={`mp-env-${v}`}

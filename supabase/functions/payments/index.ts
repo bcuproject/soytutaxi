@@ -78,8 +78,8 @@ const deps = {
   get mp() {
     if (testMode.on) return simulatedMp(PUBLIC_APP_URL);
     const t = SEC.get("MP_ACCESS_TOKEN");
-    // "Mercado Pago de prueba" (Despacho → Cobros): test credentials + Mercado Pago's test checkout
-    return t ? mercadoPago(t, fetch, { sandbox: testMode.mpTest }) : null;
+    // "Mercado Pago de prueba" (Despacho → Cobros): test credentials, paid by a test buyer
+    return t ? mercadoPago(t, fetch, { test: testMode.mpTest }) : null;
   },
   publicAppUrl: PUBLIC_APP_URL,
   notificationUrl: `${SUPABASE_URL.replace(/\/$/, "")}/functions/v1/payments/webhook`,

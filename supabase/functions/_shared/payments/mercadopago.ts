@@ -34,12 +34,13 @@ export interface MercadoPago {
 }
 
 /**
- * sandbox: send buyers to Mercado Pago's test checkout (sandbox_init_point). Set it from the explicit
- * "Mercado Pago de prueba" setting: test credentials now start with APP_USR- like live ones, so the prefix
- * can't tell them apart. Old TEST- tokens are still treated as test.
+ * Checkout link: old TEST- tokens use sandbox_init_point. Today's test credentials (APP_USR-, from Mercado Pago's
+ * automatic test seller account) use the normal init_point: Mercado Pago shows its error page if they're sent to
+ * the sandbox address. The buyer logs in with a test buyer account and pays with test cards.
+ * opts.test marks the explicit "De prueba" setting (used by the caller, e.g. to skip the live collector check).
  */
-export function mercadoPago(accessToken: string, fetchImpl: typeof fetch = fetch, opts: { sandbox?: boolean } = {}): MercadoPago {
-  const sandbox = opts.sandbox === true || accessToken.startsWith("TEST-");
+export function mercadoPago(accessToken: string, fetchImpl: typeof fetch = fetch, _opts: { test?: boolean } = {}): MercadoPago {
+  const sandbox = accessToken.startsWith("TEST-");
   async function call(method: string, path: string, body?: unknown, idem?: string) {
     const r = await fetchImpl(`${API}${path}`, {
       method,

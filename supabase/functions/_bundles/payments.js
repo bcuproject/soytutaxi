@@ -50,8 +50,8 @@ async function verifyMpSignature(xSignature, xRequestId, dataId, secret, now = D
   for (let i = 0; i < mac.length && i < v1.length; i++) diff |= mac.charCodeAt(i) ^ v1.toLowerCase().charCodeAt(i);
   return diff === 0;
 }
-function mercadoPago(accessToken, fetchImpl = fetch, opts = {}) {
-  const sandbox = opts.sandbox === true || accessToken.startsWith("TEST-");
+function mercadoPago(accessToken, fetchImpl = fetch, _opts = {}) {
+  const sandbox = accessToken.startsWith("TEST-");
   async function call(method, path, body, idem) {
     const r = await fetchImpl(`${API}${path}`, {
       method,
@@ -314,7 +314,7 @@ var deps = {
   get mp() {
     if (testMode.on) return simulatedMp(PUBLIC_APP_URL);
     const t = SEC.get("MP_ACCESS_TOKEN");
-    return t ? mercadoPago(t, fetch, { sandbox: testMode.mpTest }) : null;
+    return t ? mercadoPago(t, fetch, { test: testMode.mpTest }) : null;
   },
   publicAppUrl: PUBLIC_APP_URL,
   notificationUrl: `${SUPABASE_URL.replace(/\/$/, "")}/functions/v1/payments/webhook`,

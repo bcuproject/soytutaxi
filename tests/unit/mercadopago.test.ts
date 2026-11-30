@@ -12,8 +12,8 @@ describe("Mercado Pago checkout link", () => {
   it("live credentials go to the real checkout", async () => {
     expect((await mercadoPago("APP_USR-123-abc", fakeFetch).createPreference(pref)).url).toContain("https://www.mercadopago");
   });
-  it("test credentials (APP_USR-, chosen as 'De prueba') go to the test checkout", async () => {
-    expect((await mercadoPago("APP_USR-123-abc", fakeFetch, { sandbox: true }).createPreference(pref)).url).toContain("https://sandbox.mercadopago");
+  it("today's test credentials (APP_USR-, 'De prueba') use the normal checkout, paid by a test buyer", async () => {
+    expect((await mercadoPago("APP_USR-123-abc", fakeFetch, { test: true }).createPreference(pref)).url).toContain("https://www.mercadopago");
   });
   it("old TEST- tokens still go to the test checkout", async () => {
     expect((await mercadoPago("TEST-123-abc", fakeFetch).createPreference(pref)).url).toContain("https://sandbox.mercadopago");
