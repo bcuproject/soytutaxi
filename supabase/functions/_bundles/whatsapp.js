@@ -3292,6 +3292,10 @@ function parseCount(text, kind) {
   const v = /^\d+$/.test(m[1]) ? +m[1] : words[m[1]];
   return v >= 0 && v <= 60 ? v : null;
 }
+function mentionsDay(text) {
+  const t = strip(text);
+  return /\b(hoy|manana|pasado manana|lunes|martes|miercoles|jueves|viernes|sabado|domingo|today|tonight|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|esta noche|este finde|fin de semana|next week|semana que viene|proxima semana)\b/.test(t) || /\b\d{1,2}\s*[/.-]\s*\d{1,2}\b/.test(t) || new RegExp(`\\b\\d{1,2}\\s*(de\\s+)?(${Object.keys(MONTHS).join("|")})\\b|\\b(${Object.keys(MONTHS).join("|")})\\s+\\d{1,2}\\b`).test(t);
+}
 function detectLanguage(text) {
   const t = strip(text);
   const en2 = (t.match(/\b(hi|hello|hey|please|airport|tomorrow|today|from|to the|flight|pick|need|want|book|taxi to|people|bags|thanks|thank you|english)\b/g) ?? []).length;
@@ -3494,7 +3498,7 @@ var Turn = class {
       this.textOut(this.t("voiceFailed"));
       return;
     }
-    if (this.deps.assistant && !["menu", "done", "handoff", "review"].includes(this.step) && looksLikeQuestion(this.text)) {
+    if (this.deps.assistant && !["menu", "done", "handoff", "review"].includes(this.step) && looksLikeQuestion(this.text) && !hasTripDetails(extractAll(this.text, this.deps.cfg.zones, this.today, this.locale))) {
       if (await this.askAssistant(this.step) === "handled") return this.next();
     }
     let wantsNewTrip = false;
@@ -3788,7 +3792,7 @@ ${lines.join("\n\n")}`);
     if (!e.zoneCode && ai.zone && cfg.zones.some((z) => z.active && z.code === ai.zone)) e.zoneCode = ai.zone;
     const aiAddr = ai.address ? String(ai.address).trim() : "";
     if (aiAddr.length >= 3 && (!e.placeText || aiAddr.length > e.placeText.length && strip(aiAddr).includes(strip(e.placeText)))) e.placeText = aiAddr.slice(0, 200);
-    if (!e.date && !e.dateOptions && ai.date && parseDate(String(ai.date), this.today, "es-AR")?.date) e.date = parseDate(String(ai.date), this.today, "es-AR").date;
+    if (!e.date && !e.dateOptions && ai.date && mentionsDay(this.text) && parseDate(String(ai.date), this.today, "es-AR")?.date) e.date = parseDate(String(ai.date), this.today, "es-AR").date;
     if (!e.time && ai.time) {
       const tm = parseTime(String(ai.time));
       if (tm) e.time = tm;
@@ -4454,8 +4458,12 @@ _${this.t("payNote")}_`,
     return new Intl.DateTimeFormat(this.locale === "en" ? "en-GB" : "es-AR", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" }).format(new Date(Date.UTC(y, m - 1, dd, 12)));
   }
 };
+var SMALL_TALK = /[¿]?\s*(que tal|qué tal|como estas|cómo estás|como esta|cómo está|como va|cómo va|todo bien|como andas|cómo andás|cómo andas|how are you|how's it going)\s*[?]?/gi;
+function hasTripDetails(e) {
+  return !!(e.direction || e.airport || e.zoneCode || e.placeText || e.date || e.dateOptions || e.time || e.flight) || e.passengers !== void 0 || e.largeBags !== void 0 || e.carryOn !== void 0;
+}
 function looksLikeQuestion(text) {
-  const t = text.trim().toLowerCase();
+  const t = text.replace(SMALL_TALK, " ").replace(/^[\s,.!]*(hola|buenas|buen dia|buenos dias|buenas tardes|buenas noches|hi|hello|hey)[\s,.!]*/i, "").trim().toLowerCase();
   if (/[?¿]/.test(t)) return true;
   return /^(como|cómo|cuanto|cuánto|cuanta|cuánta|cuantos|cuántos|donde|dónde|cuando|cuándo|puedo|pueden|aceptan|tienen|hay|incluye|es posible|se puede|how|what|where|when|can i|can you|do you|does|is it|is there|are there|will)\b/.test(t) && t.split(/\s+/).length >= 3;
 }

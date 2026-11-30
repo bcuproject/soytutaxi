@@ -310,6 +310,14 @@ export function parseCount(text: string, kind: "passengers" | "large" | "carry")
   return v >= 0 && v <= 60 ? v : null;
 }
 
+/** Does the message say which day (hoy, mañana, el viernes, 1/12, 3 de diciembre, tomorrow…)? */
+export function mentionsDay(text: string): boolean {
+  const t = strip(text);
+  return /\b(hoy|manana|pasado manana|lunes|martes|miercoles|jueves|viernes|sabado|domingo|today|tonight|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|esta noche|este finde|fin de semana|next week|semana que viene|proxima semana)\b/.test(t)
+    || /\b\d{1,2}\s*[/.-]\s*\d{1,2}\b/.test(t)
+    || new RegExp(`\\b\\d{1,2}\\s*(de\\s+)?(${Object.keys(MONTHS).join("|")})\\b|\\b(${Object.keys(MONTHS).join("|")})\\s+\\d{1,2}\\b`).test(t);
+}
+
 export function detectLanguage(text: string): Locale | null {
   const t = strip(text);
   const en = (t.match(/\b(hi|hello|hey|please|airport|tomorrow|today|from|to the|flight|pick|need|want|book|taxi to|people|bags|thanks|thank you|english)\b/g) ?? []).length;
