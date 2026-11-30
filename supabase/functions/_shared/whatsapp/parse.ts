@@ -102,20 +102,119 @@ function fmt(h: number, min: number, ampm?: string): string | null {
 // Two-letter words that look like airline codes when followed by a number ("at 6", "a las 9").
 const NOT_AIRLINES = new Set(["AT", "TO", "ON", "IN", "BY", "ME", "MY", "US", "WE", "AL", "EL", "DE", "EN", "UN", "SI", "NO", "OR", "AS", "IS", "IT", "OF", "UP", "SO", "AM", "PM", "HS", "YO", "MI", "SE", "LO", "TE", "ES", "ID"]);
 
-export function parseFlight(text: string): string | null {
-  const up = text.toUpperCase();
+/** `asked`: the passenger is answering "what's your flight number?", so spelled letters count without "vuelo". */
+export function parseFlight(text: string, asked = false): string | null {
+  const up = spokenFlight(text, asked).toUpperCase();
   // Joined form: AR1303, LA4521, G31234, AA997A
   for (const x of up.matchAll(/\b([A-Z][A-Z0-9]|[0-9][A-Z])([A-Z]?)(\d{1,4})([A-Z]?)\b/g)) {
     const f = normalizeFlight(x[0]);
     if (FLIGHT_RE.test(f) && !NOT_AIRLINES.has(x[1])) return f;
   }
-  // Separated form: "AR 1303", "LA-4521" (needs ≥ 2 digits to avoid "at 6")
-  for (const x of up.matchAll(/\b([A-Z][A-Z0-9]|[0-9][A-Z])[\s-](\d{2,4})([A-Z]?)\b/g)) {
+  // Separated form: "AR 1303", "LA-4521", and said in pairs "AR 13 93" (needs ≥ 2 digits to avoid "at 6").
+  // More than 4 digits ("AR 131 514") is not a flight: null, so the passenger is asked again (never cut short).
+  for (const x of up.matchAll(/\b([A-Z][A-Z0-9]|[0-9][A-Z])[\s-]+(\d{1,4})((?:[\s-]+\d{1,4})*)([A-Z]?)\b/g)) {
     if (NOT_AIRLINES.has(x[1])) continue;
-    const f = normalizeFlight(x[0]);
+    const digits = x[2] + x[3].replace(/[\s-]/g, "");
+    if (digits.length < 2) continue;
+    if (digits.length > 4) return null;
+    const f = normalizeFlight(x[1] + digits + x[4]);
     if (FLIGHT_RE.test(f)) return f;
   }
   return null;
+}
+
+// Airline names people say instead of the code ("Aerolíneas Argentinas trece noventa y tres").
+const AIRLINE_NAMES: [RegExp, string][] = [
+  [/\baerolineas? argentinas?\b|\baerolineas?\b|\baustral\b/g, "AR"],
+  [/\blatam( airlines)?\b|\blan( airlines)?\b/g, "LA"],
+  [/\bamerican( airlines)?\b/g, "AA"],
+  [/\bunited( airlines)?\b/g, "UA"],
+  [/\bdelta( air lines| airlines)?\b/g, "DL"],
+  [/\biberia\b/g, "IB"],
+  [/\bair europa\b/g, "UX"],
+  [/\bair france\b/g, "AF"],
+  [/\bklm\b/g, "KL"],
+  [/\blufthansa\b/g, "LH"],
+  [/\bbritish airways\b/g, "BA"],
+  [/\bita airways\b/g, "AZ"],
+  [/\bemirates\b/g, "EK"],
+  [/\bqatar( airways)?\b/g, "QR"],
+  [/\bturkish( airlines)?\b/g, "TK"],
+  [/\baeromexico\b/g, "AM"],
+  [/\bavianca\b/g, "AV"],
+  [/\bcopa( airlines)?\b/g, "CM"],
+  [/\bgol( linhas aereas)?\b/g, "G3"],
+  [/\bfly ?bondi\b/g, "FO"],
+  [/\bjet ?smart\b/g, "WJ"],
+  [/\bparanair\b/g, "ZP"],
+  [/\bboliviana de aviacion\b/g, "OB"],
+];
+
+const NUM: Record<string, number> = {
+  cero: 0, uno: 1, un: 1, una: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6, siete: 7, ocho: 8, nueve: 9,
+  diez: 10, once: 11, doce: 12, trece: 13, catorce: 14, quince: 15, dieciseis: 16, diecisiete: 17, dieciocho: 18, diecinueve: 19,
+  veinte: 20, veintiuno: 21, veintiun: 21, veintidos: 22, veintitres: 23, veinticuatro: 24, veinticinco: 25, veintiseis: 26,
+  veintisiete: 27, veintiocho: 28, veintinueve: 29, treinta: 30, cuarenta: 40, cincuenta: 50, sesenta: 60, setenta: 70,
+  ochenta: 80, noventa: 90, cien: 100, ciento: 100, doscientos: 200, trescientos: 300, cuatrocientos: 400, quinientos: 500,
+  seiscientos: 600, setecientos: 700, ochocientos: 800, novecientos: 900,
+  zero: 0, oh: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11,
+  twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20,
+  thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90,
+};
+
+const NUM_WORD = `(?:y|and|mil|thousand|hundred|${Object.keys(NUM).sort((x, y) => y.length - x.length).join("|")})`;
+const NUM_RUN = new RegExp(`\\b([a-z][a-z0-9]|[0-9][a-z]|vuelo|flight|numero|number)((?:\\s+${NUM_WORD}\\b)+)`, "g");
+
+/** Number words → digits, keeping pairs as said: "trece noventa y tres" → "1393", "mil trescientos noventa y tres" → "1393",
+ *  "uno tres nueve tres" → "1393", "cuarenta y cuatro cero dos" → "4402". Groups are joined as digits. */
+export function wordsToDigits(words: string[]): string {
+  const groups: number[] = [];
+  let cur: number | null = null, afterY = false;
+  const close = () => { if (cur !== null) groups.push(cur); cur = null; afterY = false; };
+  for (const w of words) {
+    if (w === "y" || w === "and") { afterY = cur !== null && cur % 10 === 0 && cur % 100 >= 20; continue; }
+    if (w === "mil" || w === "thousand") { cur = (cur ?? 1) * 1000; continue; }
+    if (w === "hundred") { cur = (cur ?? 1) * 100; continue; }
+    const v = NUM[w];
+    if (v === undefined) continue;
+    const roundHundreds = cur !== null && cur > 0 && cur % 100 === 0;
+    if (v >= 100) { if (cur !== null && cur >= 1000 && cur % 1000 === 0) cur += v; else { close(); cur = v; } }
+    else if (v >= 20 && v % 10 === 0) { if (roundHundreds) cur! += v; else { close(); cur = v; } }
+    else if (v < 10) {
+      if (afterY || (cur !== null && cur % 10 === 0 && cur % 100 >= 20 && words.includes("-"))) { cur! += v; afterY = false; }
+      else if (roundHundreds) cur! += v;
+      else { close(); cur = v; }
+    } else { if (roundHundreds) cur! += v; else { close(); cur = v; } }
+  }
+  close();
+  return groups.map(String).join("");
+}
+
+/** A spoken flight as a written one: airline names to codes, spelled letters joined ("A R" → "AR"),
+ *  number words to digits ("A R trece noventa y tres" → "AR 1393"). Only near "vuelo"/"flight" or a code. */
+export function spokenFlight(text: string, asked = false): string {
+  let t = strip(text).replace(/(\d)-(\d)/g, "$1 $2");
+  for (const [re, code] of AIRLINE_NAMES) t = t.replace(re, ` ${code.toLowerCase()} `);
+  // "a. r." / "a r" / "a erre" right before a number (word or digit) → "ar"
+  t = t.replace(/\b([a-z])\.?\s+(erre|[a-z])\.?\s+(?=(\d|[a-z]+))/g, (m, a, b, _n, off, all) => {
+    const rest = all.slice(off + m.length);
+    const first = rest.split(/\s+/)[0];
+    if (!/^\d/.test(first) && NUM[first] === undefined && first !== "mil" && first !== "thousand") return m;
+    if (!asked && b !== "erre" && !/\b(vuelo|flight|numero|number)\b/.test(all) && !/^\d/.test(first)) return m;
+    return `${a}${b === "erre" ? "r" : b} `;
+  });
+  // Number words after a code or after "vuelo"/"flight": convert the run into digits.
+  t = t.replace(NUM_RUN, (m: string, head: string, run: string) => {
+    const words: string[] = run.trim().split(/\s+/);
+    let n = 0;
+    while (n < words.length && (NUM[words[n]] !== undefined || ["y", "and", "mil", "thousand", "hundred"].includes(words[n]))) n++;
+    while (n > 0 && ["y", "and"].includes(words[n - 1])) n--;
+    if (!words.slice(0, n).some((w) => NUM[w] !== undefined)) return m;
+    const digits = wordsToDigits(words.slice(0, n));
+    return `${head} ${digits}${n < words.length ? " " + words.slice(n).join(" ") : ""}`;
+  });
+  // "vuelo 1393" with the airline said earlier ("Aerolíneas ... vuelo 1393") stays as it is: no guessing the airline.
+  return t;
 }
 
 export function parseAirport(text: string): string | null {

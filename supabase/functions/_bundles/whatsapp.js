@@ -2965,18 +2965,206 @@ function fmt2(h, min, ampm) {
   return `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
 }
 var NOT_AIRLINES = /* @__PURE__ */ new Set(["AT", "TO", "ON", "IN", "BY", "ME", "MY", "US", "WE", "AL", "EL", "DE", "EN", "UN", "SI", "NO", "OR", "AS", "IS", "IT", "OF", "UP", "SO", "AM", "PM", "HS", "YO", "MI", "SE", "LO", "TE", "ES", "ID"]);
-function parseFlight2(text) {
-  const up = text.toUpperCase();
+function parseFlight2(text, asked = false) {
+  const up = spokenFlight(text, asked).toUpperCase();
   for (const x of up.matchAll(/\b([A-Z][A-Z0-9]|[0-9][A-Z])([A-Z]?)(\d{1,4})([A-Z]?)\b/g)) {
     const f = normalizeFlight(x[0]);
     if (FLIGHT_RE.test(f) && !NOT_AIRLINES.has(x[1])) return f;
   }
-  for (const x of up.matchAll(/\b([A-Z][A-Z0-9]|[0-9][A-Z])[\s-](\d{2,4})([A-Z]?)\b/g)) {
+  for (const x of up.matchAll(/\b([A-Z][A-Z0-9]|[0-9][A-Z])[\s-]+(\d{1,4})((?:[\s-]+\d{1,4})*)([A-Z]?)\b/g)) {
     if (NOT_AIRLINES.has(x[1])) continue;
-    const f = normalizeFlight(x[0]);
+    const digits = x[2] + x[3].replace(/[\s-]/g, "");
+    if (digits.length < 2) continue;
+    if (digits.length > 4) return null;
+    const f = normalizeFlight(x[1] + digits + x[4]);
     if (FLIGHT_RE.test(f)) return f;
   }
   return null;
+}
+var AIRLINE_NAMES = [
+  [/\baerolineas? argentinas?\b|\baerolineas?\b|\baustral\b/g, "AR"],
+  [/\blatam( airlines)?\b|\blan( airlines)?\b/g, "LA"],
+  [/\bamerican( airlines)?\b/g, "AA"],
+  [/\bunited( airlines)?\b/g, "UA"],
+  [/\bdelta( air lines| airlines)?\b/g, "DL"],
+  [/\biberia\b/g, "IB"],
+  [/\bair europa\b/g, "UX"],
+  [/\bair france\b/g, "AF"],
+  [/\bklm\b/g, "KL"],
+  [/\blufthansa\b/g, "LH"],
+  [/\bbritish airways\b/g, "BA"],
+  [/\bita airways\b/g, "AZ"],
+  [/\bemirates\b/g, "EK"],
+  [/\bqatar( airways)?\b/g, "QR"],
+  [/\bturkish( airlines)?\b/g, "TK"],
+  [/\baeromexico\b/g, "AM"],
+  [/\bavianca\b/g, "AV"],
+  [/\bcopa( airlines)?\b/g, "CM"],
+  [/\bgol( linhas aereas)?\b/g, "G3"],
+  [/\bfly ?bondi\b/g, "FO"],
+  [/\bjet ?smart\b/g, "WJ"],
+  [/\bparanair\b/g, "ZP"],
+  [/\bboliviana de aviacion\b/g, "OB"]
+];
+var NUM = {
+  cero: 0,
+  uno: 1,
+  un: 1,
+  una: 1,
+  dos: 2,
+  tres: 3,
+  cuatro: 4,
+  cinco: 5,
+  seis: 6,
+  siete: 7,
+  ocho: 8,
+  nueve: 9,
+  diez: 10,
+  once: 11,
+  doce: 12,
+  trece: 13,
+  catorce: 14,
+  quince: 15,
+  dieciseis: 16,
+  diecisiete: 17,
+  dieciocho: 18,
+  diecinueve: 19,
+  veinte: 20,
+  veintiuno: 21,
+  veintiun: 21,
+  veintidos: 22,
+  veintitres: 23,
+  veinticuatro: 24,
+  veinticinco: 25,
+  veintiseis: 26,
+  veintisiete: 27,
+  veintiocho: 28,
+  veintinueve: 29,
+  treinta: 30,
+  cuarenta: 40,
+  cincuenta: 50,
+  sesenta: 60,
+  setenta: 70,
+  ochenta: 80,
+  noventa: 90,
+  cien: 100,
+  ciento: 100,
+  doscientos: 200,
+  trescientos: 300,
+  cuatrocientos: 400,
+  quinientos: 500,
+  seiscientos: 600,
+  setecientos: 700,
+  ochocientos: 800,
+  novecientos: 900,
+  zero: 0,
+  oh: 0,
+  one: 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8,
+  nine: 9,
+  ten: 10,
+  eleven: 11,
+  twelve: 12,
+  thirteen: 13,
+  fourteen: 14,
+  fifteen: 15,
+  sixteen: 16,
+  seventeen: 17,
+  eighteen: 18,
+  nineteen: 19,
+  twenty: 20,
+  thirty: 30,
+  forty: 40,
+  fifty: 50,
+  sixty: 60,
+  seventy: 70,
+  eighty: 80,
+  ninety: 90
+};
+var NUM_WORD = `(?:y|and|mil|thousand|hundred|${Object.keys(NUM).sort((x, y) => y.length - x.length).join("|")})`;
+var NUM_RUN = new RegExp(`\\b([a-z][a-z0-9]|[0-9][a-z]|vuelo|flight|numero|number)((?:\\s+${NUM_WORD}\\b)+)`, "g");
+function wordsToDigits(words) {
+  const groups = [];
+  let cur = null, afterY = false;
+  const close = () => {
+    if (cur !== null) groups.push(cur);
+    cur = null;
+    afterY = false;
+  };
+  for (const w of words) {
+    if (w === "y" || w === "and") {
+      afterY = cur !== null && cur % 10 === 0 && cur % 100 >= 20;
+      continue;
+    }
+    if (w === "mil" || w === "thousand") {
+      cur = (cur ?? 1) * 1e3;
+      continue;
+    }
+    if (w === "hundred") {
+      cur = (cur ?? 1) * 100;
+      continue;
+    }
+    const v = NUM[w];
+    if (v === void 0) continue;
+    const roundHundreds = cur !== null && cur > 0 && cur % 100 === 0;
+    if (v >= 100) {
+      if (cur !== null && cur >= 1e3 && cur % 1e3 === 0) cur += v;
+      else {
+        close();
+        cur = v;
+      }
+    } else if (v >= 20 && v % 10 === 0) {
+      if (roundHundreds) cur += v;
+      else {
+        close();
+        cur = v;
+      }
+    } else if (v < 10) {
+      if (afterY || cur !== null && cur % 10 === 0 && cur % 100 >= 20 && words.includes("-")) {
+        cur += v;
+        afterY = false;
+      } else if (roundHundreds) cur += v;
+      else {
+        close();
+        cur = v;
+      }
+    } else {
+      if (roundHundreds) cur += v;
+      else {
+        close();
+        cur = v;
+      }
+    }
+  }
+  close();
+  return groups.map(String).join("");
+}
+function spokenFlight(text, asked = false) {
+  let t = strip(text).replace(/(\d)-(\d)/g, "$1 $2");
+  for (const [re, code] of AIRLINE_NAMES) t = t.replace(re, ` ${code.toLowerCase()} `);
+  t = t.replace(/\b([a-z])\.?\s+(erre|[a-z])\.?\s+(?=(\d|[a-z]+))/g, (m, a, b, _n, off, all) => {
+    const rest = all.slice(off + m.length);
+    const first2 = rest.split(/\s+/)[0];
+    if (!/^\d/.test(first2) && NUM[first2] === void 0 && first2 !== "mil" && first2 !== "thousand") return m;
+    if (!asked && b !== "erre" && !/\b(vuelo|flight|numero|number)\b/.test(all) && !/^\d/.test(first2)) return m;
+    return `${a}${b === "erre" ? "r" : b} `;
+  });
+  t = t.replace(NUM_RUN, (m, head, run) => {
+    const words = run.trim().split(/\s+/);
+    let n = 0;
+    while (n < words.length && (NUM[words[n]] !== void 0 || ["y", "and", "mil", "thousand", "hundred"].includes(words[n]))) n++;
+    while (n > 0 && ["y", "and"].includes(words[n - 1])) n--;
+    if (!words.slice(0, n).some((w) => NUM[w] !== void 0)) return m;
+    const digits = wordsToDigits(words.slice(0, n));
+    return `${head} ${digits}${n < words.length ? " " + words.slice(n).join(" ") : ""}`;
+  });
+  return t;
 }
 function parseAirport(text) {
   const t = strip(text);
@@ -3227,7 +3415,7 @@ var Turn = class {
       wantsNewTrip = r === "book";
     }
     const extracted = await this.understand();
-    if (extracted.language && ["menu", "done"].includes(this.step) && !this.hasAnyField()) this.locale = extracted.language;
+    if (extracted.language && (["menu", "done"].includes(this.step) && !this.hasAnyField() || this.text.split(/\s+/).filter(Boolean).length >= 6)) this.locale = extracted.language;
     const stepBefore = this.step;
     const captured = this.applyStepText(extracted);
     if (stepBefore === "name" && captured) return this.confirm();
@@ -3491,7 +3679,7 @@ ${lines.join("\n\n")}`);
     const cfg = this.deps.cfg;
     const e = extractAll(this.text, cfg.zones, this.today, this.locale);
     const words = this.text.split(/\s+/).filter(Boolean).length;
-    const useAi = this.deps.ai && words >= 4 && !["name", "address", "time", "flight"].includes(this.step);
+    const useAi = this.deps.ai && words >= 4 && !["name", "address", "time"].includes(this.step) && !(this.step === "flight" && parseFlight2(this.text, true));
     if (!useAi) return e;
     const weekday = new Intl.DateTimeFormat("en-US", { timeZone: cfg.timezone, weekday: "long" }).format(this.deps.now);
     const ai = await this.deps.ai.extract(this.text, {
@@ -3572,13 +3760,14 @@ ${lines.join("\n\n")}`);
         return false;
       }
       case "flight": {
-        const f = parseFlight2(t);
+        const f = parseFlight2(t, true) ?? e.flight ?? null;
         if (f) {
           this.draft.flight = f;
           this.clearQuote();
           return true;
         }
-        this.textOut(this.t("badFlight"));
+        const other = e.direction || e.airport || e.zoneCode || e.placeText || e.date || e.time || e.passengers !== void 0 || e.largeBags !== void 0 || e.carryOn !== void 0 || e.wantsStaff;
+        if (!other) this.textOut(this.t("badFlight"));
         return false;
       }
       case "date":
