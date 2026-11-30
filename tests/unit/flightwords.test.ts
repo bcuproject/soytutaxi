@@ -44,7 +44,9 @@ it("voice notes while waiting for the flight: no false 'not valid', replies in S
   expect(first).not.toMatch(/no parece válido|doesn't look right/);
   expect(first).not.toContain("¿En qué zona");                               // the hotel's zone comes from the map
   expect(conv.draft.zoneCode).toBe("palermo");
-  expect(first).toContain("¿Qué día llegás?");                              // a fresh request: the old date isn't assumed
+  expect(first).toContain("Tarifa fija");                                  // a fresh request: price first, the old date isn't assumed
+  expect(first).toContain("elegí el día y la hora");
+  expect(conv.draft.date).toBeUndefined();
   expect(conv.locale).toBe("es-AR");
   await say("Mi vuelo es el Aerolíneas Argentinas 13 93");
   expect(conv.draft.flight).toBe("AR1393");
@@ -112,5 +114,5 @@ it("small talk isn't a question; a voice note with trip details is booking data 
   conv = { ...conv, step: "date", draft: {} };
   const r = await say("Buenas, necesito un traslado desde Ezeiza hasta la calle Gorriti al 4300 en Palermo.");
   expect(conv.draft.date).toBeUndefined();                                     // the AI's "today" isn't taken
-  expect(r).toContain("¿Qué día llegás?");
+  expect(r).toContain("elegí el día y la hora");                                // price card, then the day
 });

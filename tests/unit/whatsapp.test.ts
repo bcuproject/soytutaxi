@@ -48,7 +48,12 @@ describe("WhatsApp booking — guided buttons", () => {
     expect(ids(await send({ reply: "dir:from_airport" }))).toEqual(["ap:EZE", "ap:AEP"]);
     expect(ids(await send({ reply: "ap:EZE" }))).toContain("zone:palermo");
     expect(all(await send({ reply: "zone:palermo" }))).toContain("dirección o el hotel en *Palermo*");
-    expect(ids(await send("Honduras 5600"))).toEqual(["date:today", "date:tomorrow"]);
+    // Price first: the fixed fare with a 📅 button, the day and time come after.
+    const card = all(await send("Honduras 5600"));
+    expect(card).toContain("Tarifa fija");
+    expect(card).toMatch(/USD\s*30,00/);
+    expect(ids(last().replies)).toEqual(["change:when", "review:change", "review:staff"]);
+    expect(ids(await send({ reply: "change:when" }))).toEqual(["date:today", "date:tomorrow"]);
     expect(all(await send({ reply: "date:tomorrow" }))).toContain("aterriza");
     expect(all(await send("10:30"))).toContain("número de vuelo");
     expect(ids(await send("ar 1303"))).toContain("pax:2");
@@ -619,7 +624,8 @@ describe("date & time picker (WhatsApp Flow)", () => {
     deps.dateFlowId = "FLOW123";
     conv.draft = { direction: "from_airport", airport: "EZE", zoneCode: "palermo", placeText: "Gorriti 3944" };
     conv.step = "direction";
-    const ask = await send({ reply: "zone:palermo" });
+    expect(all(await send({ reply: "zone:palermo" }))).toContain("Tarifa fija");      // price first
+    const ask = await send({ reply: "change:when" });                                  // 📅 → the calendar form
     const form = ask.find((m) => m.type === "flow") as Extract<Outbound, { type: "flow" }>;
     expect(form).toBeTruthy();
     expect(form.flowId).toBe("FLOW123");

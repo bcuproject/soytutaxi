@@ -2567,6 +2567,9 @@ var es = {
   manual: "Para ese recorrido la tarifa se cotiza a mano. Ya avis\xE9 al equipo y te escriben por ac\xE1 en breve \u{1F64C}",
   review: "\u{1F695} *{brand} \u2014 Resumen de tu reserva*\n\n\u{1F4CD} *Origen:* {from}\n\u{1F4CD} *Destino:* {to}\n{flight}\u{1F464} *Pasajeros:* {people}\n\u{1F697} *Veh\xEDculo:* {vehicle}\n\u{1F550} *Cu\xE1ndo:* {when}\n\n\u{1F4B0} *Tu tarifa fija: {price}*{demo}\n{pay}\n_La tarifa fija es para el viaje reservado. Precio v\xE1lido {mins} min._",
   reviewFlight: "\u2708\uFE0F *Vuelo:* {flight} \xB7 aterriza {time}\n",
+  preview: "\u{1F695} *{brand} \u2014 Tu traslado*\n\n\u{1F4CD} *Origen:* {from}\n\u{1F4CD} *Destino:* {to}\n\u{1F464} *Pasajeros:* {people}\n\u{1F697} *Veh\xEDculo:* {vehicle}\n\u{1F550} *Cu\xE1ndo:* _eleg\xED el d\xEDa y la hora_ \u{1F447}\n\n\u{1F4B0} *Tarifa fija: {price}*{demo}\n_Toc\xE1 *\u{1F4C5} Fecha y hora* o escribilo (ej. *ma\xF1ana 06:00*). Despu\xE9s te pido el vuelo y confirm\xE1s._",
+  previewPeople: "{pax} \xB7 \u{1F9F3} {bags} valijas",
+  previewPeopleGuess: "{pax} \xB7 \u{1F9F3} {bags} valija _(si son m\xE1s, toc\xE1 \u270F\uFE0F Cambiar)_",
   reviewPeople: "{pax} \xB7 \u{1F9F3} {bags} valijas \xB7 \u{1F392} {carry} de mano",
   reviewPay: "Pag\xE1s {modes} (lo eleg\xEDs al confirmar)",
   reviewPayOr: " o ",
@@ -2764,6 +2767,9 @@ Or tap a button (or type *1* book \xB7 *2* my booking \xB7 *3* talk to a person)
   manual: "That route is quoted manually. I've told the team and they'll message you here shortly \u{1F64C}",
   review: "\u{1F695} *{brand} \u2014 Booking Summary*\n\n\u{1F4CD} *Pickup:* {from}\n\u{1F4CD} *Drop-off:* {to}\n{flight}\u{1F464} *Passengers:* {people}\n\u{1F697} *Vehicle:* {vehicle}\n\u{1F550} *When:* {when}\n\n\u{1F4B0} *Your fixed fare: {price}*{demo}\n{pay}\n_The fixed fare applies to the booked journey. Price held for {mins} min._",
   reviewFlight: "\u2708\uFE0F *Flight:* {flight} \xB7 lands {time}\n",
+  preview: "\u{1F695} *{brand} \u2014 Your transfer*\n\n\u{1F4CD} *Pickup:* {from}\n\u{1F4CD} *Drop-off:* {to}\n\u{1F464} *Passengers:* {people}\n\u{1F697} *Vehicle:* {vehicle}\n\u{1F550} *When:* _pick the day and time_ \u{1F447}\n\n\u{1F4B0} *Fixed fare: {price}*{demo}\n_Tap *\u{1F4C5} Date & time* or type it (e.g. *tomorrow 06:00*). Then I'll ask for the flight and you confirm._",
+  previewPeople: "{pax} \xB7 \u{1F9F3} {bags} suitcases",
+  previewPeopleGuess: "{pax} \xB7 \u{1F9F3} {bags} suitcase _(if more, tap \u270F\uFE0F Change)_",
   reviewPeople: "{pax} \xB7 \u{1F9F3} {bags} suitcases \xB7 \u{1F392} {carry} carry-on",
   reviewPay: "Pay {modes} (you choose when you confirm)",
   reviewPayOr: " or ",
@@ -4014,6 +4020,7 @@ ${lines.join("\n\n")}`);
         if (val === "when") {
           delete this.draft.date;
           delete this.draft.time;
+          this.draft.previewed = this.routeKey();
         }
         if (val === "flight") delete this.draft.flight;
         if (val === "people") {
@@ -4081,6 +4088,7 @@ ${lines.join("\n\n")}`);
       const z = hit && !hit.differs ? zonesContaining(hit.lng, hit.lat, this.deps.cfg.zones.filter((x) => x.active))[0] : void 0;
       if (z) d.zoneCode = z.code;
     }
+    if (!d.date && !d.dateOptions && d.direction && d.airport && d.zoneCode && d.placeText && d.previewed !== this.routeKey() && await this.preview()) return;
     for (const f of FIELD_ORDER) {
       if (f === "flight" && d.direction !== "from_airport") continue;
       if (d[f] === void 0 || d[f] === "") return this.ask(f);
@@ -4299,9 +4307,67 @@ ${this.t("flowHint")}`,
     if (repriced) this.textOut(this.t("repriced"));
     return this.showReview();
   }
-  showReview() {
+  routeKey() {
     const d = this.draft;
-    const cfg = this.deps.cfg;
+    return [d.direction, d.airport, d.zoneCode, d.placeText, d.passengers ?? "", d.largeBags ?? ""].join("|");
+  }
+  /** The price card before the day and time. False if it can't be priced yet (the normal questions go on). */
+  async preview() {
+    const d = this.draft, cfg = this.deps.cfg;
+    d.previewed = this.routeKey();
+    const pax = d.passengers ?? 1, bags = d.largeBags ?? 1, carry = d.carryOn ?? 0;
+    const input = {
+      direction: d.direction,
+      airport: d.airport,
+      zoneCode: d.zoneCode,
+      place: { text: d.placeText, lat: d.lat ?? null, lng: d.lng ?? null },
+      date: addDaysLocal(this.today, 1),
+      time: "12:00",
+      flightDesignator: null,
+      // any day: the fare doesn't change with it
+      passengers: pax,
+      largeBags: bags,
+      carryOn: carry,
+      vehicleClass: d.vehicleClass ?? null,
+      locale: this.locale
+    };
+    const geo = d.lat != null ? null : this.deps.geocoder ?? null;
+    const placed = await quoteWithPlace(
+      input,
+      cfg,
+      { now: this.deps.now, allowMissingFlight: true },
+      geo,
+      cfg.zones.find((z) => z.code === d.zoneCode)?.name
+    ).catch(() => null);
+    if (!placed || placed.result.kind !== "priced") return false;
+    if (placed.found) {
+      d.geoLabel = placed.found.label;
+      if (placed.zoneChangedTo && placed.zoneChangedTo !== d.zoneCode) d.zoneCode = placed.zoneChangedTo;
+    }
+    const r = placed.result;
+    const { from, to } = this.places();
+    const brand = cfg.name || "SoyTuTaxi";
+    this.step = "date";
+    this.replies.push({
+      type: "buttons",
+      ...this.deps.reviewImage ? { headerImage: this.deps.reviewImage } : {},
+      text: this.t("preview", {
+        brand,
+        from,
+        to,
+        people: d.passengers !== void 0 ? this.t("previewPeople", { pax, bags }) : this.t("previewPeopleGuess", { pax, bags }),
+        vehicle: this.vehicleLabel(r.vehicleClass),
+        price: formatMoney(r.fare.totalMinor, r.fare.currency, this.locale),
+        demo: r.fare.isDemo ? this.t("demo") : ""
+      }),
+      footer: this.t("reviewFooter", { brand }),
+      buttons: [{ id: "change:when", title: this.t("btnWhen") }, { id: "review:change", title: this.t("btnChange") }, { id: "review:staff", title: this.t("btnStaff") }]
+    });
+    return true;
+  }
+  /** Origen / Destino lines for the summary cards, with ✅ when the map confirmed the place. */
+  places() {
+    const d = this.draft, cfg = this.deps.cfg;
     const zone = cfg.zones.find((z) => z.code === d.zoneCode)?.name ?? "";
     const typed = d.geoLabel ?? d.placeText ?? "";
     const checked = !!d.geoLabel || d.lat != null;
@@ -4309,6 +4375,12 @@ ${this.t("flowHint")}`,
     const ap = cfg.airports.find((a) => a.iata === d.airport);
     const airport = `${ap?.name ?? d.airport} (${d.airport}) \u2705`;
     const [from, to] = d.direction === "from_airport" ? [airport, place] : [place, airport];
+    return { from, to };
+  }
+  showReview() {
+    const d = this.draft;
+    const cfg = this.deps.cfg;
+    const { from, to } = this.places();
     const modes = cfg.policy.config.allowed_payment_modes.filter((m) => ["prepaid", "pay_on_pickup_cash", "pay_on_pickup_card"].includes(m)).map((m) => this.t(`payMode_${m}`));
     const pay = modes.length ? this.t("reviewPay", { modes: modes.join(this.t("reviewPayOr")) }) : "";
     const mins = Math.max(1, Math.round((new Date(d.quoteExpiresAt).getTime() - this.deps.now.getTime()) / 6e4));

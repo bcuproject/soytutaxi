@@ -66,3 +66,30 @@ describe("📅 Fecha y hora on the summary", () => {
     expect(conv.draft).toMatchObject({ placeText: "Honduras 5600", flight: "AR1393", passengers: 2 });
   });
 });
+
+describe("price first, like the BCU chat (30/11 21:34)", () => {
+  it("'desde Ezeiza hasta la calle Gorriti al 4300 en Palermo' → price card with 📅; then the day, then the flight", async () => {
+    const NOW = new Date("2026-11-30T21:34:00Z"); const cfg = demoOperatorConfig();
+    const deps: EngineDeps = { cfg, now: NOW, store: new MemoryStore(() => NOW), ai: null, statusTokenSecret: "s", publicAppUrl: "https://x.test", bookingsForPhone: async () => [],
+      reviewImage: "https://example.test/banner.png",
+      geocoder: { async find() { return { label: "Gorriti 4300, C1414BJB CABA", lat: -34.585, lng: -58.43 }; } } };
+    let conv: ConversationState = { id: "c1", operatorId: cfg.operatorId, waId: "447424993772", profileName: "Max", kind: "passenger", locale: "es-AR", step: "menu", draft: {} };
+    const say = async (text: string) => {
+      const r = await handleMessage(conv, { id: `w${text.length}`, from: conv.waId, timestamp: 0, rawType: "text", type: "text", text } as never, deps);
+      conv = { ...conv, step: r.step, draft: r.draft, locale: r.locale };
+      return r.replies;
+    };
+    const card = (await say("Buenas, necesito un traslado desde Ezeiza hasta la calle Gorriti al 4300 en Palermo.")).at(-1)!;
+    expect(card.type).toBe("buttons");
+    if (card.type !== "buttons") throw new Error();
+    expect(card.headerImage).toBe("https://example.test/banner.png");
+    expect(card.text).toContain("*Destino:* Gorriti 4300, C1414BJB CABA (Palermo) ✅");
+    expect(card.text).toMatch(/Tarifa fija: USD\s*30,00/);
+    expect(card.buttons.map((b) => b.title)).toEqual(["📅 Fecha y hora", "✏️ Cambiar", "👤 Staff"]);
+    expect(conv.draft.date).toBeUndefined();
+    expect(conv.draft.quoteId).toBeUndefined();                    // nothing booked or held: it's only the price
+    const next = (await say("mañana 06:00")).map(previewOf).join("\n");
+    expect(conv.draft).toMatchObject({ date: "2026-12-01", time: "06:00" });
+    expect(next).toContain("número de vuelo");
+  });
+});
