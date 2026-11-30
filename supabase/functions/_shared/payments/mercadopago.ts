@@ -33,8 +33,13 @@ export interface MercadoPago {
   refund(paymentId: string, amountMinor: number, idempotencyKey: string): Promise<{ id: string; status: string }>;
 }
 
-export function mercadoPago(accessToken: string, fetchImpl: typeof fetch = fetch): MercadoPago {
-  const sandbox = accessToken.startsWith("TEST-");
+/**
+ * sandbox: send buyers to Mercado Pago's test checkout (sandbox_init_point). Set it from the explicit
+ * "Mercado Pago de prueba" setting: test credentials now start with APP_USR- like live ones, so the prefix
+ * can't tell them apart. Old TEST- tokens are still treated as test.
+ */
+export function mercadoPago(accessToken: string, fetchImpl: typeof fetch = fetch, opts: { sandbox?: boolean } = {}): MercadoPago {
+  const sandbox = opts.sandbox === true || accessToken.startsWith("TEST-");
   async function call(method: string, path: string, body?: unknown, idem?: string) {
     const r = await fetchImpl(`${API}${path}`, {
       method,

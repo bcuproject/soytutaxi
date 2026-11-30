@@ -50,8 +50,8 @@ async function verifyMpSignature(xSignature, xRequestId, dataId, secret, now = D
   for (let i = 0; i < mac.length && i < v1.length; i++) diff |= mac.charCodeAt(i) ^ v1.toLowerCase().charCodeAt(i);
   return diff === 0;
 }
-function mercadoPago(accessToken, fetchImpl = fetch) {
-  const sandbox = accessToken.startsWith("TEST-");
+function mercadoPago(accessToken, fetchImpl = fetch, opts = {}) {
+  const sandbox = opts.sandbox === true || accessToken.startsWith("TEST-");
   async function call(method, path, body, idem) {
     const r = await fetchImpl(`${API}${path}`, {
       method,
@@ -296,11 +296,12 @@ var payDb = {
   }
 };
 var PUBLIC_APP_URL = env("PUBLIC_APP_URL") || "https://bcuproject.github.io/soytutaxi";
-var testMode = { on: false, at: 0 };
+var testMode = { on: false, mpTest: false, at: 0 };
 async function refreshTestMode() {
   if (Date.now() - testMode.at < 6e4) return;
   const on = await rpc("pay_test_mode", {}).catch(() => false);
-  testMode = { on: !!on, at: Date.now() };
+  const env2 = await rpc("pay_mp_environment", {}).catch(() => "live");
+  testMode = { on: !!on, mpTest: env2 === "test", at: Date.now() };
 }
 var deps = {
   db: payDb,
@@ -313,11 +314,13 @@ var deps = {
   get mp() {
     if (testMode.on) return simulatedMp(PUBLIC_APP_URL);
     const t = SEC.get("MP_ACCESS_TOKEN");
-    return t ? mercadoPago(t) : null;
+    return t ? mercadoPago(t, fetch, { sandbox: testMode.mpTest }) : null;
   },
   publicAppUrl: PUBLIC_APP_URL,
   notificationUrl: `${SUPABASE_URL.replace(/\/$/, "")}/functions/v1/payments/webhook`,
+  // The collector check is for the live account: test payments belong to Mercado Pago's test seller account.
   get collectorId() {
+    if (testMode.mpTest) return null;
     const c = SEC.get("MP_COLLECTOR_ID").trim();
     return /^\d{4,20}$/.test(c) ? c : null;
   }

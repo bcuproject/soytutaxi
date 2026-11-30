@@ -168,7 +168,8 @@ export interface Backend {
   refund(bookingId: string, amountMinor: number, reason: string): Promise<void>;
   paymentSettings(): Promise<{ currency: string; fx: Record<string, number> }>;
   /** Test mode for online payments (dummy checkout) and whether Mercado Pago keys are loaded. */
-  paymentTestMode(): Promise<{ testMode: boolean; mercadoPagoReady: boolean }>;
+  paymentTestMode(): Promise<PaymentMode>;
+  setMpEnvironment(env: "live" | "test"): Promise<PaymentMode>;
   setPaymentTestMode(on: boolean): Promise<{ testMode: boolean; mercadoPagoReady: boolean }>;
   setPaymentSettings(currency: string, fx: Record<string, number>): Promise<void>;
   /** Passenger status page: Mercado Pago checkout URL for this booking. */
@@ -611,8 +612,10 @@ class DemoBackend implements Backend {
   async refund(): Promise<void> { throw LIVE_ONLY(); }
   async paymentSettings() { return { currency: "ARS", fx: { USD: 1200 } }; }
   private demoTestMode = true;
-  async paymentTestMode() { return { testMode: this.demoTestMode, mercadoPagoReady: false }; }
+  async paymentTestMode(): Promise<PaymentMode> { return { testMode: this.demoTestMode, mercadoPagoReady: false, mpEnvironment: this.demoMpEnv }; }
   async setPaymentTestMode(on: boolean) { this.demoTestMode = on; return this.paymentTestMode(); }
+  private demoMpEnv: "live" | "test" = "live";
+  async setMpEnvironment(env: "live" | "test") { this.demoMpEnv = env; return this.paymentTestMode(); }
   async setPaymentSettings(): Promise<void> { throw LIVE_ONLY(); }
   // Demo: the same test checkout as live test mode, against the in-memory store.
   async payCheckout(reference: string, token: string): Promise<string> {
@@ -1118,8 +1121,9 @@ class SupabaseBackend implements Backend {
     return this.rpc<{ releasedDriver?: boolean }>("dispatch_pickup_decide", { p_booking: bookingId, p_expected_version: version, p_approve: approve, p_release_on_conflict: releaseOnConflict });
   }
   async refund(bookingId: string, amountMinor: number, reason: string) { await this.rpc("dispatch_refund", { p_booking: bookingId, p_amount_minor: amountMinor, p_reason: reason }); }
-  async paymentTestMode() { return this.rpc<{ testMode: boolean; mercadoPagoReady: boolean }>("payments_test_mode_get"); }
-  async setPaymentTestMode(on: boolean) { return this.rpc<{ testMode: boolean; mercadoPagoReady: boolean }>("payments_test_mode_set", { p_on: on }); }
+  async paymentTestMode() { return this.rpc<PaymentMode>("payments_test_mode_get"); }
+  async setPaymentTestMode(on: boolean) { return this.rpc<PaymentMode>("payments_test_mode_set", { p_on: on }); }
+  async setMpEnvironment(env: "live" | "test") { return this.rpc<PaymentMode>("payments_mp_environment_set", { p_env: env }); }
   async paymentSettings() {
     const { data } = await this.sb.from("payment_settings").select("charge_currency, fx_rates").maybeSingle();
     return { currency: (data?.charge_currency as string) ?? "ARS", fx: (data?.fx_rates as Record<string, number>) ?? {} };
@@ -1271,3 +1275,5 @@ function demoOps() {
   ];
   return { compliance: { enforce: false, warnDays: 30, today, drivers } as Compliance, finance, lines };
 }
+
+export interface PaymentMode { testMode: boolean; mercadoPagoReady: boolean; mpEnvironment?: "live" | "test" }

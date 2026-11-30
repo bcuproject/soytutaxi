@@ -3,7 +3,7 @@
 //   POST /payments/webhook                         Mercado Pago notification (x-signature, MP_WEBHOOK_SECRET)
 //   POST /payments/simulate {reference, token, attemptId, approve}   test mode only (no MP token + payments_test_mode)
 //   POST /payments/outbox                          refund worker, called by pg_cron (x-outbox-key)
-// Secrets: MP_ACCESS_TOKEN (TEST-… for sandbox), MP_WEBHOOK_SECRET, optional MP_COLLECTOR_ID, PUBLIC_APP_URL.
+// Secrets: MP_ACCESS_TOKEN (live or test credentials; Despacho → Cobros says which), MP_WEBHOOK_SECRET, optional MP_COLLECTOR_ID, PUBLIC_APP_URL.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { secretSource } from "../_shared/secrets.ts";
 import { ApiError } from "../_shared/api/store.ts";
@@ -62,12 +62,13 @@ const payDb: PayDb = {
 };
 
 const PUBLIC_APP_URL = env("PUBLIC_APP_URL") || "https://bcuproject.github.io/soytutaxi";
-// Test mode: read from the live policy at most once a minute.
-let testMode = { on: false, at: 0 };
+// Test mode and the Mercado Pago environment: read from the live policy at most once a minute.
+let testMode = { on: false, mpTest: false, at: 0 };
 async function refreshTestMode() {
   if (Date.now() - testMode.at < 60_000) return;
   const on = await rpc<boolean>("pay_test_mode", {}).catch(() => false);
-  testMode = { on: !!on, at: Date.now() };
+  const env = await rpc<string>("pay_mp_environment", {}).catch(() => "live");
+  testMode = { on: !!on, mpTest: env === "test", at: Date.now() };
 }
 const deps = {
   db: payDb, log,
@@ -77,11 +78,13 @@ const deps = {
   get mp() {
     if (testMode.on) return simulatedMp(PUBLIC_APP_URL);
     const t = SEC.get("MP_ACCESS_TOKEN");
-    return t ? mercadoPago(t) : null;
+    // "Mercado Pago de prueba" (Despacho → Cobros): test credentials + Mercado Pago's test checkout
+    return t ? mercadoPago(t, fetch, { sandbox: testMode.mpTest }) : null;
   },
   publicAppUrl: PUBLIC_APP_URL,
   notificationUrl: `${SUPABASE_URL.replace(/\/$/, "")}/functions/v1/payments/webhook`,
-  get collectorId() { const c = SEC.get("MP_COLLECTOR_ID").trim(); return /^\d{4,20}$/.test(c) ? c : null; },   // not a number (e.g. an e-mail typed by autofill): ignored
+  // The collector check is for the live account: test payments belong to Mercado Pago's test seller account.
+  get collectorId() { if (testMode.mpTest) return null; const c = SEC.get("MP_COLLECTOR_ID").trim(); return /^\d{4,20}$/.test(c) ? c : null; },   // not a number (e.g. an e-mail typed by autofill): ignored
 };
 
 Deno.serve(async (req) => {

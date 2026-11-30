@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { addDaysLocal, localToUtc, utcToLocalDate } from "@shared/domain/time.ts";
 import type { Driver } from "@shared/domain/types.ts";
 import { Badge, Button, Field, Input, Logo, Select } from "../components/ui";
-import { backend, CommandError, type BoardRow, type DispatchRow, type MorningCandidate, type MorningInfo, type StaffSession, type TripEvent } from "../lib/backend";
+import { backend, CommandError, type BoardRow, type DispatchRow, type MorningCandidate, type MorningInfo, type PaymentMode, type StaffSession, type TripEvent } from "../lib/backend";
 import { DriverMap, STATUS_COLOR, STATUS_ES } from "../components/DriverMap";
 import { Radio } from "../components/Radio";
 import { WhatsAppInbox } from "../components/WhatsAppInbox";
@@ -890,13 +890,13 @@ function PaymentBox({ r, onChanged }: { r: DispatchRow; onChanged: () => void })
 // Mercado Pago keys, right where payments are set up (admins only). Saved write-only, like on the Conexiones page.
 const MP_WEBHOOK = "https://sxjhtsyguacfyixaeydz.supabase.co/functions/v1/payments/webhook";
 const MP_KEYS: [string, string, string][] = [
-  ["MP_ACCESS_TOKEN", "Access token", "APP_USR-… (real) o TEST-… (prueba)"],
+  ["MP_ACCESS_TOKEN", "Access token", "APP_USR-… (real o de prueba)"],
   ["MP_WEBHOOK_SECRET", "Clave secreta del webhook", "la muestra Mercado Pago al guardar el webhook"],
   ["MP_COLLECTOR_ID", "User ID / Collector ID (opcional)", "número de tu cuenta, ej. 123456789"],
 ];
 // Test mode switch: dummy payments run the whole flow (payment → confirmed → WhatsApp) without charging anyone.
 function PaymentTestSwitch() {
-  const [st, setSt] = useState<{ testMode: boolean; mercadoPagoReady: boolean } | null>(null);
+  const [st, setSt] = useState<PaymentMode | null>(null);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => { backend.paymentTestMode().then(setSt, () => setSt(null)); }, []);
   if (!st) return null;
@@ -909,9 +909,10 @@ function PaymentTestSwitch() {
     <div className={cx("mt-5 rounded-xl border p-3", st.testMode ? "border-sky-500/40 bg-sky-500/10" : "border-emerald-500/40 bg-emerald-500/10")} data-testid="pay-test-mode">
       <div className="flex items-center justify-between gap-3">
         <div>
-          <div className="font-semibold text-white">{st.testMode ? "🧪 Modo prueba: activado" : "💳 Cobros reales con Mercado Pago"}</div>
+          <div className="font-semibold text-white">{st.testMode ? "🧪 Modo prueba: activado" : st.mpEnvironment === "test" ? "🧪 Mercado Pago de prueba" : "💳 Cobros reales con Mercado Pago"}</div>
           <p className="mt-0.5 text-xs text-ink-300">{st.testMode
             ? "Los pasajeros pagan en una pantalla de prueba: el pago simulado confirma el viaje y avisa por WhatsApp, como uno real. No se cobra nada."
+            : st.mpEnvironment === "test" ? "Checkout de prueba de Mercado Pago con tus credenciales de prueba. No se cobra nada; los pasajeros reales no pueden pagar."
             : "Los pasajeros pagan de verdad en el checkout de Mercado Pago."}</p>
         </div>
         <button type="button" role="switch" aria-checked={st.testMode} onClick={flip} data-testid="pay-test-toggle"
@@ -919,6 +920,21 @@ function PaymentTestSwitch() {
           <span className={cx("absolute top-1 h-5 w-5 rounded-full bg-white transition-all", st.testMode ? "left-6" : "left-1")} />
         </button>
       </div>
+      {!st.testMode && (
+        <div className="mt-3 grid gap-1.5" role="radiogroup" aria-label="Credenciales de Mercado Pago" data-testid="mp-env">
+          <span className="text-xs text-ink-300">¿Qué credenciales de Mercado Pago cargaste?</span>
+          {([["live", "Reales (producción)", "Cobra de verdad."],
+             ["test", "De prueba", "Checkout de prueba de Mercado Pago: pagá con un usuario comprador de prueba y tarjetas de prueba. No se cobra."]] as const).map(([v, label, hint]) => (
+            <label key={v} className={cx("flex cursor-pointer items-start gap-2 rounded-lg border px-3 py-2 text-xs",
+              (st.mpEnvironment ?? "live") === v ? "border-cab-500 bg-ink-950" : "border-ink-700")}>
+              <input type="radio" name="mp-env" className="mt-0.5" checked={(st.mpEnvironment ?? "live") === v} data-testid={`mp-env-${v}`}
+                onChange={async () => { setErr(null); try { setSt(await backend.setMpEnvironment(v)); } catch (e) { setErr(errText(e)); } }} />
+              <span><b className="text-white">{label}</b><br /><span className="text-ink-400">{hint}</span></span>
+            </label>
+          ))}
+          <p className="text-[11px] text-ink-500">Las credenciales de prueba de Mercado Pago también empiezan con APP_USR-, por eso hay que elegirlo acá.</p>
+        </div>
+      )}
       {err && <p className="mt-2 text-xs text-red-300">{err}</p>}
       <p className="mt-2 text-[11px] text-ink-500">El cambio tarda hasta un minuto en aplicarse.</p>
     </div>
@@ -977,7 +993,7 @@ function MercadoPagoKeys() {
         <Button type="submit" className="mt-1 py-1.5 text-sm" disabled={busy || !Object.values(vals).some((v) => v.trim())} data-testid="mp-save">{busy ? "…" : "Guardar claves"}</Button>
       </form>
       {msg && <p className={cx("mt-2 rounded-lg px-3 py-2 text-xs", msg.ok ? "bg-emerald-500/10 text-emerald-200" : "bg-red-500/10 text-red-200")} role="status">{msg.text}</p>}
-      <p className="mt-2 text-[11px] text-ink-500">Empezá con credenciales TEST-… y una tarjeta de prueba; pasá a APP_USR-… cuando las tarifas reales estén cargadas.</p>
+      <p className="mt-2 text-[11px] text-ink-500">Para probar: cargá las credenciales de prueba, elegí "De prueba" arriba y pagá con un usuario comprador de prueba. Para cobrar: credenciales reales y "Reales".</p>
     </div>
   );
 }
