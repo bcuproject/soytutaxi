@@ -148,7 +148,7 @@ async function checkout(deps2, reference, token) {
   try {
     const p = await deps2.mp.createPreference({
       attemptId,
-      title: `SoyTuTaxi ${c.reference} \xB7 traslado aeropuerto`,
+      title: `Traslado aeropuerto ${c.reference}`,
       amountMinor: c.amountMinor,
       currency: c.currency,
       notificationUrl: deps2.notificationUrl,

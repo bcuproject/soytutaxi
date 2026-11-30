@@ -35,8 +35,8 @@ export async function handleDriverLine(msg: InboundMessage, deps: DriverLineDeps
   const st = await deps.event(msg.from, event, loc?.lat, loc?.lng, msg.profileName ?? undefined);
 
   if (!st.known) {
-    return [text(`🚕 Este número no está registrado como chofer de SoyTuTaxi.\nAnotate acá y te avisamos cuando te aprobemos: ${app}\n\n` +
-      `This number isn't registered as a SoyTuTaxi driver. Sign up here: ${app}`)];
+    return [text(`🚕 Este número no está registrado como chofer.\nAnotate acá y te avisamos cuando te aprobemos: ${app}\n\n` +
+      `This number isn't registered as a driver. Sign up here: ${app}`)];
   }
   if (!st.allowed) {
     return [text(st.status === "pending"
@@ -44,7 +44,7 @@ export async function handleDriverLine(msg: InboundMessage, deps: DriverLineDeps
       : "⛔ Tu cuenta de chofer no está activa. Escribile a la central.\n\nYour driver account isn't active. Please contact the office.")];
   }
   const name = first(st.name);
-  const welcome = st.created ? `👋 ¡Bienvenido a SoyTuTaxi${name ? ", " + name : ""}! Ya estás dado de alta como chofer.\n\n` : "";
+  const welcome = st.created ? `👋 ¡Bienvenido${name ? ", " + name : ""}! Ya estás dado de alta como chofer.\n\n` : "";
 
   if (offer && st.driverId) {
     try {

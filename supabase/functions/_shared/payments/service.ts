@@ -34,7 +34,7 @@ export async function checkout(deps: PayDeps, reference: string, token: string):
   const attemptId = await deps.db.createAttempt(c.bookingId, c.amountMinor, c.currency, c.fareAmountMinor, c.fareCurrency, c.fxRate, c.expiresAt);
   try {
     const p = await deps.mp.createPreference({
-      attemptId, title: `SoyTuTaxi ${c.reference} · traslado aeropuerto`, amountMinor: c.amountMinor, currency: c.currency,
+      attemptId, title: `Traslado aeropuerto ${c.reference}`, amountMinor: c.amountMinor, currency: c.currency,
       notificationUrl: deps.notificationUrl, backUrl: `${deps.publicAppUrl.replace(/\/$/, "")}/reserva/${c.reference}?t=${encodeURIComponent(token)}&pago=1`,
       expiresAt: c.expiresAt,
     });

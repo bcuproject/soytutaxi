@@ -486,7 +486,7 @@ function makeExtractor(cfg, fetchImpl = fetch) {
   return {
     async extract(text, ctx) {
       const system = [
-        "You extract airport-transfer booking details for SoyTuTaxi in Buenos Aires from one WhatsApp message.",
+        "You extract airport-transfer booking details for a transfer service in Buenos Aires from one WhatsApp message.",
         `Today is ${ctx.weekday} ${ctx.today} (America/Argentina/Buenos_Aires). The bot is currently asking for: ${ctx.awaiting}.`,
         "Airports: EZE (Ezeiza) and AEP (Aeroparque Jorge Newbery). direction is from_airport when the passenger lands/arrives and needs a ride into the city, to_airport when they are going to catch a flight.",
         `City zones (use the code): ${ctx.zones.map((z) => `${z.code}=${z.name}`).join(", ")}.`,
@@ -526,7 +526,7 @@ function makeExtractor(cfg, fetchImpl = fetch) {
   };
 }
 function assistantPrompt(i) {
-  return `You are the WhatsApp assistant of SoyTuTaxi, an airport transfer company in Buenos Aires (Ezeiza EZE and Aeroparque AEP).
+  return `You are the WhatsApp assistant of an airport transfer service in Buenos Aires (Ezeiza EZE and Aeroparque AEP). Never mention a company or brand name.
 Reply in the customer's language: Rioplatense Spanish with "vos" by default, English if they write in English.
 WhatsApp style: short, warm, plain text, at most 3 short paragraphs, *bold* allowed, no markdown headers or tables.
 
@@ -770,7 +770,6 @@ var PAY = {
 function operatorFacts(cfg, now) {
   const pc = cfg.policy.config;
   return {
-    operator: cfg.name,
     demo: cfg.demoMode || cfg.policy.isDemo,
     now: localWhen(now.toISOString(), cfg.timezone, "es-AR"),
     today: utcToLocalDate(now, cfg.timezone),
@@ -1899,7 +1898,7 @@ var TEMPLATES = [
     kind: "notify.passenger.rating",
     name: "stt_trip_rating",
     category: "UTILITY",
-    body: "\xA1Gracias por viajar con SoyTuTaxi! \xBFC\xF3mo estuvo tu viaje {{1}}? Pod\xE9s calificarlo desde el link de tu reserva.",
+    body: "\xA1Gracias por viajar con nosotros! \xBFC\xF3mo estuvo tu viaje {{1}}? Pod\xE9s calificarlo desde el link de tu reserva.",
     example: ["STT-AB12CD"]
   },
   {
@@ -1921,21 +1920,21 @@ var TEMPLATES = [
     kind: "notify.driver.invite",
     name: "stt_driver_invite",
     category: "UTILITY",
-    body: "Hola {{1}}, te sumamos como chofer de SoyTuTaxi. Cre\xE1 tu acceso a la app de choferes ac\xE1: {{2}} El link vence en 7 d\xEDas.",
+    body: "Hola {{1}}, te sumamos como chofer. Cre\xE1 tu acceso a la app de choferes ac\xE1: {{2}} El link vence en 7 d\xEDas.",
     example: ["Pedro", "https://bcuproject.github.io/soytutaxi/chofer?invite=abc"]
   },
   {
     kind: "notify.driver.approved",
     name: "stt_driver_approved",
     category: "UTILITY",
-    body: "\xA1Hola {{1}}! Tu solicitud para manejar con SoyTuTaxi fue aprobada. Entr\xE1 a la app de choferes: {{2}} y activ\xE1 tu turno para recibir viajes.",
+    body: "\xA1Hola {{1}}! Tu solicitud para manejar con nosotros fue aprobada. Entr\xE1 a la app de choferes: {{2}} y activ\xE1 tu turno para recibir viajes.",
     example: ["Ana", "https://bcuproject.github.io/soytutaxi/chofer"]
   },
   {
     kind: "notify.staff.message",
     name: "stt_staff_message",
     category: "UTILITY",
-    body: "Mensaje de SoyTuTaxi sobre tu reserva {{1}}: {{2}} Si necesit\xE1s algo, respond\xE9 a este mensaje.",
+    body: "Mensaje sobre tu reserva {{1}}: {{2}} Si necesit\xE1s algo, respond\xE9 a este mensaje.",
     example: ["STT-AB12CD", "Tu chofer llega en 10 minutos."]
   },
   {
@@ -1980,7 +1979,7 @@ var DATETIME_FLOW_JSON = {
   version: "7.1",
   screens: [{
     id: "WHEN",
-    title: "SoyTuTaxi",
+    title: "Fecha y hora",
     terminal: true,
     success: true,
     data: {
@@ -2452,16 +2451,16 @@ async function handleDriverLine(msg, deps2) {
   const event = loc ? "location" : isEnd(msg.text) ? "end" : isStart(msg.text) ? "start" : "message";
   const st = await deps2.event(msg.from, event, loc?.lat, loc?.lng, msg.profileName ?? void 0);
   if (!st.known) {
-    return [text(`\u{1F695} Este n\xFAmero no est\xE1 registrado como chofer de SoyTuTaxi.
+    return [text(`\u{1F695} Este n\xFAmero no est\xE1 registrado como chofer.
 Anotate ac\xE1 y te avisamos cuando te aprobemos: ${app}
 
-This number isn't registered as a SoyTuTaxi driver. Sign up here: ${app}`)];
+This number isn't registered as a driver. Sign up here: ${app}`)];
   }
   if (!st.allowed) {
     return [text(st.status === "pending" ? "\u23F3 Tu solicitud de chofer todav\xEDa est\xE1 en revisi\xF3n. Te avisamos por WhatsApp cuando te aprueben.\n\nYour driver application is still under review." : "\u26D4 Tu cuenta de chofer no est\xE1 activa. Escribile a la central.\n\nYour driver account isn't active. Please contact the office.")];
   }
   const name = first(st.name);
-  const welcome = st.created ? `\u{1F44B} \xA1Bienvenido a SoyTuTaxi${name ? ", " + name : ""}! Ya est\xE1s dado de alta como chofer.
+  const welcome = st.created ? `\u{1F44B} \xA1Bienvenido${name ? ", " + name : ""}! Ya est\xE1s dado de alta como chofer.
 
 ` : "";
   if (offer && st.driverId) {
@@ -2500,7 +2499,7 @@ To start working, send your *location* \u{1F4CD} (\u{1F4CE} \u2192 Location \u21
 
 // supabase/functions/_shared/whatsapp/copy.ts
 var es = {
-  welcome: '\xA1Hola{name}! \u{1F695} Soy el asistente de *SoyTuTaxi*. Reservo traslados entre Ezeiza o Aeroparque y la ciudad, con tarifa fija.\n\nPod\xE9s escribirme todo junto, por ejemplo: _"Llego a Ezeiza ma\xF1ana 10:30 en AR1303, voy a Palermo, somos 2 con 2 valijas"_.\n\nO toc\xE1 un bot\xF3n (o escrib\xED *1* reservar \xB7 *2* mi reserva \xB7 *3* hablar con alguien).',
+  welcome: '\xA1Hola{name}! \u{1F695} Soy tu asistente de traslados. Reservo traslados entre Ezeiza o Aeroparque y la ciudad, con tarifa fija.\n\nPod\xE9s escribirme todo junto, por ejemplo: _"Llego a Ezeiza ma\xF1ana 10:30 en AR1303, voy a Palermo, somos 2 con 2 valijas"_.\n\nO toc\xE1 un bot\xF3n (o escrib\xED *1* reservar \xB7 *2* mi reserva \xB7 *3* hablar con alguien).',
   nPayDueCta: "\u{1F695} *\xA1Tenemos chofer para {ref}!*\n\n{route}\n\u{1F5D3}\uFE0F {when}\n\nPara confirmarlo, pag\xE1 *{price}* con el bot\xF3n (el chofer queda reservado unos minutos).",
   btnPayNow: "\u{1F4B3} Pagar ahora",
   nPayDue: "\u{1F695} *\xA1Tenemos chofer para {ref}!*\n\n{route}\n\u{1F5D3}\uFE0F {when}\n\nPara confirmarlo, pag\xE1 *{price}* en este link de pago seguro (el chofer queda reservado unos minutos):\n{url}",
@@ -2665,7 +2664,7 @@ var es = {
   nArr_landed: "{name} avisa que aterriz\xF3",
   nOnTheWay: "\u{1F698} *{driver} ya sali\xF3 a buscarte* ({ref})\n{car}\n\nSegu\xED el auto en vivo: {url}",
   nArrived: "\u{1F4CD} *{driver} lleg\xF3 al punto de encuentro* ({ref})\n{car}\n\nEstado y mapa: {url}",
-  nRating: "\u{1F64F} \xA1Gracias por viajar con SoyTuTaxi! \xBFC\xF3mo estuvo tu viaje *{ref}*?",
+  nRating: "\u{1F64F} \xA1Gracias por viajar con nosotros! \xBFC\xF3mo estuvo tu viaje *{ref}*?",
   rateButton: "Calificar",
   rate_5: "\u2B50\u2B50\u2B50\u2B50\u2B50 Excelente",
   rate_4: "\u2B50\u2B50\u2B50\u2B50 Muy bueno",
@@ -2696,7 +2695,7 @@ var es = {
   why_booking_not_found: "no encuentro esa reserva con este n\xFAmero"
 };
 var en = {
-  welcome: `Hi{name}! \u{1F695} I'm the *SoyTuTaxi* assistant. I book fixed-fare transfers between Ezeiza or Aeroparque and the city.
+  welcome: `Hi{name}! \u{1F695} I'm your transfer assistant. I book fixed-fare transfers between Ezeiza or Aeroparque and the city.
 
 You can send everything at once, e.g. _"Landing at Ezeiza tomorrow 10:30 on AR1303, going to Palermo, 2 people with 2 suitcases"_.
 
@@ -2865,7 +2864,7 @@ Or tap a button (or type *1* book \xB7 *2* my booking \xB7 *3* talk to a person)
   nArr_landed: "{name} says they've landed",
   nOnTheWay: "\u{1F698} *{driver} is on the way to pick you up* ({ref})\n{car}\n\nFollow the car live: {url}",
   nArrived: "\u{1F4CD} *{driver} has arrived at the pickup point* ({ref})\n{car}\n\nStatus and map: {url}",
-  nRating: "\u{1F64F} Thanks for riding with SoyTuTaxi! How was your trip *{ref}*?",
+  nRating: "\u{1F64F} Thanks for riding with us! How was your trip *{ref}*?",
   rateButton: "Rate",
   rate_5: "\u2B50\u2B50\u2B50\u2B50\u2B50 Excellent",
   rate_4: "\u2B50\u2B50\u2B50\u2B50 Very good",

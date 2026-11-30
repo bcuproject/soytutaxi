@@ -2,7 +2,7 @@
 import type { Locale } from "../domain/types.ts";
 
 const es = {
-  welcome: "¡Hola{name}! 🚕 Soy el asistente de *SoyTuTaxi*. Reservo traslados entre Ezeiza o Aeroparque y la ciudad, con tarifa fija.\n\nPodés escribirme todo junto, por ejemplo: _\"Llego a Ezeiza mañana 10:30 en AR1303, voy a Palermo, somos 2 con 2 valijas\"_.\n\nO tocá un botón (o escribí *1* reservar · *2* mi reserva · *3* hablar con alguien).",
+  welcome: "¡Hola{name}! 🚕 Soy tu asistente de traslados. Reservo traslados entre Ezeiza o Aeroparque y la ciudad, con tarifa fija.\n\nPodés escribirme todo junto, por ejemplo: _\"Llego a Ezeiza mañana 10:30 en AR1303, voy a Palermo, somos 2 con 2 valijas\"_.\n\nO tocá un botón (o escribí *1* reservar · *2* mi reserva · *3* hablar con alguien).",
   nPayDueCta: "🚕 *¡Tenemos chofer para {ref}!*\n\n{route}\n🗓️ {when}\n\nPara confirmarlo, pagá *{price}* con el botón (el chofer queda reservado unos minutos).",
   btnPayNow: "💳 Pagar ahora",
   nPayDue: "🚕 *¡Tenemos chofer para {ref}!*\n\n{route}\n🗓️ {when}\n\nPara confirmarlo, pagá *{price}* en este link de pago seguro (el chofer queda reservado unos minutos):\n{url}",
@@ -126,7 +126,7 @@ const es = {
   nArr_landed: "{name} avisa que aterrizó",
   nOnTheWay: "🚘 *{driver} ya salió a buscarte* ({ref})\n{car}\n\nSeguí el auto en vivo: {url}",
   nArrived: "📍 *{driver} llegó al punto de encuentro* ({ref})\n{car}\n\nEstado y mapa: {url}",
-  nRating: "🙏 ¡Gracias por viajar con SoyTuTaxi! ¿Cómo estuvo tu viaje *{ref}*?",
+  nRating: "🙏 ¡Gracias por viajar con nosotros! ¿Cómo estuvo tu viaje *{ref}*?",
   rateButton: "Calificar", rate_5: "⭐⭐⭐⭐⭐ Excelente", rate_4: "⭐⭐⭐⭐ Muy bueno", rate_3: "⭐⭐⭐ Bien", rate_2: "⭐⭐ Regular", rate_1: "⭐ Malo",
   rateThanks: "¡Gracias por tu calificación! 🙌",
   rateAskComment: "Lamentamos que no haya salido bien 😔 ¿Nos contás qué pasó? Lo lee una persona del equipo.",
@@ -150,7 +150,7 @@ const es = {
 type Copy = typeof es;
 
 const en: Copy = {
-  welcome: "Hi{name}! 🚕 I'm the *SoyTuTaxi* assistant. I book fixed-fare transfers between Ezeiza or Aeroparque and the city.\n\nYou can send everything at once, e.g. _\"Landing at Ezeiza tomorrow 10:30 on AR1303, going to Palermo, 2 people with 2 suitcases\"_.\n\nOr tap a button (or type *1* book · *2* my booking · *3* talk to a person).",
+  welcome: "Hi{name}! 🚕 I'm your transfer assistant. I book fixed-fare transfers between Ezeiza or Aeroparque and the city.\n\nYou can send everything at once, e.g. _\"Landing at Ezeiza tomorrow 10:30 on AR1303, going to Palermo, 2 people with 2 suitcases\"_.\n\nOr tap a button (or type *1* book · *2* my booking · *3* talk to a person).",
   nPayDueCta: "🚕 *We have a driver for {ref}!*\n\n{route}\n🗓️ {when}\n\nTo confirm, pay *{price}* with the button (the driver is held for a few minutes).",
   btnPayNow: "💳 Pay now",
   nPayDue: "🚕 *We have a driver for {ref}!*\n\n{route}\n🗓️ {when}\n\nTo confirm, pay *{price}* with this secure payment link (the driver is held for a few minutes):\n{url}",
@@ -274,7 +274,7 @@ const en: Copy = {
   nArr_landed: "{name} says they've landed",
   nOnTheWay: "🚘 *{driver} is on the way to pick you up* ({ref})\n{car}\n\nFollow the car live: {url}",
   nArrived: "📍 *{driver} has arrived at the pickup point* ({ref})\n{car}\n\nStatus and map: {url}",
-  nRating: "🙏 Thanks for riding with SoyTuTaxi! How was your trip *{ref}*?",
+  nRating: "🙏 Thanks for riding with us! How was your trip *{ref}*?",
   rateButton: "Rate", rate_5: "⭐⭐⭐⭐⭐ Excellent", rate_4: "⭐⭐⭐⭐ Very good", rate_3: "⭐⭐⭐ Good", rate_2: "⭐⭐ Fair", rate_1: "⭐ Poor",
   rateThanks: "Thanks for your rating! 🙌",
   rateAskComment: "Sorry it didn't go well 😔 Could you tell us what happened? A person on the team reads this.",
