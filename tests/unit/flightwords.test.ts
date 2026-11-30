@@ -31,7 +31,8 @@ it("voice notes while waiting for the flight: no false 'not valid', replies in S
   const NOW = new Date("2026-11-30T19:50:00Z");
   const cfg = demoOperatorConfig();
   const ai: Extractor = { extract: async () => ({ direction: "from_airport", airport: "EZE", address: "hotel familiar Gorriti", language: "es" }) };
-  const deps: EngineDeps = { cfg, now: NOW, store: new MemoryStore(() => NOW), ai, statusTokenSecret: "s", publicAppUrl: "https://x.test", bookingsForPhone: async () => [] };
+  const geocoder = { async find(q: string) { return /gorriti/i.test(q) ? { label: "Hotel Familiar Gorriti, Gorriti 3944, CABA", lat: -34.579, lng: -58.433 } : null; } };
+  const deps: EngineDeps = { cfg, now: NOW, store: new MemoryStore(() => NOW), ai, geocoder, statusTokenSecret: "s", publicAppUrl: "https://x.test", bookingsForPhone: async () => [] };
   let conv: ConversationState = { id: "c1", operatorId: cfg.operatorId, waId: "5491100000000", profileName: "Max", kind: "passenger", locale: "en", step: "flight",
     draft: { direction: "from_airport", airport: "EZE", zoneCode: "palermo", placeText: "Hotel Familiar Gorriti", date: "2026-12-01", time: "16:00" } };
   const say = async (text: string) => {
@@ -41,10 +42,30 @@ it("voice notes while waiting for the flight: no false 'not valid', replies in S
   };
   const first = await say("Hola, buenas tardes. Quiero reservar un taxi desde el aeropuerto de Ezeiza hasta el hotel familiar Gorriti en Capital Federal.");
   expect(first).not.toMatch(/no parece válido|doesn't look right/);
-  expect(first).toContain("número de vuelo");
+  expect(first).not.toContain("¿En qué zona");                               // the hotel's zone comes from the map
+  expect(conv.draft.zoneCode).toBe("palermo");
+  expect(first).toContain("¿Qué día llegás?");                              // a fresh request: the old date isn't assumed
   expect(conv.locale).toBe("es-AR");
   await say("Mi vuelo es el Aerolíneas Argentinas 13 93");
   expect(conv.draft.flight).toBe("AR1393");
   conv.step = "flight";
   expect(await say("AR 131 514")).toContain("no parece válido");          // 6 digits: asked again, never cut to AR131
+});
+
+it("voice notes without the AI: spoken time, hotel, people and bags; a fresh request replaces the old draft (30/11 20:06)", async () => {
+  const NOW = new Date("2026-11-30T20:06:00Z");
+  const cfg = demoOperatorConfig();
+  const deps: EngineDeps = { cfg, now: NOW, store: new MemoryStore(() => NOW), ai: null, statusTokenSecret: "s", publicAppUrl: "https://x.test", bookingsForPhone: async () => [] };
+  let conv: ConversationState = { id: "c1", operatorId: cfg.operatorId, waId: "5491100000000", profileName: "Max", kind: "passenger", locale: "es-AR", step: "flight",
+    draft: { direction: "from_airport", airport: "EZE", zoneCode: "microcentro", placeText: "Retiro", date: "2026-12-01", time: "04:30", passengers: 2, largeBags: 2 } };
+  const say = async (text: string) => {
+    const r = await handleMessage(conv, { id: `w${text.length}`, from: conv.waId, timestamp: 0, rawType: "audio", type: "text", text, voice: true } as never, deps);
+    conv = { ...conv, step: r.step, draft: r.draft, locale: r.locale };
+    return r.replies.map(previewOf).join("\n");
+  };
+  await say("Hola, ¿qué tal? Mira, llego mañana a las seis y necesito que me lleven hasta el hotel familiar Gorriti. Somos dos personas y llevamos dos valijas grandes.");
+  expect(conv.draft).toMatchObject({ placeText: "Hotel Familiar Gorriti", time: "06:00", date: "2026-12-01", passengers: 2, largeBags: 2 });
+  await say("Quiero reservar un taxi desde el aeropuerto de Ezeiza hasta el hotel Alvear Palace mañana a las tres de la tarde.");
+  expect(conv.draft).toMatchObject({ direction: "from_airport", airport: "EZE", placeText: "Hotel Alvear Palace", time: "15:00" });
+  expect(conv.draft.passengers).toBeUndefined();                              // the old trip's details are gone
 });

@@ -77,17 +77,53 @@ export function parseDate(text: string, today: string, locale: Locale): { date?:
 
 /** Parse a clock time: 14:30, 9.15, 10am, 10 pm, 22hs, 22 h, "a las 9". */
 export function parseTime(text: string): string | null {
-  const t = strip(text);
+  const t = clockWords(strip(text));
   let m = /\b([01]?\d|2[0-3])[:.h]([0-5]\d)\s*(am|pm|a\.?m\.?|p\.?m\.?)?\b/.exec(t);
   if (m) return fmt(+m[1], +m[2], m[3]);
   m = /\b(1[0-2]|0?[1-9])\s*(am|pm|a\.m\.|p\.m\.)\b/.exec(t);
   if (m) return fmt(+m[1], 0, m[2]);
-  m = /\b([01]?\d|2[0-3])\s*(?:hs|hrs|h)\b/.exec(t);
+  m = /\b([01]?\d|2[0-3])\s*(?:hs|hrs|h|horas)\b/.exec(t);
   if (m) return fmt(+m[1], 0);
   m = /\ba las\s+([01]?\d|2[0-3])\b/.exec(t);
   if (m) return fmt(+m[1], 0);
   m = /^\s*([01]?\d|2[0-3])\s*$/.exec(t);
   if (m) return fmt(+m[1], 0);
+  return null;
+}
+
+const HOURS: Record<string, number> = { una: 1, uno: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6, siete: 7, ocho: 8, nueve: 9,
+  diez: 10, once: 11, doce: 12, trece: 13, catorce: 14, quince: 15, dieciseis: 16, diecisiete: 17, dieciocho: 18, diecinueve: 19,
+  veinte: 20, veintiuna: 21, veintiuno: 21, veintidos: 22, veintitres: 23 };
+const MINUTES: Record<string, number> = { "y media": 30, "y cuarto": 15, "menos cuarto": -15, "y diez": 10, "y veinte": 20,
+  "y cinco": 5, "y quince": 15, "y cuarenta": 40, "y cuarenta y cinco": 45, "menos diez": -10, "menos cinco": -5 };
+
+/** Spoken clock times as digits, as voice notes say them: "a las seis" → "a las 06:00", "a las tres de la tarde" → "a las 15:00",
+ *  "a las seis y media" → "a las 06:30", "a las 9 de la noche" → "a las 21:00", "a la una" → "a las 01:00". */
+function clockWords(t: string): string {
+  const hourWord = Object.keys(HOURS).sort((x, y) => y.length - x.length).join("|");
+  const minWord = Object.keys(MINUTES).sort((x, y) => y.length - x.length).join("|");
+  const re = new RegExp(`\\ba (?:las|la)\\s+(${hourWord}|\\d{1,2})(?:\\s+(${minWord}))?(?:\\s+(?:hs|horas))?(?:\\s+(?:de la|a la|por la)\\s+(manana|madrugada|tarde|noche))?\\b(?![:.]\\d)`, "g");
+  return t.replace(re, (m, h: string, mins: string | undefined, part: string | undefined) => {
+    let hh = HOURS[h] ?? Number(h);
+    if (!(hh >= 0 && hh <= 23)) return m;
+    if (!mins && !part && /^\d+$/.test(h)) return m;           // "a las 9" stays: the old rule reads it
+    let mm = mins ? MINUTES[mins] : 0;
+    if (part === "tarde" && hh < 12) hh += 12;
+    if (part === "noche" && hh < 12 && hh >= 6) hh += 12;
+    if (part === "noche" && hh === 12) hh = 0;
+    if (mm < 0) { hh = (hh + 23) % 24; mm += 60; }
+    return `a las ${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+  });
+}
+
+/** A hotel or a street and number in a free sentence ("…que me lleven hasta el hotel familiar Gorriti. Somos dos…",
+ *  "…hasta Honduras 5600 en Palermo"). As the passenger said it, for the map to check; null if there is none. */
+export function parsePlace(text: string): string | null {
+  const stop = String.raw`(?=\s*(?:[.,;!?]|$|\s(?:en|de|del|para|por|somos|y|con|a las|que|mañana|manana|hoy|el|la)\b))`;
+  let m = new RegExp(String.raw`\b((?:hotel|hostel|apart(?:\s*hotel)?|edificio)\s+[\p{L}\d'&-]+(?:\s+[\p{L}\d'&-]+){0,4}?)` + stop, "iu").exec(text);
+  if (m) return m[1].replace(/\s+/g, " ").trim().replace(/\b\p{L}/gu, (c) => c.toUpperCase()).slice(0, 120);
+  m = /\b(?:hasta|hacia|a|en|para|desde)\s+((?:av\.?|avenida|calle)\s+)?((?:\p{Lu}[\p{L}.']+)(?:\s+\p{Lu}[\p{L}.']+){0,3})\s+(\d{2,5})\b/u.exec(text);
+  if (m && !/^(EZE|AEP|AR|LA)$/i.test(m[2])) return `${m[1] ?? ""}${m[2]} ${m[3]}`.trim().slice(0, 120);
   return null;
 }
 
@@ -300,6 +336,7 @@ export function extractAll(text: string, zones: Zone[], today: string, locale: L
   const tm = parseTime(text.replace(/\b\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b/g, " "));
   if (tm && !/^\s*\d{1,2}\s*$/.test(text)) e.time = tm;
   const f = parseFlight(text); if (f) e.flight = f;
+  const place = parsePlace(text); if (place) e.placeText = place;
   const p = parseCount(text, "passengers"); if (p !== null) e.passengers = p;
   const l = parseCount(text, "large"); if (l !== null) e.largeBags = l;
   const c = parseCount(text, "carry"); if (c !== null) e.carryOn = c;

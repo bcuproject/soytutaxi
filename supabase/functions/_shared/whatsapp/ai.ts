@@ -64,12 +64,13 @@ export function makeExtractor(cfg: AiConfig, fetchImpl: typeof fetch = fetch): E
             messages: [{ role: "system", content: system }, { role: "user", content: text.slice(0, 800) }],
           }),
         });
-        if (!r.ok) return null;
+        if (!r.ok) { console.warn(`ai extract: HTTP ${r.status} ${(await r.text().catch(() => "")).slice(0, 160)}`); return null; }
         const j = await r.json();
         const raw = String(j?.choices?.[0]?.message?.content ?? "").replace(/^```(?:json)?|```$/g, "").trim();
         const obj = JSON.parse(raw);
         return obj && typeof obj === "object" ? (obj as AiFields) : null;
-      } catch {
+      } catch (err) {
+        console.warn(`ai extract failed: ${(err as Error)?.name ?? "error"}`);
         return null;   // never block the chat on AI
       } finally {
         clearTimeout(timer);
