@@ -73,6 +73,8 @@ export interface WaDb {
 export interface CallRoute { mode: "desk" | "bot"; voiceId: string | null; overflow?: boolean; ringSeconds?: number }
 
 export interface ServiceDeps {
+  /** Picture on top of the WhatsApp booking summary (public https PNG/JPG). */
+  reviewImage?: string | null;
   /** Voice notes → text (Fish Audio speech-to-text). line = which WhatsApp number's token downloads the media. */
   transcribe?(mediaId: string, line: "main" | "driver"): Promise<string | null>;
   db: WaDb;
@@ -220,6 +222,7 @@ async function handleOne(msg: InboundMessage, cfg: OperatorConfig, deps: Service
       customerContext: deps.db.customerContext ? (phone) => deps.db.customerContext!(cfg.operatorId, phone) : undefined,
       dateFlowId: deps.templates?.["flow.datetime"]?.name ?? null,
       geocoder: deps.geocoder?.() ?? null,
+      reviewImage: deps.reviewImage ?? null,
     });
     const saved = await deps.db.saveConversation(row.id, row.version, r.step, r.draft, r.locale, r.bookingId ?? null, r.needsStaff ? true : null);
     if (saved === null) continue;    // another message for this chat was processed meanwhile → redo with fresh state

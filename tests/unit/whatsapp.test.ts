@@ -55,8 +55,11 @@ describe("WhatsApp booking — guided buttons", () => {
     expect(ids(await send({ reply: "pax:2" }))).toContain("bags:2");
     expect(ids(await send({ reply: "bags:2" }))).toContain("carry:1");
     const review = all(await send({ reply: "carry:1" }));
-    expect(review).toContain("EZE → Honduras 5600 (Palermo)");
-    expect(review).toContain("AR1303 · 10:30");
+    expect(review).toContain("*Origen:* Aeropuerto Internacional Ezeiza (EZE) ✅");
+    expect(review).toContain("*Destino:* Honduras 5600 (Palermo) ⚠️");      // no map in this test: not confirmed
+    expect(review).toContain("*Vuelo:* AR1303 · aterriza 10:30");
+    expect(review).toContain("SoyTuTaxi — Resumen de tu reserva");
+    expect(review).toContain("Tu tarifa fija");
     expect(review).toContain("Sedán Premium");
     expect(review).toMatch(/USD\s*30,00/);
     expect(review).toContain("60 min después del aterrizaje");
@@ -107,7 +110,8 @@ describe("WhatsApp booking — guided buttons", () => {
     expect(start).toContain("Honduras 5600");
     expect(ids(await send({ reply: "date:2026-12-03" }))).toEqual([]);            // → asks the pickup time
     const review = all(await send("17:00"));
-    expect(review).toContain("Honduras 5600 (Palermo) → EZE");
+    expect(review).toContain("*Origen:* Honduras 5600 (Palermo)");
+    expect(review).toMatch(/\*Destino:\* .*\(EZE\) ✅/);
     const done = all(await send({ reply: "review:confirm" }));                    // name and payment already known
     expect(done).toMatch(new RegExp(`viaje de vuelta STT-[A-Z0-9]{6}\\* \\(vuelta de ${out}\\)`));
     const ret = [...store.bookings.values()].at(-1)!;
@@ -158,7 +162,8 @@ describe("WhatsApp booking — free text", () => {
     const ai: Extractor = { extract: async () => ({ direction: "from_airport", airport: "EZE", zone: "palermo", address: "Hotel Fierro, Soler 5862", date: "2026-11-28", time: "10:30", flight: "AR1303", passengers: 2, large_bags: 2, carry_on: 2, language: "es" }) };
     deps.ai = ai;
     const r = all(await send("necesito un taxi mañana desde ezeiza al hotel fierro, llego en el AR1303 a las 10:30, somos dos con 2 valijas y 2 de mano"));
-    expect(r).toContain("Revisá tu viaje");
+    expect(r).toContain("Resumen de tu reserva");
+    expect(r).toContain("Hotel Fierro, Soler 5862");
     expect(r).toContain("Hotel Fierro, Soler 5862");
   });
 

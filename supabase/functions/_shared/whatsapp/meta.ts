@@ -51,7 +51,7 @@ export interface ParsedWebhook {
 
 export type Outbound =
   | { type: "text"; text: string; previewUrl?: boolean }
-  | { type: "buttons"; text: string; buttons: { id: string; title: string }[]; footer?: string }
+  | { type: "buttons"; text: string; buttons: { id: string; title: string }[]; footer?: string; headerImage?: string }
   | { type: "list"; text: string; button: string; rows: { id: string; title: string; description?: string }[]; footer?: string }
   | { type: "template"; name: string; language: string; params: string[]; buttonPayloads?: string[] }
   /** One button that opens a web page (WhatsApp "call to action URL"). */
@@ -158,6 +158,7 @@ export function toGraphPayload(to: string, m: Outbound): Record<string, unknown>
         ...base, type: "interactive",
         interactive: {
           type: "button",
+          ...(m.headerImage ? { header: { type: "image", image: { link: m.headerImage } } } : {}),
           body: { text: cut(m.text, 1024) },
           ...(m.footer ? { footer: { text: cut(m.footer, 60) } } : {}),
           action: { buttons: m.buttons.slice(0, 3).map((b) => ({ type: "reply", reply: { id: cut(b.id, 256), title: cut(b.title, 20) } })) },
@@ -217,7 +218,7 @@ export function toGraphPayload(to: string, m: Outbound): Record<string, unknown>
 export function previewOf(m: Outbound): string {
   switch (m.type) {
     case "text": return m.text;
-    case "buttons": return `${m.text}\n[${m.buttons.map((b) => b.title).join("] [")}]`;
+    case "buttons": return `${m.headerImage ? "🖼️ " : ""}${m.text}${m.footer ? `\n${m.footer}` : ""}\n[${m.buttons.map((b) => b.title).join("] [")}]`;
     case "flow": return `${m.text}\n[📅 ${m.cta}]`;
     case "list": return `${m.text}\n▸ ${m.button}: ${m.rows.map((r) => r.title).join(" · ")}`;
     case "template": return `(plantilla ${m.name}) ${m.params.join(" · ")}`;

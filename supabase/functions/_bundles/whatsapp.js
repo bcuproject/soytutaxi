@@ -95,6 +95,7 @@ function toGraphPayload(to, m) {
         type: "interactive",
         interactive: {
           type: "button",
+          ...m.headerImage ? { header: { type: "image", image: { link: m.headerImage } } } : {},
           body: { text: cut(m.text, 1024) },
           ...m.footer ? { footer: { text: cut(m.footer, 60) } } : {},
           action: { buttons: m.buttons.slice(0, 3).map((b) => ({ type: "reply", reply: { id: cut(b.id, 256), title: cut(b.title, 20) } })) }
@@ -163,7 +164,8 @@ function previewOf(m) {
     case "text":
       return m.text;
     case "buttons":
-      return `${m.text}
+      return `${m.headerImage ? "\u{1F5BC}\uFE0F " : ""}${m.text}${m.footer ? `
+${m.footer}` : ""}
 [${m.buttons.map((b) => b.title).join("] [")}]`;
     case "flow":
       return `${m.text}
@@ -2563,7 +2565,16 @@ var es = {
   zoneMoved: "\u{1F4CD} Esa direcci\xF3n queda en *{zone}*: uso esa zona para el precio.",
   noVehicle: "Para {pax} pasajeros y ese equipaje necesitamos cotizar a mano. Te contacta una persona del equipo \u{1F64C}",
   manual: "Para ese recorrido la tarifa se cotiza a mano. Ya avis\xE9 al equipo y te escriben por ac\xE1 en breve \u{1F64C}",
-  review: "*Revis\xE1 tu viaje* \u{1F4DD}\n\n\u{1F6EB} {route}\n\u{1F4C5} {when}\n{flight}\u{1F465} {people}\n\u{1F697} {vehicle}\n\n\u{1F4B5} *Total: {price}*{demo}\n_Precio v\xE1lido {mins} min._",
+  review: "\u{1F695} *{brand} \u2014 Resumen de tu reserva*\n\n\u{1F4CD} *Origen:* {from}\n\u{1F4CD} *Destino:* {to}\n{flight}\u{1F464} *Pasajeros:* {people}\n\u{1F697} *Veh\xEDculo:* {vehicle}\n\u{1F550} *Cu\xE1ndo:* {when}\n\n\u{1F4B0} *Tu tarifa fija: {price}*{demo}\n{pay}\n_La tarifa fija es para el viaje reservado. Precio v\xE1lido {mins} min._",
+  reviewFlight: "\u2708\uFE0F *Vuelo:* {flight} \xB7 aterriza {time}\n",
+  reviewPeople: "{pax} \xB7 \u{1F9F3} {bags} valijas \xB7 \u{1F392} {carry} de mano",
+  reviewPay: "Pag\xE1s {modes} (lo eleg\xEDs al confirmar)",
+  reviewPayOr: " o ",
+  reviewFooter: "{brand} \u2014 Siempre a tu lado",
+  unverified: "\u26A0\uFE0F _(sin confirmar en el mapa)_",
+  payMode_prepaid: "online con link",
+  payMode_pay_on_pickup_cash: "en efectivo al chofer",
+  payMode_pay_on_pickup_card: "con tarjeta al chofer",
   pickupNote: "\n_Te esperamos {buffer} min despu\xE9s del aterrizaje._",
   demo: " (tarifa de prueba)",
   btnConfirm: "\u2705 Confirmar",
@@ -2749,7 +2760,16 @@ Or tap a button (or type *1* book \xB7 *2* my booking \xB7 *3* talk to a person)
   zoneMoved: "\u{1F4CD} That address is in *{zone}*: I'm using that area for the price.",
   noVehicle: "For {pax} passengers and that luggage we need a manual quote. Someone from the team will message you \u{1F64C}",
   manual: "That route is quoted manually. I've told the team and they'll message you here shortly \u{1F64C}",
-  review: "*Review your trip* \u{1F4DD}\n\n\u{1F6EB} {route}\n\u{1F4C5} {when}\n{flight}\u{1F465} {people}\n\u{1F697} {vehicle}\n\n\u{1F4B5} *Total: {price}*{demo}\n_Price held for {mins} min._",
+  review: "\u{1F695} *{brand} \u2014 Booking Summary*\n\n\u{1F4CD} *Pickup:* {from}\n\u{1F4CD} *Drop-off:* {to}\n{flight}\u{1F464} *Passengers:* {people}\n\u{1F697} *Vehicle:* {vehicle}\n\u{1F550} *When:* {when}\n\n\u{1F4B0} *Your fixed fare: {price}*{demo}\n{pay}\n_The fixed fare applies to the booked journey. Price held for {mins} min._",
+  reviewFlight: "\u2708\uFE0F *Flight:* {flight} \xB7 lands {time}\n",
+  reviewPeople: "{pax} \xB7 \u{1F9F3} {bags} suitcases \xB7 \u{1F392} {carry} carry-on",
+  reviewPay: "Pay {modes} (you choose when you confirm)",
+  reviewPayOr: " or ",
+  reviewFooter: "{brand} \u2014 Always here for you",
+  unverified: "\u26A0\uFE0F _(not confirmed on the map)_",
+  payMode_prepaid: "online by link",
+  payMode_pay_on_pickup_cash: "cash to the driver",
+  payMode_pay_on_pickup_card: "by card to the driver",
   pickupNote: "\n_Your driver meets you {buffer} min after landing._",
   demo: " (test fare)",
   btnConfirm: "\u2705 Confirm",
@@ -4280,23 +4300,33 @@ ${this.t("flowHint")}`,
     const cfg = this.deps.cfg;
     const zone = cfg.zones.find((z) => z.code === d.zoneCode)?.name ?? "";
     const typed = d.geoLabel ?? d.placeText ?? "";
-    const place = `${typed}${zone && !typed.includes(zone) ? ` (${zone})` : ""}`;
-    const route = d.direction === "from_airport" ? this.t("routeFrom", { airport: d.airport, place }) : this.t("routeTo", { airport: d.airport, place });
+    const checked = !!d.geoLabel || d.lat != null;
+    const place = `${typed}${zone && !typed.includes(zone) ? ` (${zone})` : ""} ${checked ? "\u2705" : this.t("unverified")}`;
+    const ap = cfg.airports.find((a) => a.iata === d.airport);
+    const airport = `${ap?.name ?? d.airport} (${d.airport}) \u2705`;
+    const [from, to] = d.direction === "from_airport" ? [airport, place] : [place, airport];
+    const modes = cfg.policy.config.allowed_payment_modes.filter((m) => ["prepaid", "pay_on_pickup_cash", "pay_on_pickup_card"].includes(m)).map((m) => this.t(`payMode_${m}`));
+    const pay = modes.length ? this.t("reviewPay", { modes: modes.join(this.t("reviewPayOr")) }) : "";
     const mins = Math.max(1, Math.round((new Date(d.quoteExpiresAt).getTime() - this.deps.now.getTime()) / 6e4));
+    const brand = cfg.name || "SoyTuTaxi";
     this.step = "review";
     this.replies.push({
       type: "buttons",
+      ...this.deps.reviewImage ? { headerImage: this.deps.reviewImage } : {},
       text: this.t("review", {
-        route,
+        brand,
+        from,
+        to,
         when: this.when(d.pickupAt),
-        flight: d.flight ? `\u2708\uFE0F ${d.flight} \xB7 ${d.time}
-` : "",
-        people: this.t("people", { pax: d.passengers, bags: d.largeBags, carry: d.carryOn }),
+        flight: d.flight ? this.t("reviewFlight", { flight: d.flight, time: d.time }) : "",
+        people: this.t("reviewPeople", { pax: d.passengers, bags: d.largeBags, carry: d.carryOn }),
         vehicle: this.vehicleLabel(d.vehicleClass),
         price: formatMoney(d.fare.total, d.fare.currency, this.locale),
         demo: d.fare.demo ? this.t("demo") : "",
-        mins
+        mins,
+        pay
       }) + (d.buffer ? this.t("pickupNote", { buffer: d.buffer }) : ""),
+      footer: this.t("reviewFooter", { brand }),
       buttons: [{ id: "review:confirm", title: this.t("btnConfirm") }, { id: "review:change", title: this.t("btnChange") }, { id: "review:staff", title: this.t("btnStaff") }]
     });
   }
@@ -4830,7 +4860,8 @@ async function handleOne(msg, cfg, deps2) {
       assistant: deps2.assistant ?? null,
       customerContext: deps2.db.customerContext ? (phone) => deps2.db.customerContext(cfg.operatorId, phone) : void 0,
       dateFlowId: deps2.templates?.["flow.datetime"]?.name ?? null,
-      geocoder: deps2.geocoder?.() ?? null
+      geocoder: deps2.geocoder?.() ?? null,
+      reviewImage: deps2.reviewImage ?? null
     });
     const saved = await deps2.db.saveConversation(row.id, row.version, r.step, r.draft, r.locale, r.bookingId ?? null, r.needsStaff ? true : null);
     if (saved === null) continue;
@@ -5224,6 +5255,8 @@ var deps = {
     }) : void 0;
   },
   geocoder: () => geocoderNow(),
+  // The SoyTuTaxi banner on top of the booking summary (WA_REVIEW_IMAGE to use another; "off" for none).
+  reviewImage: env("WA_REVIEW_IMAGE") === "off" ? null : env("WA_REVIEW_IMAGE") || "https://raw.githubusercontent.com/bcuproject/soytutaxi/main/public/wa-header.png",
   // Voice notes on either number: same WhatsApp token downloads them; Fish Audio turns them into text.
   async transcribe(mediaId) {
     const wa = sec("WHATSAPP_ACCESS_TOKEN"), fish = sec("FISH_AUDIO_API_KEY");

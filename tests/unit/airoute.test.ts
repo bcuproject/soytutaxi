@@ -27,3 +27,16 @@ describe("AI key: provider picked from the key, so only AI_API_KEY is needed", (
     expect(seen[0]).toEqual({ url: "https://api.openai.com/v1/chat/completions", auth: "Bearer sk-proj-abc", model: "gpt-4o-mini" });
   });
 });
+
+import { toGraphPayload } from "@shared/whatsapp/meta.ts";
+describe("booking summary card", () => {
+  it("sends the banner as the message picture, with the footer and the buttons", () => {
+    const p = toGraphPayload("5491100000000", { type: "buttons", text: "🚕 *SoyTuTaxi — Resumen de tu reserva*", footer: "SoyTuTaxi — Siempre a tu lado",
+      headerImage: "https://raw.githubusercontent.com/bcuproject/soytutaxi/main/public/wa-header.png", buttons: [{ id: "review:confirm", title: "✅ Confirmar" }] }) as Record<string, any>;
+    expect(p.interactive.header).toEqual({ type: "image", image: { link: "https://raw.githubusercontent.com/bcuproject/soytutaxi/main/public/wa-header.png" } });
+    expect(p.interactive.footer).toEqual({ text: "SoyTuTaxi — Siempre a tu lado" });
+    expect(p.interactive.action.buttons[0].reply.id).toBe("review:confirm");
+    const plain = toGraphPayload("5491100000000", { type: "buttons", text: "x", buttons: [{ id: "a", title: "A" }] }) as Record<string, any>;
+    expect(plain.interactive.header).toBeUndefined();
+  });
+});
