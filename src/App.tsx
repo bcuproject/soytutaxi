@@ -38,7 +38,7 @@ function PassengerShell({ children }: { children: ReactNode }) {
             </div>
           </header>
           <main>{children}</main>
-          <footer className="mx-auto max-w-5xl px-5 py-10 text-xs text-ink-500">SoyTuTaxi · Buenos Aires · +54 9 11 6369-2528 · info@soytutaxi.com</footer>
+          <footer className="mx-auto max-w-5xl px-5 py-10 text-xs text-ink-500">Traslados al aeropuerto · Buenos Aires · +54 9 11 6369-2528</footer>
         </div>
       )}
     </LocaleSwitchContext>

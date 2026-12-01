@@ -183,10 +183,10 @@ function HotelQrBox({ a }: { a: Account }) {
     const w = window.open("", "_blank");
     if (!w) return;
     const esc = (t: string) => t.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
-    w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(a.name)} · SoyTuTaxi</title>
+    w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(a.name)} · Traslados</title>
       <style>body{font-family:system-ui,sans-serif;text-align:center;padding:40px;color:#111}h1{font-size:30px;margin:0 0 4px}
       h2{font-weight:500;color:#444;margin:0 0 24px}img{width:320px;height:320px}p{font-size:18px;margin:6px 0}.y{background:#f5c400;display:inline-block;padding:6px 14px;border-radius:8px;font-weight:700}</style></head>
-      <body><div class="y">SoyTuTaxi</div><h1>Traslados al aeropuerto · Airport transfers</h1><h2>${esc(a.name)}</h2>
+      <body><div class="y">Traslados</div><h1>Traslados al aeropuerto · Airport transfers</h1><h2>${esc(a.name)}</h2>
       <img src="${img}" alt="QR"><p><b>Escaneá y reservá</b> · tarifa fija, chofer en la puerta</p><p><b>Scan to book</b> · fixed fare, driver at the door</p>
       <p style="font-size:13px;color:#666">${esc(link)}</p><script>onload=()=>setTimeout(()=>print(),300)</script></body></html>`);
     w.document.close();

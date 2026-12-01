@@ -52,7 +52,7 @@ class DriverApp extends StatelessWidget {
   const DriverApp({super.key});
   @override
   Widget build(BuildContext context) => MaterialApp(
-        title: 'SoyTuTaxi Chofer',
+        title: 'Traslados Chofer',
         debugShowCheckedModeBanner: false,
         theme: ThemeData(colorSchemeSeed: const Color(0xFFF5C518), brightness: Brightness.dark, useMaterial3: true),
         home: const Shell(),
@@ -128,7 +128,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     if (status.isGranted) return req.grant();
     await req.deny();
     tellPage({'error': status.isPermanentlyDenied
-        ? 'El micrófono está bloqueado para la app. Activalo en Ajustes → Apps → SoyTuTaxi Chofer → Permisos → Micrófono.'
+        ? 'El micrófono está bloqueado para la app. Activalo en Ajustes → Apps → Traslados Chofer → Permisos → Micrófono.'
         : 'Permití el micrófono para hablar por la radio.'});
     if (status.isPermanentlyDenied) await openAppSettings();
   }
@@ -184,7 +184,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
         distanceFilter: 0,
         intervalDuration: const Duration(seconds: 5),
         foregroundNotificationConfig: const ForegroundNotificationConfig(
-          notificationTitle: 'SoyTuTaxi · en turno',
+          notificationTitle: 'Chofer · en turno',
           notificationText: 'Compartiendo tu ubicación con la central',
           enableWakeLock: true,
           setOngoing: true,
@@ -248,7 +248,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
       tellPage({'error': 'Abrí la app para renovar la sesión.'});
       if (life != AppLifecycleState.resumed) {
         notifications.show(
-            id: 2, title: 'SoyTuTaxi', body: 'Abrí la app: hay que renovar la sesión para seguir en el mapa.',
+            id: 2, title: 'Traslados Chofer', body: 'Abrí la app: hay que renovar la sesión para seguir en el mapa.',
             notificationDetails: const NotificationDetails(android: offerChannel));
       }
     } else {

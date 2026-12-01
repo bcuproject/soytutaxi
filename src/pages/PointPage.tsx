@@ -31,7 +31,7 @@ export default function PointPage() {
   return (
     <div className="mx-auto max-w-xl space-y-5 px-5 py-10" data-testid="point-page">
       <div className="rounded-3xl border border-ink-700 bg-ink-900 p-6">
-        <div className="text-xs uppercase tracking-wide text-ink-400">{en ? "SoyTuTaxi pickup point" : "Punto de encuentro SoyTuTaxi"}</div>
+        <div className="text-xs uppercase tracking-wide text-ink-400">{en ? "Pickup point" : "Punto de encuentro"}</div>
         <h1 className="mt-1 text-2xl font-bold">{icon} {pt.name}</h1>
         {pt.detail && <p className="mt-1 text-ink-300">{pt.detail}</p>}
         {pt.lat !== null && pt.lng !== null && (

@@ -1,7 +1,7 @@
 {
-  "name": "SoyTuTaxi Choferes",
-  "short_name": "SoyTuTaxi",
-  "description": "App de choferes de SoyTuTaxi: turnos, ofertas, viajes, radio y ganancias.",
+  "name": "Traslados · Choferes",
+  "short_name": "Choferes",
+  "description": "App de choferes: turnos, ofertas, viajes, radio y ganancias.",
   "start_url": "./chofer",
   "scope": "./",
   "display": "standalone",

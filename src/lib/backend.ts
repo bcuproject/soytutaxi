@@ -679,7 +679,7 @@ class DemoBackend implements Backend {
       handledBy: c.handledBy, transferred: !!c.transferTakenAt, note: c.botNote, transcript: null, bookingRef: c.bookingRef }));
     return [...past, { id: "demo-past", startedAt: new Date(Date.now() - 26 * 3600_000).toISOString(), status: "ended", durationS: 140,
       handledBy: "bot", transferred: false, note: "Preguntó si hay silla de bebé para su viaje del sábado.", bookingRef: null,
-      transcript: "Sofía: ¡Hola! Gracias por llamar a SoyTuTaxi…\nCliente: Hola, viajo el sábado con un bebé, ¿tienen silla?\nSofía: Le dejo la consulta al equipo y te escriben por WhatsApp." }];
+      transcript: "Sofía: ¡Hola! Gracias por llamar…\nCliente: Hola, viajo el sábado con un bebé, ¿tienen silla?\nSofía: Le dejo la consulta al equipo y te escriben por WhatsApp." }];
   }
   private demoAccounts: Account[] = [
     { id: "acc-1", name: "Hotel Alvear Palace (demo)", kind: "hotel", taxId: "30-12345678-9", email: "conserjeria@example.com", phone: null, address: "Av. Alvear 1891",
@@ -749,7 +749,7 @@ class DemoBackend implements Backend {
     const a = this.demoAccounts.find((x) => x.invoices.some((i) => i.id === id))!;
     const i = a.invoices.find((x) => x.id === id)!;
     const sub = Math.round(i.totalMinor / (1 - a.discountPercent / 100));
-    return { ...i, subtotalMinor: sub, discountMinor: sub - i.totalMinor, issuedAt: null, paidAt: null, operator: "SoyTuTaxi (DEMO)",
+    return { ...i, subtotalMinor: sub, discountMinor: sub - i.totalMinor, issuedAt: null, paidAt: null, operator: "Traslados (DEMO)",
       account: { name: a.name, taxId: a.taxId, email: a.email, address: a.address, discountPercent: a.discountPercent },
       lines: [{ reference: "STT-DEM201", pickupAt: `${i.periodStart}T13:00:00Z`, description: "EZE → Recoleta · Emma Wilson · Hab. 512", amountMinor: sub }] };
   }

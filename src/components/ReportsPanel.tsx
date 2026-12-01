@@ -56,7 +56,7 @@ function Daily({ daily }: { daily: Report["daily"] }) {
 
 function download(r: Report) {
   const esc = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-  const rows: unknown[][] = [["Informe SoyTuTaxi", `${r.from} a ${r.to}`], [],
+  const rows: unknown[][] = [["Informe de traslados", `${r.from} a ${r.to}`], [],
     ["Reservas", r.bookings], ["Finalizadas", r.completed], ["Canceladas", r.cancelled], ["Canceladas por el pasajero", r.cancelledByPassenger],
     ...r.revenue.map((x) => [`Facturación ${x.currency}`, (x.amountMinor / 100).toFixed(2)]),
     ...r.driverCost.map((x) => [`Pago a choferes ${x.currency}`, (x.amountMinor / 100).toFixed(2)]),
@@ -68,7 +68,7 @@ function download(r: Report) {
   const blob = new Blob(["﻿" + rows.map((x) => x.map(esc).join(";")).join("\n")], { type: "text/csv;charset=utf-8" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = `informe-soytutaxi-${r.from}-${r.to}.csv`;
+  a.download = `informe-traslados-${r.from}-${r.to}.csv`;
   a.click();
   URL.revokeObjectURL(a.href);
 }

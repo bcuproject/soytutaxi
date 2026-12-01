@@ -63,7 +63,7 @@ function Login({ onDone, onSignup }: { onDone: (s: StaffSession) => void; onSign
       )}
       {backend.mode !== "demo" && (
         <button onClick={onSignup} className="mt-6 w-full rounded-2xl border border-ink-700 p-4 text-left text-sm hover:bg-ink-900" data-testid="want-to-drive">
-          <b className="text-white">¿Querés manejar con SoyTuTaxi?</b><br />
+          <b className="text-white">¿Querés manejar con nosotros?</b><br />
           <span className="text-ink-200">Anotate como chofer: te avisamos por WhatsApp cuando revisemos tu solicitud.</span>
         </button>
       )}
@@ -339,7 +339,7 @@ function Driver({ onSignOut }: { onSignOut: () => void }) {
               <span className="text-sm text-amber-200">Efectivo cobrado a rendir</span>
               <span className="text-xl font-bold tabular-nums">{formatMoney(me.cashToHandInMinor, me.earnings.currency, "es-AR")}</span>
             </div>
-            <p className="text-xs text-ink-400">{me.earnings.trips} viaje(s). SoyTuTaxi realiza los pagos a choferes.</p>
+            <p className="text-xs text-ink-400">{me.earnings.trips} viaje(s). La empresa realiza los pagos a choferes.</p>
             <MyPay />
             <details className="rounded-2xl border border-ink-800 px-4 py-3" data-testid="my-timetable">
               <summary className="cursor-pointer text-sm font-semibold">📅 Mi horario y ausencias</summary>
@@ -655,7 +655,7 @@ function InviteClaim({ token, onDone, onCancel }: { token: string; onDone: (s: S
         <Button variant="ghost" className="mt-4" onClick={onCancel}>Ir al inicio</Button>
       </> : !name ? <p className="mt-6 text-ink-300">Cargando…</p> : <>
         <h1 className="mt-6 text-2xl font-semibold">¡Hola {name.split(" ")[0]}!</h1>
-        <p className="mt-2 text-sm text-ink-200">Creá tu acceso a la app de choferes de SoyTuTaxi. Vas a entrar siempre con este email y contraseña.</p>
+        <p className="mt-2 text-sm text-ink-200">Creá tu acceso a la app de choferes. Vas a entrar siempre con este email y contraseña.</p>
         <form onSubmit={submit} className="mt-6 grid gap-4">
           <Field label="Email"><Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" required /></Field>
           <Field label="Contraseña (8 o más caracteres)"><Input type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="new-password" minLength={8} required /></Field>
