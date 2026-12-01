@@ -30,7 +30,7 @@ jobs:
         run: flutter create --org app.soytutaxi --project-name soytutaxi_driver --platforms android .
       - name: Packages (latest versions that fit this Flutter)
         run: |
-          flutter pub add webview_flutter geolocator flutter_local_notifications http url_launcher
+          flutter pub add webview_flutter webview_flutter_android geolocator flutter_local_notifications http url_launcher permission_handler
           flutter pub add --dev flutter_launcher_icons
       - name: App icon
         run: |
