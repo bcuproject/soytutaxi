@@ -8,7 +8,7 @@ import type { Locale, OperatorConfig } from "../domain/types.ts";
 export interface CustomerContext {
   name: string | null;
   bookings: {
-    reference: string; state: string; direction: "from_airport" | "to_airport"; airport: string; zone: string | null;
+    reference: string; state: string; direction: "from_airport" | "to_airport" | "city"; airport: string; zone: string | null;
     pickupPlace: string | null; dropoffPlace: string | null; pickupAt: string; proposedPickupAt: string | null;
     flight: string | null; flightStatus: string | null; flightEstimatedArrivalAt: string | null;
     passengers: number; largeBags: number; carryOn: number; vehicleClass: string;

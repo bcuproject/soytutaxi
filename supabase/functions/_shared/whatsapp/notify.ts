@@ -8,7 +8,7 @@ import { say } from "./copy.ts";
 import type { Outbound } from "./meta.ts";
 
 export interface NotificationContext {
-  bookingId: string; reference: string; state: string; source: string; direction: "from_airport" | "to_airport";
+  bookingId: string; reference: string; state: string; source: string; direction: "from_airport" | "to_airport" | "city";
   airport: string; zone: string | null; pickupAt: string; flight: string | null; passengers: number; largeBags: number;
   amountMinor: number | null; currency: string | null; idempotencyKey: string; operatorId: string;
   passenger: { name: string; phone: string | null; locale: string | null; lastInboundAt: string | null };

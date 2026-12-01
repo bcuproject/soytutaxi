@@ -33,6 +33,12 @@ export const DEMO_AIRPORTS: Airport[] = [
     meetingPointEn: "Main arrivals hall, beside the signed meeting point.",
     lat: -34.5592, lng: -58.4156, active: true,
   },
+  // City trips (direction "city") are stored against this place; never offered as an airport.
+  {
+    id: "a1111111-0000-4000-8000-0000000000c1", iata: "CIU", name: "Ciudad de Buenos Aires",
+    meetingPointEs: "En la dirección indicada.", meetingPointEn: "At the address given.",
+    lat: -34.6037, lng: -58.3816, active: false,
+  },
 ];
 
 const box = (w: number, s: number, e: number, n: number): [number, number][] => [[w, s], [e, s], [e, n], [w, n], [w, s]];
@@ -72,7 +78,7 @@ export const DEMO_POLICY: Policy = {
 // --- fares -------------------------------------------------------------------
 const CITY_ZONES = ["palermo", "recoleta", "microcentro", "puerto_madero", "belgrano"] as const;
 type Priced = Partial<Record<string, number>>;
-const FARES: Record<Direction, Record<"EZE" | "AEP", Priced>> = {
+const FARES: Record<Exclude<Direction, "city">, Record<"EZE" | "AEP", Priced>> = {
   // Site examples: EZE→city Sedan USD 30, AEP→city Sedan USD 20.
   from_airport: { EZE: { sedan_premium: 3000, minivan: 4500, taxibus: 12000 }, AEP: { sedan_premium: 2000, minivan: 3200, taxibus: 9000 } },
   // Reverse direction has its own (demo) rules; EZE TaxiBus city→airport is deliberately unpriced.
@@ -87,7 +93,7 @@ function hexId(n: number): string {
 export const DEMO_FARE_RULES: FareRule[] = (() => {
   const out: FareRule[] = [];
   let n = 1;
-  for (const direction of ["from_airport", "to_airport"] as Direction[]) {
+  for (const direction of ["from_airport", "to_airport"] as const) {
     for (const iata of ["EZE", "AEP"] as const) {
       const airport = DEMO_AIRPORTS.find((a) => a.iata === iata)!;
       for (const zoneCode of CITY_ZONES) {
@@ -101,6 +107,15 @@ export const DEMO_FARE_RULES: FareRule[] = (() => {
         }
       }
     }
+  }
+  // City trips (demo): flagfall + per km, with a minimum. USD cents.
+  const city = DEMO_AIRPORTS.find((a) => a.iata === "CIU")!;
+  for (const [vehicleClass, [flag, perKm, min]] of Object.entries({ sedan_premium: [500, 100, 800], minivan: [800, 160, 1200], taxibus: [2000, 300, 3500] })) {
+    out.push({
+      id: hexId(n++), direction: "city", airportId: city.id, zoneId: null, vehicleClass, rank: 100,
+      amountMinor: flag, taxesMinor: 0, currency: "USD", estDurationMin: 30, perKmMinor: perKm, minTotalMinor: min,
+      effectiveFrom: "2026-01-01", effectiveTo: null, version: 1, active: true, isDemo: true,
+    });
   }
   return out;
 })();

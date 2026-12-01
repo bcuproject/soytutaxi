@@ -333,7 +333,9 @@ function rowsToConfig(op, vc, ap, zn, fr, pol) {
         effectiveTo: eff.to,
         version: f.version,
         active: f.active,
-        isDemo: f.is_demo
+        isDemo: f.is_demo,
+        perKmMinor: f.per_km_minor == null ? null : Number(f.per_km_minor),
+        minTotalMinor: f.min_total_minor == null ? null : Number(f.min_total_minor)
       };
     }),
     policy: { id: pol.id, version: pol.version, label: pol.label, isDemo: pol.is_demo, config: pol.config }
@@ -496,11 +498,14 @@ function makeExtractor(cfg, fetchImpl = fetch) {
   return {
     async extract(text, ctx) {
       const system = [
-        "You extract airport-transfer booking details for a transfer service in Buenos Aires from one WhatsApp message.",
+        "You extract booking details for a taxi/transfer service in Buenos Aires from one WhatsApp message (Rioplatense Spanish, often with typos, or English).",
         `Today is ${ctx.weekday} ${ctx.today} (America/Argentina/Buenos_Aires). The bot is currently asking for: ${ctx.awaiting}.`,
-        "Airports: EZE (Ezeiza) and AEP (Aeroparque Jorge Newbery). direction is from_airport when the passenger lands/arrives and needs a ride into the city, to_airport when they are going to catch a flight.",
+        "Airports: EZE (Ezeiza) and AEP (Aeroparque Jorge Newbery). direction is from_airport when the passenger lands/arrives and needs a ride into the city, to_airport when they are going to catch a flight, city when both places are in the city (no airport).",
         `City zones (use the code): ${ctx.zones.map((z) => `${z.code}=${z.name}`).join(", ")}.`,
-        "Return ONLY a JSON object with keys: direction, airport, zone, address, date (YYYY-MM-DD), time (HH:mm 24h), flight, passengers, large_bags, carry_on, language (es|en), wants_staff.",
+        "Return ONLY a JSON object with keys: direction, airport, zone, address, address_quote, dropoff, dropoff_quote, date (YYYY-MM-DD), time (HH:mm 24h), flight, passengers, large_bags, carry_on, asap, wheelchair, wheelchair_folding, wheelchair_transfer, child_seat, vehicles, split, language (es|en), wants_staff.",
+        "address is the pickup (or the city end of an airport trip); dropoff is where a city trip goes. address_quote / dropoff_quote must be the EXACT words copied from the message that name that place (keep the house number as written).",
+        "If the passenger corrects themselves (perd\xF3n, me equivoqu\xE9, mejor\u2026), use the corrected value only.",
+        "asap is true for 'ahora', 'ya mismo', 'lo antes posible'. wheelchair is true if someone uses a wheelchair (wheelchair_folding: is it folding; wheelchair_transfer: can they move to the car seat). child_seat is true for sillita / baby or child seat. vehicles is how many cars they want (only if more than 1); split is how many people go in each car, e.g. [4,3]. A backpack (mochila) is carry_on. A baby counts as a passenger.",
         "Use null for anything not stated. Never guess or invent values. Resolve relative dates (ma\xF1ana, tomorrow, el viernes) against today. For arrivals, time is the flight's scheduled landing time.",
         "address is the street and number or hotel/building name exactly as written (not the zone)."
       ].join("\n");
@@ -633,42 +638,14 @@ async function sessionHash(sessionId) {
   return sha256Hex(`session:${sessionId}`);
 }
 
-// supabase/functions/_shared/domain/fare.ts
-function effectiveOn(rule, date) {
-  return rule.effectiveFrom <= date && (rule.effectiveTo === null || date < rule.effectiveTo);
-}
-function matchFare(rules, q) {
-  const candidates = rules.filter(
-    (r) => r.active && r.direction === q.direction && r.airportId === q.airportId && r.vehicleClass === q.vehicleClass && (r.zoneId === null || r.zoneId === q.zoneId) && effectiveOn(r, q.pickupLocalDate)
-  );
-  if (candidates.length === 0) return { ok: false, reason: "no_fare_rule", candidates: [] };
-  const specificity = (r) => r.zoneId === null ? 1 : 0;
-  candidates.sort((a, b) => a.rank - b.rank || specificity(a) - specificity(b) || a.id.localeCompare(b.id));
-  const [best, second] = candidates;
-  if (second && second.rank === best.rank && specificity(second) === specificity(best)) {
-    return { ok: false, reason: "ambiguous_fare_rules", candidates: candidates.map((c) => c.id) };
+// supabase/functions/_shared/domain/route.ts
+function routeLabel(r) {
+  const short = (s) => (s ?? "").split(",")[0].trim();
+  if (r.direction === "city") {
+    const a = short(r.pickup) || r.zone || "Ciudad", b = short(r.dropoff);
+    return b ? `\u{1F3D9}\uFE0F ${a} \u2192 ${b}` : `\u{1F3D9}\uFE0F ${a}`;
   }
-  return {
-    ok: true,
-    rule: best,
-    fare: {
-      baseMinor: best.amountMinor,
-      taxesMinor: best.taxesMinor,
-      totalMinor: best.amountMinor + best.taxesMinor,
-      currency: best.currency,
-      fareRuleId: best.id,
-      fareRuleVersion: best.version,
-      estDurationMin: best.estDurationMin,
-      isDemo: best.isDemo
-    }
-  };
-}
-function formatMoney(amountMinor, currency, locale) {
-  return new Intl.NumberFormat(locale === "en" ? "en-US" : "es-AR", {
-    style: "currency",
-    currency,
-    currencyDisplay: "code"
-  }).format(amountMinor / 100);
+  return r.direction === "from_airport" ? `${r.airport ?? ""} \u2192 ${r.zone ?? ""}` : `${r.zone ?? ""} \u2192 ${r.airport ?? ""}`;
 }
 
 // supabase/functions/_shared/domain/time.ts
@@ -747,6 +724,64 @@ function addDaysLocal(date, days) {
   const [y, m, d] = date.split("-").map(Number);
   const dt = new Date(Date.UTC(y, m - 1, d + days));
   return dt.toISOString().slice(0, 10);
+}
+
+// supabase/functions/_shared/domain/special.ts
+function needsText(n, lang = "es") {
+  const out = [], en2 = lang === "en";
+  if (n?.wheelchair) {
+    const w = n.wheelchair;
+    out.push([
+      en2 ? "\u267F Wheelchair" : "\u267F Silla de ruedas",
+      w.folding === true ? en2 ? "folding" : "plegable" : w.folding === false ? en2 ? "NOT folding" : "NO plegable" : "",
+      w.transfer === true ? en2 ? "can move to the seat" : "puede pasar al asiento" : w.transfer === false ? en2 ? "can't move to the seat" : "no puede pasar al asiento" : ""
+    ].filter(Boolean).join(", "));
+  }
+  if (n?.childSeat) out.push(en2 ? "\u{1F476} Child seat" : "\u{1F476} Sillita para beb\xE9");
+  return out.join(" \xB7 ");
+}
+var needsAdaptedVehicle = (n) => n?.wheelchair?.folding === false || n?.wheelchair?.transfer === false;
+function earliestPickup(now, leadMinutes, tz) {
+  const at = new Date(Math.ceil(addMinutes(now, Math.max(leadMinutes, 20)).getTime() / 3e5) * 3e5);
+  return { date: utcToLocalDate(at, tz), time: utcToLocalTime(at, tz) };
+}
+
+// supabase/functions/_shared/domain/fare.ts
+function effectiveOn(rule, date) {
+  return rule.effectiveFrom <= date && (rule.effectiveTo === null || date < rule.effectiveTo);
+}
+function matchFare(rules, q) {
+  const candidates = rules.filter(
+    (r) => r.active && r.direction === q.direction && r.airportId === q.airportId && r.vehicleClass === q.vehicleClass && (r.zoneId === null || r.zoneId === q.zoneId) && effectiveOn(r, q.pickupLocalDate)
+  );
+  if (candidates.length === 0) return { ok: false, reason: "no_fare_rule", candidates: [] };
+  const specificity = (r) => r.zoneId === null ? 1 : 0;
+  candidates.sort((a, b) => a.rank - b.rank || specificity(a) - specificity(b) || a.id.localeCompare(b.id));
+  const [best, second] = candidates;
+  if (second && second.rank === best.rank && specificity(second) === specificity(best)) {
+    return { ok: false, reason: "ambiguous_fare_rules", candidates: candidates.map((c) => c.id) };
+  }
+  return {
+    ok: true,
+    rule: best,
+    fare: {
+      baseMinor: best.amountMinor,
+      taxesMinor: best.taxesMinor,
+      totalMinor: best.amountMinor + best.taxesMinor,
+      currency: best.currency,
+      fareRuleId: best.id,
+      fareRuleVersion: best.version,
+      estDurationMin: best.estDurationMin,
+      isDemo: best.isDemo
+    }
+  };
+}
+function formatMoney(amountMinor, currency, locale) {
+  return new Intl.NumberFormat(locale === "en" ? "en-US" : "es-AR", {
+    style: "currency",
+    currency,
+    currencyDisplay: "code"
+  }).format(amountMinor / 100);
 }
 
 // supabase/functions/_shared/whatsapp/facts.ts
@@ -915,6 +950,7 @@ function normalizeFlight(raw) {
 }
 var int = (v) => typeof v === "number" && Number.isInteger(v);
 function computeQuote(input, cfg, opts) {
+  if (input.direction === "city") return computeCityQuote(input, cfg, opts);
   const errors = [];
   const pol = cfg.policy.config;
   const tz = cfg.timezone;
@@ -1051,6 +1087,120 @@ function computeQuote(input, cfg, opts) {
   if (!match.ok) return { kind: "manual", journey, vehicleClass: chosen, reasons: [match.reason], options };
   return { kind: "priced", journey, vehicleClass: chosen, fare: match.fare, options };
 }
+var CITY_ROAD_FACTOR = 1.35;
+var CITY_IATA = "CIU";
+var CITY_CENTRE = { lat: -34.6037, lng: -58.3816 };
+var CITY_MAX_KM_FROM_CENTRE = 60;
+var CITY_MAX_TRIP_KM = 120;
+function kmBetween(a, b) {
+  const r = (x) => x * Math.PI / 180, R = 6371;
+  const h = Math.sin(r(b.lat - a.lat) / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(r(b.lng - a.lng) / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+function cityFare(rule, km) {
+  const ride = rule.amountMinor + Math.round((rule.perKmMinor ?? 0) * km);
+  return Math.max(ride, rule.minTotalMinor ?? 0) + rule.taxesMinor;
+}
+function computeCityQuote(input, cfg, opts) {
+  const errors = [];
+  const pol = cfg.policy.config, tz = cfg.timezone;
+  const city = cfg.airports.find((a2) => a2.iata === CITY_IATA);
+  if (!city) errors.push({ field: "direction", code: "city_trips_off" });
+  const from = String(input.place?.text ?? "").trim(), to = String(input.dropoff?.text ?? "").trim();
+  if (from.length < 3) errors.push({ field: "place.text", code: "required" });
+  if (to.length < 3) errors.push({ field: "dropoff.text", code: "required" });
+  if (from.length > 300) errors.push({ field: "place.text", code: "too_long" });
+  if (to.length > 300) errors.push({ field: "dropoff.text", code: "too_long" });
+  for (const [f, max] of [["passengers", 60], ["largeBags", 60], ["carryOn", 60]]) {
+    const v = input[f];
+    if (!int(v) || v < (f === "passengers" ? 1 : 0) || v > max) errors.push({ field: f, code: "invalid_count" });
+  }
+  if (!isValidLocalDate(input.date)) errors.push({ field: "date", code: "invalid_date" });
+  if (!isValidLocalTime(input.time)) errors.push({ field: "time", code: "invalid_time" });
+  const pt = (p) => p && isValidLatLng(p.lat ?? null, p.lng ?? null) ? { lat: p.lat, lng: p.lng } : null;
+  const a = pt(input.place), b = pt(input.dropoff);
+  for (const [field, p] of [["place.coordinates", a], ["dropoff.coordinates", b]]) {
+    if (p && kmBetween(p, CITY_CENTRE) > CITY_MAX_KM_FROM_CENTRE) errors.push({ field, code: "outside_service_area" });
+  }
+  const raw = typeof input.distanceKm === "number" && input.distanceKm > 0 ? input.distanceKm : input.distanceKm !== null && a && b ? kmBetween(a, b) * CITY_ROAD_FACTOR : null;
+  const km = raw !== null ? Math.round(raw * 10) / 10 : null;
+  if (km !== null && km > CITY_MAX_TRIP_KM) errors.push({ field: "dropoff.text", code: "outside_service_area" });
+  if (errors.length || !city) return { kind: "invalid", errors };
+  const pickupAt = localToUtc(input.date, input.time, tz);
+  if (pickupAt < addMinutes(opts.now, pol.lead_time_minutes)) {
+    errors.push({ field: "time", code: pickupAt < opts.now ? "in_past" : "inside_lead_time" });
+  }
+  if (input.date > addDaysLocal(utcToLocalDate(opts.now, tz), pol.max_advance_days)) errors.push({ field: "date", code: "too_far_ahead" });
+  if (errors.length) return { kind: "invalid", errors };
+  const zone = (input.zoneCode ? cfg.zones.find((z) => z.active && z.code === input.zoneCode) : void 0) ?? (a ? zoneFor(a.lng, a.lat, cfg.zones, 3) : void 0);
+  const place = (p, at, zoneCode) => ({
+    label: String(p.text).trim(),
+    originalText: String(p.text),
+    lat: at?.lat ?? null,
+    lng: at?.lng ?? null,
+    verified: !!at,
+    zoneCode,
+    kind: "address"
+  });
+  const journey = {
+    direction: "city",
+    airportIata: city.iata,
+    airportId: city.id,
+    zoneId: zone?.id ?? null,
+    zoneCode: zone?.code ?? "",
+    pickup: place(input.place, a, zone?.code ?? null),
+    dropoff: place(input.dropoff, b, b ? zoneFor(b.lng, b.lat, cfg.zones, 3)?.code ?? null : null),
+    pickupAt: pickupAt.toISOString(),
+    pickupLocalDate: utcToLocalDate(pickupAt, tz),
+    pickupLocalTime: utcToLocalTime(pickupAt, tz),
+    flight: null,
+    passengers: input.passengers,
+    largeBags: input.largeBags,
+    carryOn: input.carryOn,
+    locale: input.locale === "en" ? "en" : "es-AR",
+    distanceKm: km
+  };
+  const load = { passengers: input.passengers, largeBags: input.largeBags, carryOn: input.carryOn };
+  const rule = (code) => {
+    const m = matchFare(cfg.fareRules, { direction: "city", airportId: city.id, zoneId: zone?.id ?? "", vehicleClass: code, pickupLocalDate: journey.pickupLocalDate });
+    return m.ok ? m.rule : null;
+  };
+  const options = orderedClasses(cfg.vehicleClasses).map((vc) => {
+    const reasons = eligibilityReasons(vc, load);
+    const r2 = rule(vc.code);
+    return {
+      code: vc.code,
+      eligible: reasons.length === 0,
+      reasons,
+      amountMinor: r2 && km !== null ? cityFare(r2, km) : null,
+      currency: r2 && km !== null ? r2.currency : null
+    };
+  });
+  let chosen;
+  if (input.vehicleClass) {
+    const opt = options.find((o) => o.code === input.vehicleClass);
+    if (!opt) return { kind: "invalid", errors: [{ field: "vehicleClass", code: "unknown_vehicle_class" }], options };
+    if (!opt.eligible) return { kind: "invalid", errors: [{ field: "vehicleClass", code: "vehicle_not_eligible" }], options };
+    chosen = opt.code;
+  } else {
+    chosen = options.find((o) => o.eligible && o.amountMinor !== null)?.code ?? options.find((o) => o.eligible)?.code ?? null;
+  }
+  if (!chosen) return { kind: "manual", journey, vehicleClass: null, reasons: ["no_vehicle_fits"], options };
+  if (km === null) return { kind: "manual", journey, vehicleClass: chosen, reasons: ["address_not_on_map"], options };
+  const r = rule(chosen);
+  if (!r) return { kind: "manual", journey, vehicleClass: chosen, reasons: ["no_fare_rule"], options };
+  const total = cityFare(r, km);
+  return { kind: "priced", journey, vehicleClass: chosen, options, fare: {
+    baseMinor: total - r.taxesMinor,
+    taxesMinor: r.taxesMinor,
+    totalMinor: total,
+    currency: r.currency,
+    fareRuleId: r.id,
+    fareRuleVersion: r.version,
+    isDemo: r.isDemo,
+    estDurationMin: Math.max(10, Math.round(input.durationMin ?? km / 22 * 60 + 5))
+  } };
+}
 
 // supabase/functions/_shared/geo/google.ts
 var BA = { latitude: -34.6037, longitude: -58.3816 };
@@ -1082,7 +1232,7 @@ function isPrecise(q, top) {
   const isPoi = types.some((t) => POI_TYPES.includes(t));
   if (/\d/.test(q) && !/\by\b|\besquina\b|\s&\s/i.test(q)) {
     if (!hasDoor2 && !isPoi) return false;
-    const want = (q.match(/\b(\d{1,5})\b/) ?? [])[1];
+    const want = doorOf(q);
     const got = comps.find((c) => (c.types ?? []).includes("street_number"))?.long_name;
     if (hasDoor2 && want && got && !String(got).split(/\D+/).includes(want) && !isPoi) return false;
     return true;
@@ -1093,7 +1243,9 @@ function isPrecise(q, top) {
 }
 function doorOf(q) {
   if (/\by\b|\besquina\b|\s&\s/i.test(q)) return null;
-  return (String(q).match(/\b(\d{1,5})\b/) ?? [])[1] ?? null;
+  const s = String(q).split(/\b(?:piso|p\.|dpto\.?|depto\.?|departamento|timbre|torre|unidad|of\.|oficina|apto\.?|pb)\b/i)[0].replace(/\b[A-Z]\d{4}[A-Z]{0,3}\b/g, " ");
+  const nums = [...s.matchAll(/\b(\d{1,5})\b(?!\s+de\s)/gi)].map((m) => m[1]);
+  return nums.length ? nums[nums.length - 1] : null;
 }
 function hasDoor(addr, door) {
   return new RegExp(`(^|[^\\d])${door}([^\\d]|$)`).test(String(addr ?? "").replace(/\b[A-Z]\d{4}[A-Z]{0,3}\b/g, " "));
@@ -1154,7 +1306,26 @@ function googleGeocoder(key, fetchImpl = fetch) {
     if (!top || !isPrecise(q, top)) return null;
     return { label: placeLabel("", top.formatted_address), lat: top.geometry.location.lat, lng: top.geometry.location.lng };
   }
+  async function route(a, b) {
+    const r = await fetchImpl("https://routes.googleapis.com/directions/v2:computeRoutes", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-goog-api-key": key, "x-goog-fieldmask": "routes.distanceMeters,routes.duration" },
+      body: JSON.stringify({
+        origin: { location: { latLng: { latitude: a.lat, longitude: a.lng } } },
+        destination: { location: { latLng: { latitude: b.lat, longitude: b.lng } } },
+        travelMode: "DRIVE",
+        routingPreference: "TRAFFIC_UNAWARE"
+      }),
+      signal: AbortSignal.timeout(6e3)
+    }).catch(() => null);
+    if (r && !r.ok) warn("routes", String(r.status), await r.text().catch(() => ""));
+    const j = r?.ok ? await r.json().catch(() => null) : null;
+    const rt = j?.routes?.[0];
+    if (!rt?.distanceMeters) return null;
+    return { km: rt.distanceMeters / 1e3, min: Math.round(parseFloat(String(rt.duration ?? "0")) / 60) };
+  }
   return {
+    route,
     async find(text) {
       const q = String(text ?? "").trim().slice(0, 200);
       if (q.length < 3) return null;
@@ -1206,6 +1377,40 @@ async function quoteWithPlace(input, cfg, opts, geo, zoneName, keepZone = false)
     }
   }
   return { result, found, zoneChangedTo, outsideZones };
+}
+async function quoteCity(input, cfg, opts, geo, confirmed = false) {
+  if (!geo) return { result: computeQuote(input, cfg, opts), found: null, dropoffFound: null, zoneChangedTo: null, outsideZones: false };
+  const look = (t) => t.trim().length >= 3 ? geo.find(/buenos aires|caba|argentina/i.test(t) ? t : `${t}, Buenos Aires`).catch(() => null) : Promise.resolve(null);
+  const given = (p) => p && typeof p.lat === "number" && typeof p.lng === "number" ? { label: String(p.text ?? ""), lat: p.lat, lng: p.lng } : null;
+  const ga = given(input.place), gb = given(input.dropoff);
+  const [a, b] = await Promise.all([ga ?? look(String(input.place?.text ?? "")), gb ?? look(String(input.dropoff?.text ?? ""))]);
+  const sure = (g) => g && !g.differs ? g : null;
+  const pa = sure(a), pb = sure(b);
+  if ((!pa || !pb) && !confirmed) {
+    return {
+      result: computeQuote({ ...input, distanceKm: null }, cfg, opts),
+      found: pa,
+      dropoffFound: pb,
+      zoneChangedTo: null,
+      outsideZones: false,
+      suggestion: a?.differs ? a.label : null,
+      dropoffSuggestion: b?.differs ? b.label : null
+    };
+  }
+  let km = null, min = null;
+  if (pa && pb) {
+    const r = await geo.route?.(pa, pb).catch(() => null) ?? null;
+    km = r?.km ?? kmBetween(pa, pb) * CITY_ROAD_FACTOR;
+    min = r?.min ?? null;
+  }
+  const result = computeQuote({
+    ...input,
+    place: pa ? { text: pa.label, lat: pa.lat, lng: pa.lng } : input.place,
+    dropoff: pb ? { text: pb.label, lat: pb.lat, lng: pb.lng } : input.dropoff,
+    distanceKm: km,
+    durationMin: min
+  }, cfg, opts);
+  return { result, found: pa, dropoffFound: pb, zoneChangedTo: null, outsideZones: false };
 }
 
 // supabase/functions/_shared/whatsapp/voice.ts
@@ -1289,6 +1494,15 @@ function liveKitVoiceBot(cfg, fetchImpl = fetch) {
     }
   };
 }
+var TRIP_TALK = /aeropuerto|ezeiza|aeroparque|reserv|traslado|vuelo|aterriz|\bairport\b|\bbook|\bflight\b|\btaxi\b/i;
+function hangUpFollowUp(call, transcript, lang) {
+  if (call.bookingId || call.wantsCallback || call.transferRequested) return null;
+  const lines = transcript.split("\n").map((l) => l.trim()).filter(Boolean);
+  const caller = lines.filter((l) => /^(Cliente|Caller):/i.test(l));
+  if (caller.length < 3 || !TRIP_TALK.test(lines.join(" "))) return null;
+  const first2 = (call.name ?? "").trim().split(/\s+/)[0] ?? "";
+  return lang === "en" ? `Hi${first2 ? " " + first2 : ""}! Your call with Sof\xEDa ended before we finished your booking. Shall we finish it here? Reply to this message and we'll carry on where we left off.` : `\xA1Hola${first2 ? " " + first2 : ""}! Se cort\xF3 la llamada con Sof\xEDa antes de terminar tu reserva. \xBFLa terminamos por ac\xE1? Respond\xE9 este mensaje y seguimos donde quedamos.`;
+}
 var PAY_ES = {
   prepaid: ["pago online con link", "online payment link"],
   pay_on_pickup_cash: ["efectivo al chofer", "cash to the driver"],
@@ -1319,6 +1533,17 @@ var PROBLEM = {
   too_far_ahead: ["es demasiado adelante", "that's too far ahead"],
   vehicle_not_eligible: ["ese veh\xEDculo no alcanza para el grupo", "that vehicle is too small for the group"]
 };
+function needsFromArgs(args) {
+  const n = {}, w = String(args.wheelchair ?? "").toLowerCase(), t = String(args.wheelchairTransfer ?? "").toLowerCase();
+  if (["folding", "not_folding", "yes", "true"].includes(w) || ["yes", "no", "true", "false"].includes(t)) {
+    n.wheelchair = {
+      ...w === "folding" ? { folding: true } : w === "not_folding" ? { folding: false } : {},
+      ...t === "yes" || t === "true" ? { transfer: true } : t === "no" || t === "false" ? { transfer: false } : {}
+    };
+  }
+  if (args.childSeat === true || args.childSeat === "true") n.childSeat = true;
+  return n;
+}
 async function voiceTool(deps2, input) {
   const callId = str(input.callId, 300);
   const token = str(input.token, 200);
@@ -1350,41 +1575,79 @@ async function voiceTool(deps2, input) {
           spoken: spellReference(b.reference),
           state: b.state,
           pickup: when(b.pickupAt, cfg.timezone, "es-AR"),
-          route: b.direction === "from_airport" ? `${b.airport} \u2192 ${b.zone ?? ""}` : `${b.zone ?? ""} \u2192 ${b.airport}`
+          route: routeLabel(b)
         })),
         customer: customerFacts(memory, cfg, "es-AR")
       } };
     }
     case "transcript": {
-      await deps2.saveTranscript?.(callId, str(args.transcript, 8e3));
-      return { status: 200, body: { ok: true } };
+      const transcript = str(args.transcript, 8e3);
+      await deps2.saveTranscript?.(callId, transcript);
+      const said = transcript.split("\n").filter((l) => /^Cliente:/.test(l)).join(" ");
+      const english = (said.match(/\b(the|please|thanks|thank you|want|need|from|to the|I'm|my)\b/gi) ?? []).length > (said.match(/\b(quiero|por favor|gracias|desde|para|necesito|el|la|mi)\b/gi) ?? []).length;
+      const text = deps2.followUp ? hangUpFollowUp(call, transcript, lang === "en" || english ? "en" : "es-AR") : null;
+      const followUp = text ? await deps2.followUp(call, text).catch(() => "not_sent") : null;
+      return { status: 200, body: { ok: true, ...followUp ? { followUp } : {} } };
     }
     case "quote": {
-      const direction = args.direction === "from_airport" || args.direction === "to_airport" ? args.direction : null;
+      const cars = int2(args.vehicles ?? 1);
+      if (cars >= 2) {
+        return { status: 200, body: { ok: false, staff: true, say: L(
+          `Para ${cars} autos lo organiza una persona del equipo. Ofrec\xE9 pasarle con una persona (transfer_to_person) o dejar una nota con callback que diga cu\xE1ntos autos, cu\xE1ntas personas en cada uno, el recorrido, el d\xEDa y la hora.`,
+          `${cars} cars are arranged by a team member. Offer to put them through to a person (transfer_to_person) or leave a note with callback saying how many cars, how many people in each, the route, day and time.`
+        ) } };
+      }
+      const voiceNeeds = needsFromArgs(args);
+      if (needsAdaptedVehicle(voiceNeeds)) {
+        return { status: 200, body: { ok: false, staff: true, say: L(
+          "Una silla de ruedas que no se pliega, o un pasajero que no puede pasar al asiento, necesita un veh\xEDculo adaptado: lo organiza una persona. Ofrec\xE9 pasarle con una persona (transfer_to_person) o dejar nota con callback.",
+          "A wheelchair that doesn't fold, or a passenger who can't move to the seat, needs an adapted vehicle: a team member arranges it. Offer transfer_to_person or a note with callback."
+        ) } };
+      }
+      const asap = args.asap === true || args.asap === "true";
+      if (asap) Object.assign(args, earliestPickup(deps2.now, pc.lead_time_minutes, cfg.timezone));
+      const city = args.direction === "city";
+      const direction = city ? "city" : args.direction === "from_airport" || args.direction === "to_airport" ? args.direction : null;
       const zone = cfg.zones.find((z) => z.active && (z.code === str(args.zone) || z.name.toLowerCase() === str(args.zone).toLowerCase()));
-      if (!direction) return { status: 200, body: { ok: false, problems: [L("falta saber si es desde o hacia el aeropuerto", "need to know if it's from or to the airport")] } };
+      if (!direction) return { status: 200, body: { ok: false, problems: [L("falta saber si es desde o hacia el aeropuerto, o un viaje dentro de la ciudad", "need to know if it's from or to the airport, or a trip within the city")] } };
       const geo = deps2.geocoder ?? null;
-      const placed = await quoteWithPlace({
+      const journey = {
         direction,
-        airport: str(args.airport, 3).toUpperCase(),
+        airport: city ? "" : str(args.airport, 3).toUpperCase(),
         zoneCode: zone?.code ?? str(args.zone, 40),
         place: { text: str(args.address), lat: null, lng: null },
         date: str(args.date, 10),
         time: str(args.time, 5),
+        ...city ? { dropoff: { text: str(args.dropoffAddress) } } : {},
         flightDesignator: direction === "from_airport" ? str(args.flight, 10) || null : null,
         passengers: int2(args.passengers),
         largeBags: int2(args.largeBags),
         carryOn: int2(args.carryOn ?? 0),
         vehicleClass: str(args.vehicleClass, 30) || null,
         locale: lang
-      }, cfg, { now: deps2.now }, geo, zone?.name);
-      if (geo && !placed.found && placed.suggestion && !args.addressConfirmed) {
+      };
+      const placed = city ? await quoteCity(journey, cfg, { now: deps2.now }, geo, !!args.addressConfirmed) : await quoteWithPlace(journey, cfg, { now: deps2.now }, geo, zone?.name);
+      if (city && geo && !args.addressConfirmed) {
+        const end = !placed.found ? "address" : !placed.dropoffFound ? "dropoff_address" : null;
+        const sug = end === "address" ? placed.suggestion : end ? placed.dropoffSuggestion : null;
+        if (end) {
+          const which = end === "address" ? L("la direcci\xF3n de origen", "the pickup address") : L("la direcci\xF3n de destino", "the drop-off address");
+          return { status: 200, body: { ok: false, addressNotFound: true, which: end, ...sug ? { didYouMean: sug } : {}, problems: [sug ? L(
+            `${which}: esa altura no figura en el mapa, pero est\xE1 \xAB${sug}\xBB. Pregunt\xE1 \xAB\xBFQuisiste decir ${sug}?\xBB; si dice que s\xED, llam\xE1 a get_quote con esa direcci\xF3n.`,
+            `${which}: that number isn't on the map, but "${sug}" is. Ask "Did you mean ${sug}?"; if yes, call get_quote with that address.`
+          ) : L(
+            `no encontr\xE9 ${which} en el mapa: ped\xED calle y altura (o el nombre del lugar) y el barrio. Si insiste, volv\xE9 a llamar con address_confirmed=true (lo cotiza el equipo).`,
+            `couldn't find ${which} on the map: ask for the street and number (or the place's name) and the area. If they insist, call again with address_confirmed=true (the team will price it).`
+          )] } };
+        }
+      }
+      if (!city && geo && !placed.found && placed.suggestion && !args.addressConfirmed) {
         return { status: 200, body: { ok: false, addressNotFound: true, didYouMean: placed.suggestion, problems: [L(
           `esa altura no figura en el mapa, pero est\xE1 \xAB${placed.suggestion}\xBB. Pregunt\xE1 \xAB\xBFQuisiste decir ${placed.suggestion}?\xBB. Si dice que s\xED, llam\xE1 a get_quote con esa direcci\xF3n; si no, ped\xED la calle y la altura de nuevo, n\xFAmero por n\xFAmero. Si insiste en lo que dijo, address_confirmed=true`,
           `that house number isn't on the map, but "${placed.suggestion}" is. Ask "Did you mean ${placed.suggestion}?". If yes, call get_quote with that address; if not, ask for the street and number again, digit by digit. If they insist on what they said, address_confirmed=true`
         )] } };
       }
-      if (geo && !placed.found && !args.addressConfirmed) {
+      if (!city && geo && !placed.found && !args.addressConfirmed) {
         return { status: 200, body: { ok: false, addressNotFound: true, problems: [L(
           "no encontr\xE9 esa direcci\xF3n en el mapa: ped\xED calle y altura (o el nombre del hotel) y el barrio. Si el pasajero insiste en esa direcci\xF3n, volv\xE9 a llamar a get_quote con address_confirmed=true",
           "couldn't find that address on the map: ask for the street and number (or the hotel's name) and the area. If the caller insists on it, call get_quote again with address_confirmed=true"
@@ -1438,6 +1701,10 @@ async function voiceTool(deps2, input) {
         demoFare: r.fare.isDemo,
         // What Google found: read it back so the caller confirms the exact place.
         address: placed.found?.label ?? null,
+        ...city ? {
+          dropoffAddress: placed.dropoffFound?.label ?? null,
+          distanceKm: r.journey.distanceKm ?? null
+        } : {},
         zone: placed.zoneChangedTo ? cfg.zones.find((z) => z.code === placed.zoneChangedTo)?.name ?? null : void 0,
         zoneNote: placed.zoneChangedTo ? L(
           "La direcci\xF3n queda en otra zona: el precio es el de esa zona; dec\xEDselo al pasajero.",
@@ -1451,6 +1718,14 @@ async function voiceTool(deps2, input) {
         ) : null,
         otherVehicles: r.options.filter((o) => o.eligible && o.amountMinor !== null && o.code !== r.vehicleClass).map((o) => ({ code: o.code, vehicle: label(o.code), price: formatMoney(o.amountMinor, o.currency, lang) })),
         validMinutes: pc.quote_expiry_minutes,
+        ...asap ? { asapNote: pc.lead_time_minutes > 60 ? L(
+          `Es lo antes posible: pedimos ${Math.round(pc.lead_time_minutes / 60)} h de anticipaci\xF3n. Dec\xEDselo; si lo necesita ya, ofrec\xE9 pasarle con una persona.`,
+          `That's the earliest possible: we need ${Math.round(pc.lead_time_minutes / 60)} h notice. Tell them; if they need it right now, offer a person.`
+        ) : L("Es lo antes posible. Dec\xED la hora.", "That's the earliest possible. Say the time.") } : {},
+        ...needsText(voiceNeeds) ? {
+          specialRequests: needsText(voiceNeeds, lang === "en" ? "en" : "es"),
+          specialNote: L("Le\xE9 los pedidos especiales en el resumen y pasalos a book_trip.", "Read the special requests back and pass them to book_trip.")
+        } : {},
         paymentModes: pc.allowed_payment_modes.map((m) => ({ code: m, say: PAY_ES[m][lang === "en" ? 1 : 0] }))
       } };
     }
@@ -1463,7 +1738,7 @@ async function voiceTool(deps2, input) {
       }
       const idempotencyKey = `voice:${callId}:${quoteId}`;
       const contact = { name, phone: call.phone, email: null, locale: lang };
-      const notes = str(args.notes, 300) || null;
+      const notes = [needsText(needsFromArgs(args), "es"), str(args.notes, 300)].filter(Boolean).join(" \xB7 ").slice(0, 400) || null;
       const statusToken = await deriveStatusToken(deps2.statusTokenSecret, cfg.operatorId, idempotencyKey);
       try {
         const b = await deps2.store.createBooking({
@@ -1560,7 +1835,7 @@ Status: ${url}`
         spoken: spellReference(b.reference),
         state: (ST[b.state] ?? [b.state, b.state])[lang === "en" ? 1 : 0],
         pickup: when(b.pickupAt, cfg.timezone, lang),
-        route: b.direction === "from_airport" ? `${b.airport} \u2192 ${b.zone ?? ""}` : `${b.zone ?? ""} \u2192 ${b.airport}`
+        route: routeLabel(b)
       })) } };
     }
     case "cancel": {
@@ -1716,10 +1991,11 @@ var TOOLS = [
     timeout: 15,
     description: "Price a SoyTuTaxi airport transfer. Call it once you have all the trip details. Returns the price, the address found on the map, payment options and quoteId.",
     params: {
-      direction: S('"from_airport" (arriving, going into the city) or "to_airport" (catching a flight).', ["from_airport", "to_airport"]),
-      airport: S('"EZE" (Ezeiza) or "AEP" (Aeroparque).', ["EZE", "AEP"]),
-      zone: S("City zone name from the facts list."),
-      address: S("Street and number, or hotel name."),
+      direction: S('"from_airport" (arriving, going into the city), "to_airport" (catching a flight) or "city" (a ride between two addresses in the city, no airport).', ["from_airport", "to_airport", "city"]),
+      airport: S('"EZE" (Ezeiza) or "AEP" (Aeroparque); empty for "city".', ["EZE", "AEP", ""]),
+      zone: S('City zone or neighbourhood the caller named (pickup area for "city").'),
+      address: S('Street and number, or hotel/place name. For "city": the PICKUP address.'),
+      dropoff_address: S('Only for "city": the DROP-OFF address (street and number, or place name); empty otherwise.'),
       date: S("YYYY-MM-DD."),
       time: S("HH:MM 24h. For arrivals, the flight's SCHEDULED landing time; otherwise the pickup time."),
       passengers: S('Number of people, digits only (e.g. "2").'),
@@ -1728,9 +2004,14 @@ var TOOLS = [
       flight: S("Flight number for arrivals, e.g. AR1303; empty otherwise."),
       vehicle: S("Optional vehicle code from otherVehicles of a previous quote; empty otherwise."),
       address_confirmed: S('"true" only if the caller insisted on an address the map did not find; else "false".', ["true", "false"]),
+      asap: S('"true" if they want it now / as soon as possible: the earliest time is used and returned; else "false".', ["true", "false"]),
+      vehicles: S('How many cars they want, digits ("1" normally).'),
+      wheelchair: S('"folding" or "not_folding" if someone uses a wheelchair ("yes" if not said); empty if none.', ["", "folding", "not_folding", "yes"]),
+      wheelchair_transfer: S('"yes" / "no": can the wheelchair user move to the car seat; empty if not said.', ["", "yes", "no"]),
+      child_seat: S('"true" if they ask for a child or baby seat; else "false".', ["true", "false"]),
       language: LANG
     },
-    required: ["direction", "airport", "zone", "address", "date", "time", "passengers", "large_bags", "carry_on", "language"]
+    required: ["direction", "address", "date", "time", "passengers", "large_bags", "carry_on", "language"]
   },
   {
     name: "stt_book_trip",
@@ -1741,6 +2022,9 @@ var TOOLS = [
       name: S("Name for the booking."),
       payment_mode: S("One of the paymentModes codes from stt_get_quote."),
       notes: S("Short note for the driver, or empty."),
+      wheelchair: S("Same as in stt_get_quote; empty if none.", ["", "folding", "not_folding", "yes"]),
+      wheelchair_transfer: S("Same as in stt_get_quote; empty if not said.", ["", "yes", "no"]),
+      child_seat: S("Same as in stt_get_quote.", ["true", "false"]),
       language: LANG
     },
     required: ["quote_id", "name", "payment_mode", "language"]
@@ -1837,10 +2121,24 @@ function fishArgs(action, raw) {
         carryOn: n("carry_on"),
         flight: s("flight"),
         vehicleClass: s("vehicle"),
-        addressConfirmed: b("address_confirmed")
+        dropoffAddress: s("dropoff_address"),
+        addressConfirmed: b("address_confirmed"),
+        asap: b("asap"),
+        vehicles: n("vehicles") || 1,
+        wheelchair: s("wheelchair"),
+        wheelchairTransfer: s("wheelchair_transfer"),
+        childSeat: b("child_seat")
       };
     case "book":
-      return { quoteId: s("quote_id"), name: s("name"), paymentMode: s("payment_mode"), notes: s("notes") };
+      return {
+        quoteId: s("quote_id"),
+        name: s("name"),
+        paymentMode: s("payment_mode"),
+        notes: s("notes"),
+        wheelchair: s("wheelchair"),
+        wheelchairTransfer: s("wheelchair_transfer"),
+        childSeat: s("child_seat") === "true"
+      };
     case "cancel":
       return { reference: s("reference"), confirm: b("confirm") };
     case "change":
@@ -1854,6 +2152,53 @@ function fishArgs(action, raw) {
     default:
       return {};
   }
+}
+var KEYTERMS = [
+  "Ezeiza",
+  "Aeroparque",
+  "Jorge Newbery",
+  "Aerol\xEDneas Argentinas",
+  "LATAM",
+  "Flybondi",
+  "JetSMART",
+  "Palermo",
+  "Recoleta",
+  "Microcentro",
+  "Retiro",
+  "Puerto Madero",
+  "Belgrano",
+  "Tigre",
+  "San Telmo",
+  "Caballito",
+  "Almagro",
+  "Villa Crespo",
+  "Boedo",
+  "Balvanera",
+  "Colegiales",
+  "Chacarita",
+  "N\xFA\xF1ez",
+  "Saavedra",
+  "Villa Urquiza",
+  "Villa Devoto",
+  "Flores",
+  "Barracas",
+  "La Boca",
+  "Monserrat",
+  "San Nicol\xE1s",
+  "Vicente L\xF3pez",
+  "Olivos",
+  "San Isidro",
+  "Mart\xEDnez",
+  "valijas",
+  "equipaje de mano"
+];
+function mergeKeyterms(current) {
+  const out = [];
+  for (const t of [...Array.isArray(current) ? current : [], ...KEYTERMS]) {
+    const s = String(t ?? "").trim();
+    if (s && s.length <= 100 && !/[,;]/.test(s) && !out.some((x) => x.toLowerCase() === s.toLowerCase())) out.push(s);
+  }
+  return out.slice(0, 50);
 }
 function clean(v) {
   if (Array.isArray(v)) return v.map(clean);
@@ -1933,6 +2278,9 @@ async function setupFishAgent(opts) {
     const mine = mineRaw?.config ?? mineRaw;
     if (mine?.asr) config.asr = mine.asr;
     if (mine?.prompt && typeof mine.prompt.first_message_interruptible === "boolean") config.prompt.first_message_interruptible = mine.prompt.first_message_interruptible;
+  }
+  config.asr = { ...config.asr ?? {}, keyterms: mergeKeyterms(config.asr?.keyterms) };
+  if (agentId) {
     await api("PATCH", `/v1/agent/agents/${agentId}/config`, config);
   } else {
     const a = await api("POST", "/v1/agent/agents", { name: AGENT_NAME, description: "SoyTuTaxi WhatsApp calls (Sof\xEDa). Voice copied from the BA agent.", config });
@@ -2069,6 +2417,13 @@ var TEMPLATES = [
     category: "UTILITY",
     body: "\xA1Gracias por viajar con nosotros! \xBFC\xF3mo estuvo tu viaje {{1}}? Pod\xE9s calificarlo desde el link de tu reserva.",
     example: ["STT-AB12CD"]
+  },
+  {
+    kind: "notify.passenger.call_followup",
+    name: "stt_call_followup",
+    category: "UTILITY",
+    body: "Hola {{1}}, tu llamada con nosotros se cort\xF3 antes de terminar la reserva. Respond\xE9 este mensaje y la terminamos por ac\xE1.",
+    example: ["Estefan\xEDa"]
   },
   {
     kind: "notify.passenger.refund",
@@ -2739,6 +3094,10 @@ var es = {
   askDirection: "\xBFTu viaje es *desde* el aeropuerto o *hacia* el aeropuerto?",
   btnFrom: "\u2708\uFE0F\u2192\u{1F3D9}\uFE0F Desde aerop.",
   btnTo: "\u{1F3D9}\uFE0F\u2192\u2708\uFE0F Hacia aerop.",
+  btnCity: "\u{1F3D9}\uFE0F En la ciudad",
+  askPickupCity: "\xBFD\xF3nde te buscamos? (calle y n\xFAmero, o nombre del lugar)\nTambi\xE9n pod\xE9s mandar tu ubicaci\xF3n \u{1F4CD}",
+  askDropoff: "\xBFA d\xF3nde vas? (calle y n\xFAmero, o nombre del lugar)",
+  addrNotFoundDrop: "\u{1F4CD} No encontr\xE9 el destino en el mapa. Mandame *calle y altura* o el *nombre del lugar*.",
   askAirport: "\xBFQu\xE9 aeropuerto?",
   btnEZE: "Ezeiza (EZE)",
   btnAEP: "Aeroparque (AEP)",
@@ -2764,6 +3123,7 @@ var es = {
   askDateWhich: "\xBFQu\xE9 fecha quisiste decir?",
   askTimeFrom: "\xBFA qu\xE9 hora *aterriza* tu vuelo? (hora programada, ej. *14:30*)",
   askTimeTo: "\xBFA qu\xE9 hora te buscamos? (ej. *06:15*)",
+  askTimeFlight: "Tu vuelo sale a las *{departs}*: te conviene salir unas {hours} h antes. \xBFA qu\xE9 hora te buscamos? (ej. *{suggest}*)",
   askFlight: "\xBFCu\xE1l es el n\xFAmero de vuelo? (ej. *AR1303*). Lo seguimos y ajustamos la b\xFAsqueda si se demora.",
   askPassengers: "\xBFCu\xE1ntos pasajeros?",
   paxButton: "Pasajeros",
@@ -2824,6 +3184,12 @@ var es = {
   booked: "\u2705 *Recibimos tu solicitud {ref}*\n\nTodav\xEDa *no est\xE1 confirmada*: estamos asignando un chofer y te avisamos por ac\xE1 apenas se confirme.\n\nVer estado: {url}",
   repriced: "El precio anterior venci\xF3; lo actualic\xE9 \u{1F447}",
   staffOn: "Listo, una persona del equipo te responde por ac\xE1 en breve \u{1F64C}",
+  asapNow: "\u{1F550} Lo antes posible: te buscamos a las *{time}*{day}.",
+  asapLater: "\u{1F550} Lo antes posible que podemos reservar es a las *{time}*{day} (pedimos {hours} h de anticipaci\xF3n). Si lo necesit\xE1s ya, escrib\xED *staff*.",
+  asapTomorrow: " de ma\xF1ana",
+  twoCars: "\u{1F695}\u{1F695} Para {n} autos{split} te ayuda una persona del equipo: ya le pas\xE9 tu pedido y te escribe por ac\xE1 en breve \u{1F64C}",
+  wheelchairStaff: "\u267F Para una silla de ruedas que no se pliega, o si no puede pasar al asiento, necesitamos un veh\xEDculo adaptado: una persona del equipo te escribe por ac\xE1 en breve \u{1F64C}",
+  reviewNeeds: "\n\u{1F4DD} *Pedidos especiales:* {needs}\n_Se lo avisamos al chofer._",
   staffWait: "Ya avisamos al equipo; en breve te responde una persona.",
   cancelled: "Listo, empezamos de nuevo.",
   bookedFooter: "Para cancelar, toc\xE1 el bot\xF3n o escrib\xED *cancelar*.",
@@ -2940,6 +3306,10 @@ Or tap a button (or type *1* book \xB7 *2* my booking \xB7 *3* talk to a person)
   askDirection: "Is your trip *from* the airport or *to* the airport?",
   btnFrom: "\u2708\uFE0F\u2192\u{1F3D9}\uFE0F From airport",
   btnTo: "\u{1F3D9}\uFE0F\u2192\u2708\uFE0F To airport",
+  btnCity: "\u{1F3D9}\uFE0F Around the city",
+  askPickupCity: "Where should we pick you up? (street and number, or place name)\nYou can also share your location \u{1F4CD}",
+  askDropoff: "Where are you going? (street and number, or place name)",
+  addrNotFoundDrop: "\u{1F4CD} I couldn't find the destination on the map. Send me the *street and number* or the *place name*.",
   askAirport: "Which airport?",
   btnEZE: "Ezeiza (EZE)",
   btnAEP: "Aeroparque (AEP)",
@@ -2965,6 +3335,7 @@ Or tap a button (or type *1* book \xB7 *2* my booking \xB7 *3* talk to a person)
   askDateWhich: "Which date did you mean?",
   askTimeFrom: "What time does your flight *land*? (scheduled, e.g. *2:30pm*)",
   askTimeTo: "What time should we pick you up? (e.g. *6:15am*)",
+  askTimeFlight: "Your flight leaves at *{departs}*: best to leave about {hours} h before. What time should we pick you up? (e.g. *{suggest}*)",
   askFlight: "What's your flight number? (e.g. *AR1303*). We track it and adjust pickup if it's late.",
   askPassengers: "How many passengers?",
   paxButton: "Passengers",
@@ -3025,6 +3396,12 @@ Or tap a button (or type *1* book \xB7 *2* my booking \xB7 *3* talk to a person)
   booked: "\u2705 *We've received your request {ref}*\n\nIt is *not confirmed yet*: we're assigning a driver and will message you here as soon as it's confirmed.\n\nStatus: {url}",
   repriced: "The previous price expired; here's the updated one \u{1F447}",
   staffOn: "OK \u2014 someone from the team will reply here shortly \u{1F64C}",
+  asapNow: "\u{1F550} As soon as possible: we'll pick you up at *{time}*{day}.",
+  asapLater: "\u{1F550} The earliest we can book is *{time}*{day} (we need {hours} h notice). If you need it right now, type *staff*.",
+  asapTomorrow: " tomorrow",
+  twoCars: "\u{1F695}\u{1F695} For {n} cars{split} someone from the team will help: I've passed on your request and they'll write here shortly \u{1F64C}",
+  wheelchairStaff: "\u267F For a wheelchair that doesn't fold, or if the passenger can't move to the seat, we need an adapted vehicle: someone from the team will write here shortly \u{1F64C}",
+  reviewNeeds: "\n\u{1F4DD} *Special requests:* {needs}\n_We'll tell the driver._",
   staffWait: "The team has been notified; a person will reply shortly.",
   cancelled: "OK, let's start again.",
   bookedFooter: "To cancel, tap the button or type *cancel*.",
@@ -3121,6 +3498,51 @@ function say(locale, key, vars = {}) {
 }
 
 // supabase/functions/_shared/whatsapp/parse.ts
+var ASAP = /\b(?:(?:para|tazi|taxi|auto|remis|uno|un auto)\s+(?:ahora|aora|ahorita)\b|(?:ahora|aora) mismo|ya mismo|lo antes posible|lo mas pronto posible|cuanto antes|lo antes que se pueda|asap|as soon as possible|right now|right away)/;
+var SMALL_NUM = {
+  un: 1,
+  uno: 1,
+  una: 1,
+  dos: 2,
+  tres: 3,
+  cuatro: 4,
+  cinco: 5,
+  seis: 6,
+  siete: 7,
+  ocho: 8,
+  nueve: 9,
+  diez: 10,
+  one: 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8
+};
+var numWord = (w) => /^\d{1,2}$/.test(w) ? +w : SMALL_NUM[w] ?? null;
+function parseSpecial(text) {
+  const t = strip(text), out = {};
+  if (ASAP.test(t)) out.asap = true;
+  if (/silla de ruedas|sillas de ruedas|wheel ?chair/.test(t)) {
+    const w = {};
+    if (/no (?:es )?plegable|not fold|doesn'?t fold|no se pliega/.test(t)) w.folding = false;
+    else if (/plegable|se pliega|folding|folds/.test(t)) w.folding = true;
+    if (/no puede (?:pasar(?:se)?|subir(?:se)?) al asiento|can'?t (?:transfer|move) to|cannot (?:transfer|move) to/.test(t)) w.transfer = false;
+    else if (/(?:puede|pueden) (?:pasar(?:se)?|subir(?:se)?) al asiento|transfer to (?:a |the )?seat|move to (?:a |the )?seat/.test(t)) w.transfer = true;
+    out.wheelchair = w;
+  }
+  if (/\bsillita|silla (?:de |para )?(?:bebe|nene|nena|chico|auto|infantil|nino)|butaca|booster|huevito|child ?seat|baby ?seat|car ?seat/.test(t)) out.childSeat = true;
+  const v = /\b(\d|dos|tres|cuatro|two|three|four)\s+(?:taxis|tazis|autos|coches|remises|remis|vehiculos|cars|cabs|camionetas|vans)\b/.exec(t);
+  if (v && (numWord(v[1]) ?? 0) >= 2) out.vehicles = numWord(v[1]);
+  const sp = /\b(\w+)\s+(?:en|in)\s+(?:un|uno|one|el primer|the first)\s*(?:auto|taxi|car|coche)?\b[^.?!]*?\b(?:y|and)\s+(\w+)\s+(?:en|in)\s+(?:el otro|otro|the other|another)/.exec(t);
+  if (sp && numWord(sp[1]) && numWord(sp[2])) {
+    out.split = [numWord(sp[1]), numWord(sp[2])];
+    out.vehicles ??= 2;
+  }
+  return out;
+}
 var strip = (s) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/\s+/g, " ").trim();
 var MONTHS = {
   ene: 1,
@@ -3165,6 +3587,24 @@ var MONTHS = {
   dec: 12,
   december: 12
 };
+var WEEKDAYS = {
+  domingo: 0,
+  sunday: 0,
+  lunes: 1,
+  monday: 1,
+  martes: 2,
+  tuesday: 2,
+  miercoles: 3,
+  wednesday: 3,
+  jueves: 4,
+  jueve: 4,
+  thursday: 4,
+  viernes: 5,
+  vierne: 5,
+  friday: 5,
+  sabado: 6,
+  saturday: 6
+};
 var iso = (y, m, d) => `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 function withYear(today, m, d) {
   const y = Number(today.slice(0, 4));
@@ -3176,7 +3616,13 @@ function parseDate(text, today, locale) {
   const t = strip(text);
   if (/\bpasado manana\b|\bday after tomorrow\b/.test(t)) return { date: addDaysLocal(today, 2) };
   if (/\bmanana\b|\btomorrow\b|\btmrw\b/.test(t)) return { date: addDaysLocal(today, 1) };
-  if (/\bhoy\b|\btoday\b|\btonight\b|\besta noche\b/.test(t)) return { date: today };
+  if (/\b(hoy|oy|ahora|aora|ya mismo|today|tonight|now|asap)\b|\besta noche\b/.test(t)) return { date: today };
+  const wd = /\b(lunes|martes|miercoles|jueves?|viernes?|sabado|domingo|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/.exec(t);
+  if (wd) {
+    const n = WEEKDAYS[wd[1]];
+    const now = (/* @__PURE__ */ new Date(`${today}T12:00:00Z`)).getUTCDay();
+    return { date: addDaysLocal(today, (n - now + 7) % 7 || 7) };
+  }
   let m = /\b(20\d{2})-(\d{1,2})-(\d{1,2})\b/.exec(t);
   if (m) {
     const d = iso(+m[1], +m[2], +m[3]);
@@ -3279,17 +3725,30 @@ function clockWords(t) {
     return `a las ${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
   });
 }
+var CORRECTION = /\b(?:perd[oó]n|me equivoqu[eé]|en realidad|corrijo|correcci[oó]n|bah|mejor dicho)\b/i;
 function parsePlace(text) {
+  const parts = text.split(CORRECTION);
+  for (let i = parts.length - 1; i > 0; i--) {
+    const p = parsePlaceOnce(parts.slice(i).join(" "));
+    if (p) return p;
+  }
+  return parsePlaceOnce(text);
+}
+function parsePlaceOnce(text) {
   const stop = String.raw`(?=\s*(?:[.,;!?]|$|\s(?:en|de|del|para|por|somos|y|con|a las|que|mañana|manana|hoy|el|la|hasta|hacia|desde|al|a)\b))`;
   let m = new RegExp(String.raw`\b((?:hotel|hostel|apart(?:\s*hotel)?|edificio)\s+[\p{L}\d'&-]+(?:\s+[\p{L}\d'&-]+){0,4}?)` + stop, "iu").exec(text);
-  if (m) return m[1].replace(/\s+/g, " ").trim().replace(/\b\p{L}/gu, (c) => c.toUpperCase()).slice(0, 120);
+  if (m) return m[1].replace(/\s+/g, " ").trim().replace(/(?<![\p{L}\p{N}'])\p{L}/gu, (c) => c.toUpperCase()).slice(0, 120);
   m = /\b(?:[Hh]asta|[Hh]acia|[Aa]|[Ee]n|[Pp]ara|[Dd]esde|[Pp]or)\s+(?:la\s+|el\s+)?(?:([Aa]v\.?|[Aa]venida|[Cc]alle|[Pp]asaje)\s+([\p{L}.']+(?:\s+[\p{L}.']+){0,3}?)|((?:\p{Lu}[\p{L}.']+)(?:\s+\p{Lu}[\p{L}.']+){0,3}))\s+(?:al\s+|n(?:ro|°|º|umero)?\.?\s*)?(\d{2,5})\b(?![:.]\d|\s*(?:hs|h|horas|am|pm|a\.m|p\.m)\b)/u.exec(text);
   if (m) {
     const kind = (m[1] ?? "").toLowerCase();
-    const name = (m[2] ?? m[3]).replace(/\b\p{L}/gu, (c) => c.toUpperCase());
+    const name = (m[2] ?? m[3]).replace(/(?<![\p{L}\p{N}'])\p{L}/gu, (c) => c.toUpperCase());
     if (!/^(EZE|AEP|AR|LA|Las|La|El|Ezeiza|Aeroparque)$/i.test(name) && !/^(aeropuerto|vuelo)\b/i.test(name)) {
       return `${kind.startsWith("av") ? "Av. " : ""}${name} ${m[4]}`.trim().slice(0, 120);
     }
+  }
+  m = /\b(?:de|del|en|desde|hasta|hacia|por|a)\s+((?:[a-záéíóúñü.']{2,}\s+){0,3}?[a-záéíóúñü.']{3,})\s+(?:al\s+)?(\d{3,5})\b(?![:.]\d|\s*(?:hs|h|horas|am|pm)\b)/iu.exec(text);
+  if (m && !/^(las|los|el|la|un|una|vuelo|buelo|aeropuerto|ezeiza|aeroparque|terminal)\b/i.test(m[1])) {
+    return `${m[1].replace(/(?<![\p{L}\p{N}'])\p{L}/gu, (c) => c.toUpperCase())} ${m[2]}`.slice(0, 120);
   }
   return null;
 }
@@ -3301,14 +3760,59 @@ function fmt2(h, min, ampm) {
   return `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
 }
 var NOT_AIRLINES = /* @__PURE__ */ new Set(["AT", "TO", "ON", "IN", "BY", "ME", "MY", "US", "WE", "AL", "EL", "DE", "EN", "UN", "SI", "NO", "OR", "AS", "IS", "IT", "OF", "UP", "SO", "AM", "PM", "HS", "YO", "MI", "SE", "LO", "TE", "ES", "ID"]);
+var KNOWN_AIRLINES = /* @__PURE__ */ new Set([
+  "AR",
+  "LA",
+  "JJ",
+  "FO",
+  "WJ",
+  "JA",
+  "H2",
+  "G3",
+  "AD",
+  "O6",
+  "2Z",
+  "4M",
+  "XL",
+  "LP",
+  "AA",
+  "UA",
+  "DL",
+  "IB",
+  "UX",
+  "AF",
+  "KL",
+  "LH",
+  "BA",
+  "AZ",
+  "EK",
+  "QR",
+  "TK",
+  "AM",
+  "AV",
+  "CM",
+  "ZP",
+  "OB",
+  "ET",
+  "LX",
+  "TP",
+  "EY",
+  "DT",
+  "PZ",
+  "Z8",
+  "JR",
+  "5U"
+]);
 function parseFlight2(text, asked = false) {
   const up = spokenFlight(text, asked).toUpperCase();
+  const said = asked || /\b(vuelo|buelo|flight|vuelos|flights)\b/.test(strip(text));
+  const ok = (code) => !NOT_AIRLINES.has(code) && (said || KNOWN_AIRLINES.has(code));
   for (const x of up.matchAll(/\b([A-Z][A-Z0-9]|[0-9][A-Z])([A-Z]?)(\d{1,4})([A-Z]?)\b/g)) {
     const f = normalizeFlight(x[0]);
-    if (FLIGHT_RE.test(f) && !NOT_AIRLINES.has(x[1])) return f;
+    if (FLIGHT_RE.test(f) && ok(x[1])) return f;
   }
   for (const x of up.matchAll(/\b([A-Z][A-Z0-9]|[0-9][A-Z])[\s-]+(\d{1,4})((?:[\s-]+\d{1,4})*)([A-Z]?)\b/g)) {
-    if (NOT_AIRLINES.has(x[1])) continue;
+    if (!ok(x[1])) continue;
     const digits = x[2] + x[3].replace(/[\s-]/g, "");
     if (digits.length < 2) continue;
     if (digits.length > 4) return null;
@@ -3504,14 +4008,16 @@ function spokenFlight(text, asked = false) {
 }
 function parseAirport(text) {
   const t = strip(text);
-  if (/\b(eze|ezeiza|ministro pistarini)\b/.test(t)) return "EZE";
-  if (/\b(aep|aeroparque|jorge newbery|newbery)\b/.test(t)) return "AEP";
+  if (/\b(eze|ezeiza|ezeisa|ezeyza|esesa|eseiza|ministro pistarini)\b/.test(t)) return "EZE";
+  if (/\b(aep|aeroparque|aeroparqe|aeroparke|jorge newbery|newbery)\b/.test(t)) return "AEP";
   return null;
 }
 function parseDirection(text) {
   const t = strip(text);
   if (/\b(llego|llegamos|llega|aterrizo|aterrizamos|aterriza|arrive|arriving|arrival|landing|land at|i land|we land)\b/.test(t)) return "from_airport";
-  if (/\b(al aeropuerto|hacia el aeropuerto|hasta el aeropuerto|a ezeiza|a aeroparque|para ezeiza|para aeroparque|hasta ezeiza|hasta aeroparque|hacia ezeiza|hacia aeroparque|to the airport|to eze|to aep|to ezeiza|to aeroparque|mi vuelo sale|el vuelo sale|vuelo sale|sale mi vuelo|sale el vuelo|tomo el vuelo|tengo que tomar un vuelo|my flight leaves|flight leaves|catch (a|my) flight|departure|departing|salgo|me voy)\b/.test(t)) return "to_airport";
+  if (/\b(al aeropuerto|hacia el aeropuerto|hasta el aeropuerto|a ezeiza|a aeroparque|al aeroparque|para ezeiza|para aeroparque|hasta ezeiza|hasta aeroparque|hacia ezeiza|hacia aeroparque|to the airport|to eze|to aep|to ezeiza|to aeroparque|mi vuelo sale|el vuelo sale|vuelo sale|el buelo sale|sale mi vuelo|sale el vuelo|tomo el vuelo|tengo que tomar un vuelo|my flight leaves|flight leaves|catch (a|my) flight|departure|departing)\b/.test(t)) return "to_airport";
+  if (/\b(a|al|para|para el|hasta|hasta el|hacia|hacia el)\s+(ezeiza|ezeisa|ezeyza|eseiza|esesa|aeroparque|aeroparqe|aeroparke|aep|eze)\b/.test(t) && !/\b(desde|de)\s+(el\s+)?(ezeiza|ezeisa|aeroparque|aeropuerto)\b/.test(t)) return "to_airport";
+  if (/\b(salgo|me voy|voy al|voy a)\b/.test(t) && parseAirport(text) && !/\b(desde|de) (ezeiza|aeroparque|el aeropuerto)\b/.test(t)) return "to_airport";
   if (/\b(desde el aeropuerto|del aeropuerto|desde ezeiza|desde aeroparque|de ezeiza|de aeroparque|from the airport|from eze|from aep|from ezeiza|from aeroparque|llego|aterrizo|aterriza|arrive|arriving|arrival|landing|land at|pick me up at (the )?airport|recoger en)\b/.test(t)) return "from_airport";
   return null;
 }
@@ -3527,7 +4033,8 @@ function parseZone(text, zones) {
   const t = strip(text);
   const active = zones.filter((z) => z.active);
   const pairs = active.flatMap((z) => [...ZONE_ALIASES[z.code] ?? [], strip(z.name)].map((a) => [a, z.code])).sort((a, b) => b[0].length - a[0].length);
-  for (const [alias, code] of pairs) if (new RegExp(`\\b${alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(t)) return code;
+  const text2 = t.replace(/\b(retiro|retiramos|retirame|retirenme)\s+(en|de|del|por|a)\b/g, " ");
+  for (const [alias, code] of pairs) if (new RegExp(`\\b${alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(text2)) return code;
   return null;
 }
 function parseCount(text, kind) {
@@ -3562,6 +4069,45 @@ var wantsBooking = (text) => {
   return /\b(reserv\w*|book\w*|taxi|remis\w*|traslado\w*|transfer\w*|viaje|un auto|un coche|ride|cab)\b/.test(p);
 };
 var wantsStatus = (text) => /\b(mi reserva|estado|status|my booking|check booking|consultar)\b/.test(strip(text));
+var TO_WORDS = String.raw`(?:hasta|asta|hacia|llevame|llebame|llevarme|me llevas|me llebas|me llevás|llevanos|vamos|voy|vamos al|voy al|destino)`;
+var FROM_WORDS = String.raw`(?:desde|dsd|de|del|buscame|buscanos|pasame a buscar|retirame|me buscas|me buscás|salgo|salimos|retiro)`;
+function namedPlace(seg) {
+  const m = /^\s*(?:a|al|en|por|de|del|el|la|los|las|a la|al restaurante|en el|en la|por el|por la)?\s*([^.,;!?¿]+)/iu.exec(seg);
+  if (!m) return null;
+  let p = m[1].replace(/\s+(?:y|para|somos|con|a las|el (?:lunes|martes|miercoles|miércoles|jueves|viernes|sabado|sábado|domingo)|mañana|manana|hoy|que|porque)\b.*$/iu, "").trim();
+  p = p.replace(/^(?:el|la|los|las)\s+/i, "").trim();
+  if (p.length < 3 || p.length > 80 || /^(aeropuerto|ezeiza|aeroparque|vuelo|hotel)$/i.test(p)) return null;
+  return p.replace(/(?<![\p{L}\p{N}'])\p{L}/gu, (c) => c.toUpperCase()).replace(/ (En|De|Del|La|Las|Los|El|Y) /g, (w) => w.toLowerCase());
+}
+function parseCityTrip(text) {
+  if (parseAirport(text) || /\baeropuerto\b/i.test(strip(text))) return null;
+  const parts = text.split(CORRECTION);
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const seg = parts[i];
+    const m = new RegExp(String.raw`\b${TO_WORDS}\s+(?:a\s+|al\s+|hasta\s+)?`, "iu").exec(seg);
+    if (!m) continue;
+    const before = seg.slice(0, m.index), after = seg.slice(m.index + m[0].length);
+    const to = parsePlaceOnce(` a ${after}`) ?? namedPlace(after);
+    let from = parsePlaceOnce(before);
+    if (!from) {
+      const f = new RegExp(String.raw`\b${FROM_WORDS}\s+(?:en\s+|por\s+)?`, "iu").exec(before);
+      if (f) from = parsePlaceOnce(before.slice(f.index)) ?? namedPlace(before.slice(f.index + f[0].length));
+    }
+    for (let j = parts.length - 1; j > i && to; j--) {
+      const p = parsePlaceOnce(parts[j]);
+      if (p && strip(p) !== strip(to)) {
+        from = p;
+        break;
+      }
+    }
+    if (to && from && strip(to) !== strip(from)) return { from, to };
+    if (to && i > 0) {
+      const earlier = parseCityTrip(parts.slice(0, i).join(" "));
+      if (earlier) return { from: from ?? earlier.from, to };
+    }
+  }
+  return null;
+}
 function extractAll(text, zones, today, locale) {
   const e = {};
   const dir = parseDirection(text);
@@ -3573,29 +4119,50 @@ function extractAll(text, zones, today, locale) {
   const d = parseDate(text, today, locale);
   if (d?.date) e.date = d.date;
   else if (d?.options) e.dateOptions = d.options;
-  const tm = parseTime(text.replace(/\b\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b/g, " "));
+  const noDates = text.replace(/\b\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b/g, " ");
+  const dep = /\b(?:(?:mi|el|my|the)\s+)?(?:vuelo|buelo|flight)\s+(?:sale|despega|parte|leaves|departs|takes off)\b[^.;!?]*|\b(?:sale|despega)\s+(?:mi|el)\s+(?:vuelo|buelo)\b[^.;!?]*/i.exec(noDates);
+  if (dep) {
+    const d2 = parseTime(dep[0]);
+    if (d2) e.flightDeparts = d2;
+  }
+  const tm = parseTime(dep ? noDates.replace(dep[0], " ") : noDates);
   if (tm && !/^\s*\d{1,2}\s*$/.test(text)) e.time = tm;
   const f = parseFlight2(text);
   if (f) e.flight = f;
   const place = parsePlace(text);
   if (place) e.placeText = place;
+  if (!e.direction && !e.airport) {
+    const trip = parseCityTrip(text);
+    if (trip) {
+      e.direction = "city";
+      e.placeText = trip.from;
+      e.dropoffText = trip.to;
+      delete e.zoneCode;
+    }
+  }
   const p = parseCount(text, "passengers");
   if (p !== null) e.passengers = p;
   const l = parseCount(text, "large");
   if (l !== null) e.largeBags = l;
   const c = parseCount(text, "carry");
   if (c !== null) e.carryOn = c;
+  const st = strip(text);
+  const noLuggage = /\b(?:sin (?:equipaje|nada de equipaje)|no (?:luggage|bags)|without (?:luggage|bags))\b/.test(st);
+  if (e.largeBags === void 0 && (noLuggage || /\bsin (?:valijas?|maletas?|valija grande)\b/.test(st))) e.largeBags = 0;
+  if (e.carryOn === void 0 && (noLuggage || /\b(?:sin|ni) (?:bolsos?|bolsitos?|mochilas?|equipaje de mano)\b/.test(st))) e.carryOn = 0;
   const lang = detectLanguage(text);
   if (lang) e.language = lang;
   if (wantsStaff(text)) e.wantsStaff = true;
+  Object.assign(e, parseSpecial(text));
   return e;
 }
 
 // supabase/functions/_shared/whatsapp/engine.ts
 var LANDED_RE = /^(ya\s+)?(aterrice|aterrizamos|aterrizo el (vuelo|avion)|llegue|llegamos)\b|^((i|we)\s*(have|'ve|ve)?\s*)?(just\s+)?landed\b/;
 var POINT_RE = /\b(?:punto|point)\s+([a-z0-9]{6,24})\b/i;
-var FIELD_ORDER = ["direction", "airport", "zoneCode", "placeText", "date", "time", "flight", "passengers", "largeBags", "carryOn"];
-var QUOTE_FIELDS = ["direction", "airport", "zoneCode", "placeText", "lat", "lng", "date", "time", "flight", "passengers", "largeBags", "carryOn", "vehicleClass"];
+var FIELD_ORDER = ["direction", "airport", "zoneCode", "placeText", "dropoffText", "date", "time", "flight", "passengers", "largeBags", "carryOn"];
+var CITY_ORDER = ["direction", "placeText", "dropoffText", "date", "time", "passengers", "largeBags", "carryOn"];
+var QUOTE_FIELDS = ["direction", "airport", "zoneCode", "placeText", "dropoffText", "lat", "lng", "date", "time", "flight", "passengers", "largeBags", "carryOn", "vehicleClass"];
 function typedPayment(text, allowed) {
   const p = strip(text);
   const num = /^\s*([1-3])\s*$/.exec(p);
@@ -4048,7 +4615,13 @@ ${lines.join("\n\n")}`);
     if (!e.direction && (ai.direction === "from_airport" || ai.direction === "to_airport")) e.direction = ai.direction;
     if (!e.airport && (ai.airport === "EZE" || ai.airport === "AEP")) e.airport = ai.airport;
     if (!e.zoneCode && ai.zone && cfg.zones.some((z) => z.active && z.code === ai.zone)) e.zoneCode = ai.zone;
-    const aiAddr = ai.address ? String(ai.address).trim() : "";
+    const grounded = (v, quote) => {
+      const val = typeof v === "string" ? v.trim() : "", q = typeof quote === "string" && quote.trim() ? quote.trim() : val;
+      if (val.length < 3 || q.length < 3 || !strip(this.text).includes(strip(q))) return "";
+      const nums = (x) => (x.match(/\d+/g) ?? []).join(",");
+      return nums(val) === nums(q) ? val : "";
+    };
+    const aiAddr = grounded(ai.address, ai.address_quote);
     if (aiAddr.length >= 3 && (!e.placeText || aiAddr.length > e.placeText.length && strip(aiAddr).includes(strip(e.placeText)))) e.placeText = aiAddr.slice(0, 200);
     if (!e.date && !e.dateOptions && ai.date && mentionsDay(this.text) && parseDate(String(ai.date), this.today, "es-AR")?.date) e.date = parseDate(String(ai.date), this.today, "es-AR").date;
     if (!e.time && ai.time) {
@@ -4065,6 +4638,21 @@ ${lines.join("\n\n")}`);
     if (e.carryOn === void 0 && n(ai.carry_on, 60) !== void 0) e.carryOn = n(ai.carry_on, 60);
     if (!e.language && (ai.language === "en" || ai.language === "es")) e.language = ai.language === "en" ? "en" : "es-AR";
     if (ai.wants_staff === true) e.wantsStaff = true;
+    const aiDrop = grounded(ai.dropoff, ai.dropoff_quote);
+    if (!e.direction && !e.airport && ai.direction === "city" && aiAddr && aiDrop) {
+      e.direction = "city";
+      e.placeText = aiAddr.slice(0, 200);
+      e.dropoffText = aiDrop.slice(0, 200);
+      delete e.zoneCode;
+    } else if (!e.dropoffText && aiDrop && (e.direction ?? "") === "city") e.dropoffText = aiDrop.slice(0, 200);
+    if (!e.asap && ai.asap === true && !e.time) e.asap = true;
+    if (!e.wheelchair && ai.wheelchair === true) e.wheelchair = {
+      ...typeof ai.wheelchair_folding === "boolean" ? { folding: ai.wheelchair_folding } : {},
+      ...typeof ai.wheelchair_transfer === "boolean" ? { transfer: ai.wheelchair_transfer } : {}
+    };
+    if (!e.childSeat && ai.child_seat === true) e.childSeat = true;
+    if (e.vehicles === void 0 && n(ai.vehicles, 6) && ai.vehicles >= 2) e.vehicles = ai.vehicles;
+    if (!e.split && Array.isArray(ai.split) && ai.split.length >= 2 && ai.split.every((x) => n(x, 20) && x >= 1)) e.split = ai.split;
     return e;
   }
   /** Text that answers exactly the question being asked (a bare number, an address, a name…). */
@@ -4080,6 +4668,29 @@ ${lines.join("\n\n")}`);
         if (hasTripDetails(e) && !e.placeText) return false;
         if (t.length >= 3) {
           this.draft.placeText = t.slice(0, 200);
+          this.clearQuote();
+          return true;
+        }
+        return false;
+      case "dropoff":
+        if (e.dropoffText) {
+          this.draft.dropoffText = e.dropoffText;
+          delete this.draft.dropGeoLabel;
+          delete this.draft.dropLat;
+          delete this.draft.dropLng;
+          this.clearQuote();
+          return true;
+        }
+        if (e.placeText && hasTripDetails({ ...e, placeText: void 0, zoneCode: void 0 })) {
+          this.draft.dropoffText = e.placeText;
+          this.clearQuote();
+          return true;
+        }
+        if (t.length >= 3 && !hasTripDetails({ ...e, placeText: void 0, zoneCode: void 0 })) {
+          this.draft.dropoffText = t.slice(0, 200);
+          delete this.draft.dropGeoLabel;
+          delete this.draft.dropLat;
+          delete this.draft.dropLng;
           this.clearQuote();
           return true;
         }
@@ -4154,18 +4765,33 @@ ${lines.join("\n\n")}`);
     };
     set("direction", e.direction);
     set("airport", e.airport);
-    if (e.zoneCode && e.zoneCode !== this.draft.zoneCode) {
+    const city = (e.direction ?? this.draft.direction) === "city";
+    if (!city && e.zoneCode && e.zoneCode !== this.draft.zoneCode) {
       delete this.draft.lat;
       delete this.draft.lng;
     }
-    set("zoneCode", e.zoneCode);
-    if (e.placeText && this.step !== "address") set("placeText", e.placeText);
+    if (!city) set("zoneCode", e.zoneCode);
+    if (e.placeText && this.step !== "address" && this.step !== "dropoff") set("placeText", e.placeText);
+    if (e.dropoffText && this.step !== "dropoff" && e.dropoffText !== this.draft.dropoffText) {
+      set("dropoffText", e.dropoffText);
+      delete this.draft.dropGeoLabel;
+      delete this.draft.dropLat;
+      delete this.draft.dropLng;
+    }
+    if (e.direction === "city") {
+      delete this.draft.airport;
+      delete this.draft.flight;
+    }
     if (e.dateOptions) {
       this.draft.dateOptions = e.dateOptions;
       changed = true;
     }
     set("date", e.date);
     set("time", e.time);
+    if (e.flightDeparts) {
+      this.draft.flightDeparts = e.flightDeparts;
+      changed = true;
+    }
     set("flight", e.flight);
     set("passengers", e.passengers);
     set("largeBags", e.largeBags);
@@ -4173,10 +4799,46 @@ ${lines.join("\n\n")}`);
     if (e.wantsStaff) {
       this.needsStaff = true;
     }
+    if (e.time) delete this.draft.asap;
+    else if (e.asap && !this.draft.time) {
+      this.draft.asap = true;
+      changed = true;
+    }
+    if (e.wheelchair || e.childSeat) {
+      const n = this.draft.needs ?? {};
+      if (e.wheelchair) n.wheelchair = { ...n.wheelchair, ...e.wheelchair };
+      if (e.childSeat) n.childSeat = true;
+      this.draft.needs = n;
+      changed = true;
+    }
+    if (e.vehicles) {
+      this.draft.vehicles = e.vehicles;
+      changed = true;
+    }
+    if (e.split) {
+      this.draft.split = e.split;
+      changed = true;
+    }
     return changed;
   }
   applyLocation() {
     const { lat, lng, name, address } = this.msg.location;
+    const label = [name, address].filter(Boolean).join(", ").slice(0, 200) || (this.locale === "en" ? "\u{1F4CD} Shared location" : "\u{1F4CD} Ubicaci\xF3n enviada");
+    if (this.draft.direction === "city") {
+      if (this.step === "dropoff") {
+        this.draft.dropoffText = label;
+        this.draft.dropLat = lat;
+        this.draft.dropLng = lng;
+        this.draft.dropGeoLabel = label;
+      } else {
+        this.draft.placeText = label;
+        this.draft.lat = lat;
+        this.draft.lng = lng;
+        this.draft.geoLabel = label;
+      }
+      this.clearQuote();
+      return this.next();
+    }
     const z = zoneFor(lng, lat, this.deps.cfg.zones);
     if (!z) {
       this.textOut(this.t("outside"));
@@ -4196,7 +4858,11 @@ ${lines.join("\n\n")}`);
     const cfg = this.deps.cfg;
     switch (kind) {
       case "dir":
-        if (val === "from_airport" || val === "to_airport") {
+        if (val === "from_airport" || val === "to_airport" || val === "city") {
+          if (val === "city") {
+            delete this.draft.airport;
+            delete this.draft.flight;
+          } else delete this.draft.dropoffText;
           this.draft.direction = val;
           this.clearQuote();
         }
@@ -4249,7 +4915,7 @@ ${lines.join("\n\n")}`);
         break;
       case "change":
         if (val === "route") {
-          for (const k of ["direction", "airport", "zoneCode", "placeText", "lat", "lng", "flight"]) delete this.draft[k];
+          for (const k of ["direction", "airport", "zoneCode", "placeText", "lat", "lng", "flight", "dropoffText", "dropGeoLabel", "dropGeoAsked", "geoAsked", "dropLat", "dropLng"]) delete this.draft[k];
         }
         if (val === "when") {
           delete this.draft.date;
@@ -4301,6 +4967,18 @@ ${lines.join("\n\n")}`);
   async next() {
     const d = this.draft;
     this.validateDate();
+    if (!d.staffNotified && (d.vehicles ?? 1) >= 2) {
+      const split = d.split && d.split.length === d.vehicles ? ` (${d.split.join(" + ")})` : "";
+      return this.handoff("twoCars", { n: d.vehicles, split });
+    }
+    if (!d.staffNotified && needsAdaptedVehicle(d.needs)) return this.handoff("wheelchairStaff");
+    if (d.asap && !d.time) {
+      const cfg = this.deps.cfg, lead = cfg.policy.config.lead_time_minutes;
+      Object.assign(d, earliestPickup(this.deps.now, lead, cfg.timezone));
+      delete d.asap;
+      const day = d.date === this.today ? "" : this.t("asapTomorrow");
+      this.textOut(lead > 60 ? this.t("asapLater", { time: d.time, day, hours: Math.round(lead / 60) }) : this.t("asapNow", { time: d.time, day }));
+    }
     if (d.dateOptions?.length && !d.date) {
       const max = addDaysLocal(this.today, this.deps.cfg.policy.config.max_advance_days);
       const ok = d.dateOptions.filter((o) => o >= this.today && o <= max);
@@ -4316,15 +4994,16 @@ ${lines.join("\n\n")}`);
         return this.askDatePick();
       }
     }
-    if (!d.zoneCode && d.placeText && this.deps.geocoder && d.zoneLooked !== d.placeText) {
+    if (d.direction !== "city" && !d.zoneCode && d.placeText && this.deps.geocoder && d.zoneLooked !== d.placeText) {
       d.zoneLooked = d.placeText;
       const hit = await this.deps.geocoder.find(d.placeText).catch(() => null);
       const z = hit && !hit.differs ? zoneFor(hit.lng, hit.lat, this.deps.cfg.zones) : void 0;
       if (z) d.zoneCode = z.code;
     }
-    if (!d.date && !d.dateOptions && d.direction && d.airport && d.zoneCode && d.placeText && d.previewed !== this.routeKey() && await this.preview()) return;
-    for (const f of FIELD_ORDER) {
+    if (d.direction !== "city" && !d.date && !d.dateOptions && d.direction && d.airport && d.zoneCode && d.placeText && d.previewed !== this.routeKey() && await this.preview()) return;
+    for (const f of d.direction === "city" ? CITY_ORDER : FIELD_ORDER) {
       if (f === "flight" && d.direction !== "from_airport") continue;
+      if (f === "dropoffText" && d.direction !== "city") continue;
       if (d[f] === void 0 || d[f] === "") return this.ask(f);
     }
     if (!d.quoteId || this.quoteExpired()) return this.quote(!!d.quoteId);
@@ -4342,7 +5021,7 @@ ${lines.join("\n\n")}`);
         this.replies.push({ type: "buttons", text: this.t("askDirection"), buttons: [
           { id: "dir:from_airport", title: this.t("btnFrom") },
           { id: "dir:to_airport", title: this.t("btnTo") },
-          { id: "menu:staff", title: this.t("btnStaff") }
+          { id: "dir:city", title: this.t("btnCity") }
         ] });
         return;
       case "airport":
@@ -4360,7 +5039,11 @@ ${lines.join("\n\n")}`);
         return;
       case "placeText":
         this.step = "address";
-        this.textOut(this.t("askAddress", { zone: cfg.zones.find((z) => z.code === d.zoneCode)?.name ?? "" }));
+        this.textOut(d.direction === "city" ? this.t("askPickupCity") : this.t("askAddress", { zone: cfg.zones.find((z) => z.code === d.zoneCode)?.name ?? "" }));
+        return;
+      case "dropoffText":
+        this.step = "dropoff";
+        this.textOut(this.t("askDropoff"));
         return;
       case "date":
         this.step = "date";
@@ -4374,6 +5057,13 @@ ${this.t("dateHint")}`,
         return;
       case "time":
         this.step = "time";
+        if (d.direction === "to_airport" && d.flightDeparts) {
+          const [h, m] = d.flightDeparts.split(":").map(Number);
+          const back = d.airport === "AEP" ? 120 : 180, mins = ((h * 60 + m - back) % 1440 + 1440) % 1440;
+          const sug = `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`;
+          this.textOut(this.t("askTimeFlight", { departs: d.flightDeparts, suggest: sug, hours: String(back / 60) }));
+          return;
+        }
         this.textOut(this.t(d.direction === "to_airport" ? "askTimeTo" : "askTimeFrom"));
         return;
       case "flight":
@@ -4459,6 +5149,7 @@ ${this.t("flowHint")}`,
   // ------------------------------------------------------------------------------- quote & review
   async quote(repriced) {
     const d = this.draft, cfg = this.deps.cfg;
+    if (d.direction === "city") return this.quoteCityTrip(repriced);
     const input = {
       direction: d.direction,
       airport: d.airport,
@@ -4541,9 +5232,91 @@ ${this.t("flowHint")}`,
     if (repriced) this.textOut(this.t("repriced"));
     return this.showReview();
   }
+  /** City trip: both addresses on the map (each asked again once if not found), priced by road distance. */
+  async quoteCityTrip(repriced) {
+    const d = this.draft, cfg = this.deps.cfg;
+    const geo = this.deps.geocoder ?? null;
+    delete d.geoLabel;
+    delete d.dropGeoLabel;
+    const placed = await quoteCity({
+      direction: "city",
+      airport: "",
+      zoneCode: d.zoneCode ?? "",
+      place: { text: d.placeText, lat: d.lat ?? null, lng: d.lng ?? null },
+      dropoff: { text: d.dropoffText, lat: d.dropLat ?? null, lng: d.dropLng ?? null },
+      date: d.date,
+      time: d.time,
+      passengers: d.passengers,
+      largeBags: d.largeBags,
+      carryOn: d.carryOn,
+      vehicleClass: d.vehicleClass ?? null,
+      locale: this.locale
+    }, cfg, { now: this.deps.now }, geo, !!d.geoAsked && !!d.dropGeoAsked);
+    if (geo && !placed.found && !d.geoAsked) {
+      d.geoAsked = true;
+      delete d.placeText;
+      this.textOut(this.t("addrNotFound"));
+      return this.next();
+    }
+    if (geo && !placed.dropoffFound && !d.dropGeoAsked) {
+      d.dropGeoAsked = true;
+      delete d.dropoffText;
+      this.textOut(this.t("addrNotFoundDrop"));
+      return this.next();
+    }
+    if (placed.found) d.geoLabel = placed.found.label;
+    if (placed.dropoffFound) d.dropGeoLabel = placed.dropoffFound.label;
+    const r = placed.result;
+    if (r.kind === "invalid") {
+      const e = r.errors[0];
+      if (e.field === "time" || e.field === "date") {
+        delete d.time;
+        if (e.code === "too_far_ahead") {
+          delete d.date;
+          this.textOut(this.t("tooFar", { days: cfg.policy.config.max_advance_days }));
+        } else this.textOut(cfg.policy.config.lead_time_minutes > 0 ? this.t("tooSoon", { hours: Math.round(cfg.policy.config.lead_time_minutes / 60) }) : this.t("timePassed"));
+      } else if (e.field.startsWith("dropoff")) {
+        delete d.dropoffText;
+        this.textOut(this.t("outside"));
+      } else if (e.field.startsWith("place")) {
+        delete d.placeText;
+        delete d.lat;
+        delete d.lng;
+        this.textOut(this.t("outside"));
+      } else if (e.field === "vehicleClass") {
+        delete d.vehicleClass;
+      } else if (["passengers", "largeBags", "carryOn"].includes(e.field)) {
+        delete d[e.field];
+      } else return this.handoff("staffOn");
+      return this.next();
+    }
+    if (r.kind === "manual") return r.reasons.includes("no_vehicle_fits") ? this.handoff("noVehicle", { pax: d.passengers }) : this.handoff("manual");
+    const expiresAt = addMinutes(this.deps.now, cfg.policy.config.quote_expiry_minutes).toISOString();
+    const { id } = await this.deps.store.insertQuote({
+      operatorId: cfg.operatorId,
+      sessionHash: await sessionHash(`wa:${this.conv.waId}`),
+      source: "whatsapp",
+      kind: "priced",
+      journey: r.journey,
+      vehicleClass: r.vehicleClass,
+      fare: r.fare,
+      policyId: cfg.policy.id,
+      manualReasons: [],
+      expiresAt
+    });
+    d.quoteId = id;
+    d.quoteExpiresAt = expiresAt;
+    d.vehicleClass = r.vehicleClass;
+    d.options = r.options;
+    d.fare = { total: r.fare.totalMinor, currency: r.fare.currency, demo: r.fare.isDemo };
+    d.pickupAt = r.journey.pickupAt;
+    d.buffer = null;
+    if (repriced) this.textOut(this.t("repriced"));
+    return this.showReview();
+  }
   routeKey() {
     const d = this.draft;
-    return [d.direction, d.airport, d.zoneCode, d.placeText, d.passengers ?? "", d.largeBags ?? ""].join("|");
+    return [d.direction, d.airport, d.zoneCode, d.placeText, d.dropoffText ?? "", d.passengers ?? "", d.largeBags ?? ""].join("|");
   }
   /** The price card before the day and time. False if it can't be priced yet (the normal questions go on). */
   async preview() {
@@ -4606,6 +5379,10 @@ ${this.t("flowHint")}`,
     const typed = d.geoLabel ?? d.placeText ?? "";
     const checked = !!d.geoLabel || d.lat != null;
     const place = `${typed}${zone && !typed.includes(zone) ? ` (${zone})` : ""} ${checked ? "\u2705" : this.t("unverified")}`;
+    if (d.direction === "city") {
+      const to2 = d.dropGeoLabel ?? d.dropoffText ?? "";
+      return { from: place, to: `${to2} ${d.dropGeoLabel ? "\u2705" : this.t("unverified")}` };
+    }
     const ap = cfg.airports.find((a) => a.iata === d.airport);
     const airport = `${ap?.name ?? d.airport} (${d.airport}) \u2705`;
     const [from, to] = d.direction === "from_airport" ? [airport, place] : [place, airport];
@@ -4635,11 +5412,19 @@ ${this.t("flowHint")}`,
         demo: d.fare.demo ? this.t("demo") : "",
         mins,
         pay
-      }) + (d.buffer ? this.t("pickupNote", { buffer: d.buffer }) : "") + this.t("reviewStaff"),
+      }) + (d.buffer ? this.t("pickupNote", { buffer: d.buffer }) : "") + this.needsLine() + this.t("reviewStaff"),
       footer: this.t("reviewFooter", { brand }),
       // WhatsApp allows 3 buttons: 📅 opens the date & time picker straight away; a person is one word away ("staff").
       buttons: [{ id: "review:confirm", title: this.t("btnConfirm") }, { id: "change:when", title: this.t("btnWhen") }, { id: "review:change", title: this.t("btnChange") }]
     });
+  }
+  /** Special requests in words, for the summary and the booking notes the driver sees. */
+  needsText(lang = this.locale === "en" ? "en" : "es") {
+    return needsText(this.draft.needs, lang);
+  }
+  needsLine() {
+    const txt = this.needsText();
+    return txt ? this.t("reviewNeeds", { needs: txt }) : "";
   }
   // ------------------------------------------------------------------------------- booking
   async confirm() {
@@ -4708,16 +5493,17 @@ _${this.t("payNote")}_`,
     const idempotencyKey = `wa:${this.msg.id}`;
     const contact = { name: d.name, phone: this.phone, email: null, locale: this.locale };
     const token = await deriveStatusToken(this.deps.statusTokenSecret, cfg.operatorId, idempotencyKey);
+    const notes = [d.returnOf ? `Vuelta de ${d.returnOf}` : "", this.needsText("es")].filter(Boolean).join(" \xB7 ") || null;
     try {
       const r = await this.deps.store.createBooking({
         operatorId: cfg.operatorId,
         quoteId: d.quoteId,
         sessionHash: await sessionHash(`wa:${this.conv.waId}`),
         idempotencyKey,
-        requestHash: await sha256Hex(canonicalJson({ quoteId: d.quoteId, contact, paymentMode: d.paymentMode, notes: d.returnOf ? `Vuelta de ${d.returnOf}` : null, flightExceptionReason: null })),
+        requestHash: await sha256Hex(canonicalJson({ quoteId: d.quoteId, contact, paymentMode: d.paymentMode, notes, flightExceptionReason: null })),
         contact,
         paymentMode: d.paymentMode,
-        notes: d.returnOf ? `Vuelta de ${d.returnOf}` : null,
+        notes,
         statusTokenHash: await sha256Hex(token),
         actorId: null,
         flightExceptionReason: null,
@@ -5484,7 +6270,10 @@ var waDb = {
       endedAt: data.ended_at,
       conversationId: data.conversation_id,
       botRoom: data.bot_room ?? null,
-      channel: data.channel === "web" ? "web" : "whatsapp"
+      channel: data.channel === "web" ? "web" : "whatsapp",
+      bookingId: data.booking_id ?? null,
+      wantsCallback: !!data.wants_callback,
+      transferRequested: !!data.transfer_requested_at
     } : null;
   },
   callNote: async (id, note, callback) => {
@@ -5715,6 +6504,21 @@ Deno.serve(async (req) => {
         if (!configured() || !call.conversationId) return false;
         const sent = await sendAndRecord(deps, call.conversationId, call.waId, m);
         return !sent.error;
+      },
+      // Hang-up follow-up: a normal message first; Meta refuses it outside the 24 h window (website callers who
+      // never wrote to us), then the approved "call follow-up" template if it's set up. Logged either way.
+      async followUp(call, text) {
+        if (!configured() || !call.conversationId) return "not_sent";
+        const plain = await sendAndRecord(deps, call.conversationId, call.waId, { type: "text", text });
+        let how = plain.error ? "not_sent" : "sent";
+        const tpl = RT.templates["notify.passenger.call_followup"];
+        if (how === "not_sent" && tpl) {
+          const first2 = (call.name ?? "").trim().split(/\s+/)[0] || "\u{1F44B}";
+          const t = await sendAndRecord(deps, call.conversationId, call.waId, { type: "template", name: tpl.name, language: tpl.language, params: [first2] });
+          if (!t.error) how = "template";
+        }
+        log({ level: how === "not_sent" ? "warn" : "info", where: "call-followup", channel: call.channel, how });
+        return how;
       }
     }, body2 ?? {});
     if (r.status >= 400) log({ level: "warn", voiceTool: r.status, action: body2?.action, via: fish ? "fish" : "livekit" });

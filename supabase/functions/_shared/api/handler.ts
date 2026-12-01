@@ -1,7 +1,7 @@
 // HTTP adapter for the public booking API. Framework-free: takes a Request, returns a Response.
 // Runs in the `api` Edge Function (Deno) and, in demo mode, in the browser against MemoryStore.
 
-import { quoteWithPlace, type Geocoder } from "../geo/google.ts";
+import { quoteCity, quoteWithPlace, type Geocoder } from "../geo/google.ts";
 import { canonicalJson, deriveStatusToken, randomId, sessionHash, sha256Hex } from "../domain/crypto.ts";
 import { addMinutes, isValidLocalDate, isValidLocalTime } from "../domain/time.ts";
 import type { BookingSource, ContactInput, JourneyInput, Locale, OperatorConfig, PaymentMode } from "../domain/types.ts";
@@ -117,6 +117,12 @@ function parseJourney(body: Record<string, unknown>): JourneyInput {
       lat: place.lat === undefined || place.lat === null ? null : num(place.lat),
       lng: place.lng === undefined || place.lng === null ? null : num(place.lng),
     },
+    ...(body.dropoff && typeof body.dropoff === "object"
+      ? (() => {
+        const d = body.dropoff as Record<string, unknown>;
+        const c = (v: unknown) => (v === undefined || v === null ? null : num(v));
+        return { dropoff: { text: String(d.text ?? ""), lat: c(d.lat), lng: c(d.lng) } };
+      })() : {}),
     date: String(body.date ?? ""),
     time: String(body.time ?? ""),
     flightDesignator: body.flightDesignator ? String(body.flightDesignator) : null,
@@ -157,7 +163,10 @@ async function postQuote(req: Request, ctx: HandlerContext, now: Date) {
 
   const input = parseJourney(body);
   const zoneName = cfg.zones.find((z) => z.code === input.zoneCode)?.name;
-  const result = (await quoteWithPlace(input, cfg, { now, allowMissingFlight: isDispatcher(actor) }, ctx.geocoder ?? null, zoneName, true)).result;
+  // City trips: both addresses on the map and the road distance; otherwise the zone-and-airport fare.
+  const result = input.direction === "city"
+    ? (await quoteCity(input, cfg, { now }, ctx.geocoder ?? null, true)).result
+    : (await quoteWithPlace(input, cfg, { now, allowMissingFlight: isDispatcher(actor) }, ctx.geocoder ?? null, zoneName, true)).result;
   if (result.kind === "invalid") {
     throw new ApiError(422, "invalid_journey", "The journey could not be quoted.", result.errors, { vehicleOptions: result.options ?? [] });
   }

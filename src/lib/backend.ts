@@ -327,12 +327,12 @@ export interface DriverMe {
 
 export interface DriverOffer {
   id: string; expiresAt: string; earningsMinor: number; currency: string; pickupAt: string;
-  direction: "from_airport" | "to_airport"; airport: string; zone: string | null;
+  direction: "from_airport" | "to_airport" | "city"; airport: string; zone: string | null;
   passengers: number; largeBags: number; carryOn: number; vehicleClass: string; estDurationMin: number; flight: string | null;
 }
 
 export interface BoardJob {
-  bookingId: string; pickupAt: string; pickupLocalDate: string; direction: "from_airport" | "to_airport";
+  bookingId: string; pickupAt: string; pickupLocalDate: string; direction: "from_airport" | "to_airport" | "city";
   airport: string; zone: string | null; flight: string | null; passengers: number; largeBags: number; carryOn: number;
   vehicleClass: string; estDurationMin: number; earningsMinor: number; currency: string;
 }
@@ -340,7 +340,7 @@ export interface JobBoard { maxPerDay: number; releaseUntilHours: number; escala
 
 export interface DriverJob {
   assignmentId: string; version: number; state: string; tripStage: TripStage; holdExpiresAt: string | null;
-  reference: string; bookingState: string; direction: "from_airport" | "to_airport"; airport: string; meetingPoint: string;
+  reference: string; bookingState: string; direction: "from_airport" | "to_airport" | "city"; airport: string; meetingPoint: string;
   pickup: { label: string; lat?: number | null; lng?: number | null }; dropoff: { label: string; lat?: number | null; lng?: number | null };
   zone: string | null; pickupAt: string; proposedPickupAt: string | null; estDurationMin: number;
   passengers: number; largeBags: number; carryOn: number; vehicleClass: string; flight: string | null; notes: string | null;

@@ -152,7 +152,8 @@ const waDb: WaDb = {
     if (error) throw new Error(error.message);
     return data ? { operatorId: data.operator_id, providerCallId: data.provider_call_id, phone: data.phone_e164, waId: data.wa_id, name: data.caller_name,
       status: data.status, handledBy: data.handled_by, endedAt: data.ended_at, conversationId: data.conversation_id, botRoom: data.bot_room ?? null,
-      channel: data.channel === "web" ? "web" : "whatsapp" } : null;
+      channel: data.channel === "web" ? "web" : "whatsapp", bookingId: data.booking_id ?? null,
+      wantsCallback: !!data.wants_callback, transferRequested: !!data.transfer_requested_at } : null;
   },
   callNote: async (id, note, callback) => { await rpc("wa_call_bot_note", { p_call_id: id, p_note: note, p_callback: callback }); },
 };
@@ -362,6 +363,21 @@ Deno.serve(async (req) => {
         if (!configured() || !call.conversationId) return false;
         const sent = await sendAndRecord(deps, call.conversationId, call.waId, m);
         return !sent.error;
+      },
+      // Hang-up follow-up: a normal message first; Meta refuses it outside the 24 h window (website callers who
+      // never wrote to us), then the approved "call follow-up" template if it's set up. Logged either way.
+      async followUp(call: VoiceCall, text: string) {
+        if (!configured() || !call.conversationId) return "not_sent";
+        const plain = await sendAndRecord(deps, call.conversationId, call.waId, { type: "text", text });
+        let how: "sent" | "template" | "not_sent" = plain.error ? "not_sent" : "sent";
+        const tpl = RT.templates["notify.passenger.call_followup"];
+        if (how === "not_sent" && tpl) {
+          const first = (call.name ?? "").trim().split(/\s+/)[0] || "👋";
+          const t = await sendAndRecord(deps, call.conversationId, call.waId, { type: "template", name: tpl.name, language: tpl.language, params: [first] });
+          if (!t.error) how = "template";
+        }
+        log({ level: how === "not_sent" ? "warn" : "info", where: "call-followup", channel: call.channel, how });
+        return how;
       },
     }, body ?? {});
     if (r.status >= 400) log({ level: "warn", voiceTool: r.status, action: body?.action, via: fish ? "fish" : "livekit" });

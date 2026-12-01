@@ -270,7 +270,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     HapticFeedback.heavyImpact();
     if (life == AppLifecycleState.resumed) return; // the page shows it on screen
     final o = fresh.first;
-    final where = o['direction'] == 'from_airport' ? '${o['airport']} → ${o['zone'] ?? ''}' : '${o['zone'] ?? ''} → ${o['airport']}';
+    final where = o['direction'] == 'city' ? '🏙️ ${o['zone'] ?? 'Ciudad'}' : o['direction'] == 'from_airport' ? '${o['airport']} → ${o['zone'] ?? ''}' : '${o['zone'] ?? ''} → ${o['airport']}';
     final when = DateTime.tryParse('${o['pickupAt']}')?.toLocal();
     final hhmm = when == null ? '' : '${when.day}/${when.month} ${when.hour.toString().padLeft(2, '0')}:${when.minute.toString().padLeft(2, '0')}';
     await notifications.show(

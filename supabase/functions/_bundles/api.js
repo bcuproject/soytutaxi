@@ -181,6 +181,7 @@ function normalizeFlight(raw) {
 }
 var int = (v) => typeof v === "number" && Number.isInteger(v);
 function computeQuote(input, cfg, opts) {
+  if (input.direction === "city") return computeCityQuote(input, cfg, opts);
   const errors = [];
   const pol = cfg.policy.config;
   const tz = cfg.timezone;
@@ -317,6 +318,120 @@ function computeQuote(input, cfg, opts) {
   if (!match.ok) return { kind: "manual", journey, vehicleClass: chosen, reasons: [match.reason], options };
   return { kind: "priced", journey, vehicleClass: chosen, fare: match.fare, options };
 }
+var CITY_ROAD_FACTOR = 1.35;
+var CITY_IATA = "CIU";
+var CITY_CENTRE = { lat: -34.6037, lng: -58.3816 };
+var CITY_MAX_KM_FROM_CENTRE = 60;
+var CITY_MAX_TRIP_KM = 120;
+function kmBetween(a, b) {
+  const r = (x) => x * Math.PI / 180, R = 6371;
+  const h = Math.sin(r(b.lat - a.lat) / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(r(b.lng - a.lng) / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+function cityFare(rule, km) {
+  const ride = rule.amountMinor + Math.round((rule.perKmMinor ?? 0) * km);
+  return Math.max(ride, rule.minTotalMinor ?? 0) + rule.taxesMinor;
+}
+function computeCityQuote(input, cfg, opts) {
+  const errors = [];
+  const pol = cfg.policy.config, tz = cfg.timezone;
+  const city = cfg.airports.find((a2) => a2.iata === CITY_IATA);
+  if (!city) errors.push({ field: "direction", code: "city_trips_off" });
+  const from = String(input.place?.text ?? "").trim(), to = String(input.dropoff?.text ?? "").trim();
+  if (from.length < 3) errors.push({ field: "place.text", code: "required" });
+  if (to.length < 3) errors.push({ field: "dropoff.text", code: "required" });
+  if (from.length > 300) errors.push({ field: "place.text", code: "too_long" });
+  if (to.length > 300) errors.push({ field: "dropoff.text", code: "too_long" });
+  for (const [f, max] of [["passengers", 60], ["largeBags", 60], ["carryOn", 60]]) {
+    const v = input[f];
+    if (!int(v) || v < (f === "passengers" ? 1 : 0) || v > max) errors.push({ field: f, code: "invalid_count" });
+  }
+  if (!isValidLocalDate(input.date)) errors.push({ field: "date", code: "invalid_date" });
+  if (!isValidLocalTime(input.time)) errors.push({ field: "time", code: "invalid_time" });
+  const pt = (p) => p && isValidLatLng(p.lat ?? null, p.lng ?? null) ? { lat: p.lat, lng: p.lng } : null;
+  const a = pt(input.place), b = pt(input.dropoff);
+  for (const [field, p] of [["place.coordinates", a], ["dropoff.coordinates", b]]) {
+    if (p && kmBetween(p, CITY_CENTRE) > CITY_MAX_KM_FROM_CENTRE) errors.push({ field, code: "outside_service_area" });
+  }
+  const raw = typeof input.distanceKm === "number" && input.distanceKm > 0 ? input.distanceKm : input.distanceKm !== null && a && b ? kmBetween(a, b) * CITY_ROAD_FACTOR : null;
+  const km = raw !== null ? Math.round(raw * 10) / 10 : null;
+  if (km !== null && km > CITY_MAX_TRIP_KM) errors.push({ field: "dropoff.text", code: "outside_service_area" });
+  if (errors.length || !city) return { kind: "invalid", errors };
+  const pickupAt = localToUtc(input.date, input.time, tz);
+  if (pickupAt < addMinutes(opts.now, pol.lead_time_minutes)) {
+    errors.push({ field: "time", code: pickupAt < opts.now ? "in_past" : "inside_lead_time" });
+  }
+  if (input.date > addDaysLocal(utcToLocalDate(opts.now, tz), pol.max_advance_days)) errors.push({ field: "date", code: "too_far_ahead" });
+  if (errors.length) return { kind: "invalid", errors };
+  const zone = (input.zoneCode ? cfg.zones.find((z) => z.active && z.code === input.zoneCode) : void 0) ?? (a ? zoneFor(a.lng, a.lat, cfg.zones, 3) : void 0);
+  const place = (p, at, zoneCode) => ({
+    label: String(p.text).trim(),
+    originalText: String(p.text),
+    lat: at?.lat ?? null,
+    lng: at?.lng ?? null,
+    verified: !!at,
+    zoneCode,
+    kind: "address"
+  });
+  const journey = {
+    direction: "city",
+    airportIata: city.iata,
+    airportId: city.id,
+    zoneId: zone?.id ?? null,
+    zoneCode: zone?.code ?? "",
+    pickup: place(input.place, a, zone?.code ?? null),
+    dropoff: place(input.dropoff, b, b ? zoneFor(b.lng, b.lat, cfg.zones, 3)?.code ?? null : null),
+    pickupAt: pickupAt.toISOString(),
+    pickupLocalDate: utcToLocalDate(pickupAt, tz),
+    pickupLocalTime: utcToLocalTime(pickupAt, tz),
+    flight: null,
+    passengers: input.passengers,
+    largeBags: input.largeBags,
+    carryOn: input.carryOn,
+    locale: input.locale === "en" ? "en" : "es-AR",
+    distanceKm: km
+  };
+  const load = { passengers: input.passengers, largeBags: input.largeBags, carryOn: input.carryOn };
+  const rule = (code) => {
+    const m = matchFare(cfg.fareRules, { direction: "city", airportId: city.id, zoneId: zone?.id ?? "", vehicleClass: code, pickupLocalDate: journey.pickupLocalDate });
+    return m.ok ? m.rule : null;
+  };
+  const options = orderedClasses(cfg.vehicleClasses).map((vc) => {
+    const reasons = eligibilityReasons(vc, load);
+    const r2 = rule(vc.code);
+    return {
+      code: vc.code,
+      eligible: reasons.length === 0,
+      reasons,
+      amountMinor: r2 && km !== null ? cityFare(r2, km) : null,
+      currency: r2 && km !== null ? r2.currency : null
+    };
+  });
+  let chosen;
+  if (input.vehicleClass) {
+    const opt = options.find((o) => o.code === input.vehicleClass);
+    if (!opt) return { kind: "invalid", errors: [{ field: "vehicleClass", code: "unknown_vehicle_class" }], options };
+    if (!opt.eligible) return { kind: "invalid", errors: [{ field: "vehicleClass", code: "vehicle_not_eligible" }], options };
+    chosen = opt.code;
+  } else {
+    chosen = options.find((o) => o.eligible && o.amountMinor !== null)?.code ?? options.find((o) => o.eligible)?.code ?? null;
+  }
+  if (!chosen) return { kind: "manual", journey, vehicleClass: null, reasons: ["no_vehicle_fits"], options };
+  if (km === null) return { kind: "manual", journey, vehicleClass: chosen, reasons: ["address_not_on_map"], options };
+  const r = rule(chosen);
+  if (!r) return { kind: "manual", journey, vehicleClass: chosen, reasons: ["no_fare_rule"], options };
+  const total = cityFare(r, km);
+  return { kind: "priced", journey, vehicleClass: chosen, options, fare: {
+    baseMinor: total - r.taxesMinor,
+    taxesMinor: r.taxesMinor,
+    totalMinor: total,
+    currency: r.currency,
+    fareRuleId: r.id,
+    fareRuleVersion: r.version,
+    isDemo: r.isDemo,
+    estDurationMin: Math.max(10, Math.round(input.durationMin ?? km / 22 * 60 + 5))
+  } };
+}
 
 // supabase/functions/_shared/geo/google.ts
 var BA = { latitude: -34.6037, longitude: -58.3816 };
@@ -348,7 +463,7 @@ function isPrecise(q, top) {
   const isPoi = types.some((t) => POI_TYPES.includes(t));
   if (/\d/.test(q) && !/\by\b|\besquina\b|\s&\s/i.test(q)) {
     if (!hasDoor2 && !isPoi) return false;
-    const want = (q.match(/\b(\d{1,5})\b/) ?? [])[1];
+    const want = doorOf(q);
     const got = comps.find((c) => (c.types ?? []).includes("street_number"))?.long_name;
     if (hasDoor2 && want && got && !String(got).split(/\D+/).includes(want) && !isPoi) return false;
     return true;
@@ -359,7 +474,9 @@ function isPrecise(q, top) {
 }
 function doorOf(q) {
   if (/\by\b|\besquina\b|\s&\s/i.test(q)) return null;
-  return (String(q).match(/\b(\d{1,5})\b/) ?? [])[1] ?? null;
+  const s = String(q).split(/\b(?:piso|p\.|dpto\.?|depto\.?|departamento|timbre|torre|unidad|of\.|oficina|apto\.?|pb)\b/i)[0].replace(/\b[A-Z]\d{4}[A-Z]{0,3}\b/g, " ");
+  const nums = [...s.matchAll(/\b(\d{1,5})\b(?!\s+de\s)/gi)].map((m) => m[1]);
+  return nums.length ? nums[nums.length - 1] : null;
 }
 function hasDoor(addr, door) {
   return new RegExp(`(^|[^\\d])${door}([^\\d]|$)`).test(String(addr ?? "").replace(/\b[A-Z]\d{4}[A-Z]{0,3}\b/g, " "));
@@ -420,7 +537,26 @@ function googleGeocoder(key2, fetchImpl = fetch) {
     if (!top || !isPrecise(q, top)) return null;
     return { label: placeLabel("", top.formatted_address), lat: top.geometry.location.lat, lng: top.geometry.location.lng };
   }
+  async function route(a, b) {
+    const r = await fetchImpl("https://routes.googleapis.com/directions/v2:computeRoutes", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-goog-api-key": key2, "x-goog-fieldmask": "routes.distanceMeters,routes.duration" },
+      body: JSON.stringify({
+        origin: { location: { latLng: { latitude: a.lat, longitude: a.lng } } },
+        destination: { location: { latLng: { latitude: b.lat, longitude: b.lng } } },
+        travelMode: "DRIVE",
+        routingPreference: "TRAFFIC_UNAWARE"
+      }),
+      signal: AbortSignal.timeout(6e3)
+    }).catch(() => null);
+    if (r && !r.ok) warn("routes", String(r.status), await r.text().catch(() => ""));
+    const j = r?.ok ? await r.json().catch(() => null) : null;
+    const rt = j?.routes?.[0];
+    if (!rt?.distanceMeters) return null;
+    return { km: rt.distanceMeters / 1e3, min: Math.round(parseFloat(String(rt.duration ?? "0")) / 60) };
+  }
   return {
+    route,
     async find(text) {
       const q = String(text ?? "").trim().slice(0, 200);
       if (q.length < 3) return null;
@@ -472,6 +608,40 @@ async function quoteWithPlace(input, cfg, opts, geo2, zoneName, keepZone = false
     }
   }
   return { result, found, zoneChangedTo, outsideZones };
+}
+async function quoteCity(input, cfg, opts, geo2, confirmed = false) {
+  if (!geo2) return { result: computeQuote(input, cfg, opts), found: null, dropoffFound: null, zoneChangedTo: null, outsideZones: false };
+  const look = (t) => t.trim().length >= 3 ? geo2.find(/buenos aires|caba|argentina/i.test(t) ? t : `${t}, Buenos Aires`).catch(() => null) : Promise.resolve(null);
+  const given = (p) => p && typeof p.lat === "number" && typeof p.lng === "number" ? { label: String(p.text ?? ""), lat: p.lat, lng: p.lng } : null;
+  const ga = given(input.place), gb = given(input.dropoff);
+  const [a, b] = await Promise.all([ga ?? look(String(input.place?.text ?? "")), gb ?? look(String(input.dropoff?.text ?? ""))]);
+  const sure = (g) => g && !g.differs ? g : null;
+  const pa = sure(a), pb = sure(b);
+  if ((!pa || !pb) && !confirmed) {
+    return {
+      result: computeQuote({ ...input, distanceKm: null }, cfg, opts),
+      found: pa,
+      dropoffFound: pb,
+      zoneChangedTo: null,
+      outsideZones: false,
+      suggestion: a?.differs ? a.label : null,
+      dropoffSuggestion: b?.differs ? b.label : null
+    };
+  }
+  let km = null, min = null;
+  if (pa && pb) {
+    const r = await geo2.route?.(pa, pb).catch(() => null) ?? null;
+    km = r?.km ?? kmBetween(pa, pb) * CITY_ROAD_FACTOR;
+    min = r?.min ?? null;
+  }
+  const result = computeQuote({
+    ...input,
+    place: pa ? { text: pa.label, lat: pa.lat, lng: pa.lng } : input.place,
+    dropoff: pb ? { text: pb.label, lat: pb.lat, lng: pb.lng } : input.dropoff,
+    distanceKm: km,
+    durationMin: min
+  }, cfg, opts);
+  return { result, found: pa, dropoffFound: pb, zoneChangedTo: null, outsideZones: false };
 }
 
 // supabase/functions/_shared/domain/crypto.ts
@@ -682,6 +852,11 @@ function parseJourney(body) {
       lat: place.lat === void 0 || place.lat === null ? null : num(place.lat),
       lng: place.lng === void 0 || place.lng === null ? null : num(place.lng)
     },
+    ...body.dropoff && typeof body.dropoff === "object" ? (() => {
+      const d = body.dropoff;
+      const c = (v) => v === void 0 || v === null ? null : num(v);
+      return { dropoff: { text: String(d.text ?? ""), lat: c(d.lat), lng: c(d.lng) } };
+    })() : {},
     date: String(body.date ?? ""),
     time: String(body.time ?? ""),
     flightDesignator: body.flightDesignator ? String(body.flightDesignator) : null,
@@ -723,7 +898,7 @@ async function postQuote(req, ctx, now) {
   const source = isDispatcher(actor) ? body.source === "phone" ? "phone" : "staff" : "web";
   const input = parseJourney(body);
   const zoneName = cfg.zones.find((z) => z.code === input.zoneCode)?.name;
-  const result = (await quoteWithPlace(input, cfg, { now, allowMissingFlight: isDispatcher(actor) }, ctx.geocoder ?? null, zoneName, true)).result;
+  const result = input.direction === "city" ? (await quoteCity(input, cfg, { now }, ctx.geocoder ?? null, true)).result : (await quoteWithPlace(input, cfg, { now, allowMissingFlight: isDispatcher(actor) }, ctx.geocoder ?? null, zoneName, true)).result;
   if (result.kind === "invalid") {
     throw new ApiError(422, "invalid_journey", "The journey could not be quoted.", result.errors, { vehicleOptions: result.options ?? [] });
   }
@@ -1000,7 +1175,9 @@ function rowsToConfig(op, vc, ap, zn, fr, pol) {
         effectiveTo: eff.to,
         version: f.version,
         active: f.active,
-        isDemo: f.is_demo
+        isDemo: f.is_demo,
+        perKmMinor: f.per_km_minor == null ? null : Number(f.per_km_minor),
+        minTotalMinor: f.min_total_minor == null ? null : Number(f.min_total_minor)
       };
     }),
     policy: { id: pol.id, version: pol.version, label: pol.label, isDemo: pol.is_demo, config: pol.config }

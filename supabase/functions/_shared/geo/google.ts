@@ -2,7 +2,7 @@
 // It finds the exact point of the address the passenger gave, so the booking carries map coordinates
 // (driver map, navigation) and the zone matches where the address really is.
 // Without GOOGLE_MAPS_API_KEY nothing changes: quotes work as before, without coordinates.
-import { computeQuote } from "../domain/quote.ts";
+import { CITY_ROAD_FACTOR, computeQuote, kmBetween } from "../domain/quote.ts";
 import { zoneFor, zonesContaining } from "../domain/geo.ts";
 import type { JourneyInput, OperatorConfig } from "../domain/types.ts";
 
@@ -12,7 +12,11 @@ export interface GeoPlace {
    *  never used silently, only offered as "¿Quisiste decir …?". */
   differs?: boolean;
 }
-export interface Geocoder { find(text: string): Promise<GeoPlace | null> }
+export interface Geocoder {
+  find(text: string): Promise<GeoPlace | null>;
+  /** Road distance and driving time between two points (Google Routes); null if unavailable. */
+  route?(a: { lat: number; lng: number }, b: { lat: number; lng: number }): Promise<{ km: number; min: number } | null>;
+}
 
 // deno-lint-ignore no-explicit-any
 type Any = any;
@@ -35,7 +39,7 @@ export function isPrecise(q: string, top: Any): boolean {
   const isPoi = types.some((t) => POI_TYPES.includes(t));
   if (/\d/.test(q) && !/\by\b|\besquina\b|\s&\s/i.test(q)) {
     if (!hasDoor && !isPoi) return false;
-    const want = (q.match(/\b(\d{1,5})\b/) ?? [])[1];
+    const want = doorOf(q);
     const got = comps.find((c) => (c.types ?? []).includes("street_number"))?.long_name;
     if (hasDoor && want && got && !String(got).split(/\D+/).includes(want) && !isPoi) return false;
     return true;
@@ -45,10 +49,15 @@ export function isPrecise(q: string, top: Any): boolean {
   return isPoi || hasDoor;
 }
 
-/** The house number in what was said ("Gorriti 3944, Palermo" → "3944"), or null. */
+/** The house number in what was said ("Gorriti 3944, Palermo" → "3944"), or null. Argentine addresses put the
+ *  number after the street, and some streets have a number in their name: "Av. 9 de Julio 1000" → "1000",
+ *  "25 de Mayo 300" → "300". Floor and flat ("piso 4 depto B") and postcodes are not the door. */
 export function doorOf(q: string): string | null {
   if (/\by\b|\besquina\b|\s&\s/i.test(q)) return null;
-  return (String(q).match(/\b(\d{1,5})\b/) ?? [])[1] ?? null;
+  const s = String(q).split(/\b(?:piso|p\.|dpto\.?|depto\.?|departamento|timbre|torre|unidad|of\.|oficina|apto\.?|pb)\b/i)[0]
+    .replace(/\b[A-Z]\d{4}[A-Z]{0,3}\b/g, " ");
+  const nums = [...s.matchAll(/\b(\d{1,5})\b(?!\s+de\s)/gi)].map((m) => m[1]);
+  return nums.length ? nums[nums.length - 1] : null;
 }
 
 /** Does Google's address carry that exact house number? ("Gorriti 3944, C1172 CABA" has 3944; "Gorriti 3914" doesn't.) */
@@ -112,7 +121,22 @@ export function googleGeocoder(key: string, fetchImpl: typeof fetch = fetch): Ge
     if (!top || !isPrecise(q, top)) return null;
     return { label: placeLabel("", top.formatted_address), lat: top.geometry.location.lat, lng: top.geometry.location.lng };
   }
+  async function route(a: { lat: number; lng: number }, b: { lat: number; lng: number }) {
+    const r = await fetchImpl("https://routes.googleapis.com/directions/v2:computeRoutes", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-goog-api-key": key, "x-goog-fieldmask": "routes.distanceMeters,routes.duration" },
+      body: JSON.stringify({ origin: { location: { latLng: { latitude: a.lat, longitude: a.lng } } },
+        destination: { location: { latLng: { latitude: b.lat, longitude: b.lng } } }, travelMode: "DRIVE", routingPreference: "TRAFFIC_UNAWARE" }),
+      signal: AbortSignal.timeout(6000),
+    }).catch(() => null);
+    if (r && !r.ok) warn("routes", String(r.status), await r.text().catch(() => ""));
+    const j = r?.ok ? await r.json().catch(() => null) : null;
+    const rt = j?.routes?.[0];
+    if (!rt?.distanceMeters) return null;
+    return { km: rt.distanceMeters / 1000, min: Math.round(parseFloat(String(rt.duration ?? "0")) / 60) };
+  }
   return {
+    route,
     async find(text) {
       const q = String(text ?? "").trim().slice(0, 200);
       if (q.length < 3) return null;
@@ -185,4 +209,41 @@ export async function quoteWithPlace(input: JourneyInput, cfg: OperatorConfig, o
     }
   }
   return { result, found, zoneChangedTo, outsideZones };
+}
+
+/** Streets are longer than a straight line: used when Google Routes isn't available for the key. */
+
+/**
+ * City trip quote: both addresses found on the map, then the road distance between them. An address the map
+ * can't place (or only at another house number) is reported so the caller can be asked again; without a map
+ * key, or if the caller insists, it's a manual quote for the team.
+ */
+export async function quoteCity(input: JourneyInput, cfg: OperatorConfig, opts: Parameters<typeof computeQuote>[2], geo: Geocoder | null,
+  confirmed = false): Promise<PlacedQuote & { dropoffFound: GeoPlace | null; dropoffSuggestion?: string | null }> {
+  if (!geo) return { result: computeQuote(input, cfg, opts), found: null, dropoffFound: null, zoneChangedTo: null, outsideZones: false };
+  const look = (t: string) => (t.trim().length >= 3 ? geo.find(/buenos aires|caba|argentina/i.test(t) ? t : `${t}, Buenos Aires`).catch(() => null) : Promise.resolve(null));
+  // A point the passenger already gave (a shared location 📍) is used as it is; only typed addresses go to the map.
+  const given = (p: JourneyInput["place"] | null | undefined): GeoPlace | null =>
+    p && typeof p.lat === "number" && typeof p.lng === "number" ? { label: String(p.text ?? ""), lat: p.lat, lng: p.lng } as GeoPlace : null;
+  const ga = given(input.place), gb = given(input.dropoff);
+  const [a, b] = await Promise.all([ga ?? look(String(input.place?.text ?? "")), gb ?? look(String(input.dropoff?.text ?? ""))]);
+  const sure = (g: GeoPlace | null) => (g && !g.differs ? g : null);
+  const pa = sure(a), pb = sure(b);
+  if ((!pa || !pb) && !confirmed) {
+    return { result: computeQuote({ ...input, distanceKm: null }, cfg, opts), found: pa, dropoffFound: pb, zoneChangedTo: null, outsideZones: false,
+      suggestion: a?.differs ? a.label : null, dropoffSuggestion: b?.differs ? b.label : null };
+  }
+  let km: number | null = null, min: number | null = null;
+  if (pa && pb) {
+    const r = await geo.route?.(pa, pb).catch(() => null) ?? null;
+    km = r?.km ?? kmBetween(pa, pb) * CITY_ROAD_FACTOR;
+    min = r?.min ?? null;
+  }
+  const result = computeQuote({
+    ...input,
+    place: pa ? { text: pa.label, lat: pa.lat, lng: pa.lng } : input.place,
+    dropoff: pb ? { text: pb.label, lat: pb.lat, lng: pb.lng } : input.dropoff,
+    distanceKm: km, durationMin: min,
+  }, cfg, opts);
+  return { result, found: pa, dropoffFound: pb, zoneChangedTo: null, outsideZones: false };
 }

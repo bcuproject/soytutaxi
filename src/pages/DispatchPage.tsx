@@ -361,7 +361,7 @@ function Schedule({ date, turnaround, rows, drivers, onSelect }: { date: string;
   const block = (r: DispatchRow, top: number) => {
     const s = (new Date(r.agreedPickupAt).getTime() - dayStart) / 3_600_000;
     const w = Math.max(((r.estDurationMin + turnaround) / 60) * HOUR_PX, 96);
-    const dirIcon = r.direction === "from_airport" ? `${r.airport} →` : `→ ${r.airport}`;
+    const dirIcon = r.direction === "city" ? "🏙️" : r.direction === "from_airport" ? `${r.airport} →` : `→ ${r.airport}`;
     return (
       <button key={r.id} onClick={() => onSelect(r)} data-testid={`block-${r.reference}`}
         style={{ left: s * HOUR_PX, width: w, top }}
@@ -480,8 +480,8 @@ function BookingsGrid({ rows, onSelect }: { rows: DispatchRow[]; onSelect: (r: D
               <td className="px-3 py-2.5"><Badge tone={r.state}>{STATE_ES[r.state]}</Badge>
                 {(() => { const bl = boardLabel(r); return bl && r.state === "needs_driver" ? <div className="mt-1"><Badge tone={bl.tone}>{bl.text}</Badge></div> : null; })()}</td>
               <td className="px-3 py-2.5">
-                <span className="font-mono text-xs text-ink-300">{r.direction === "from_airport" ? `${r.airport} → ` : ""}</span>
-                {r.zoneName}
+                <span className="font-mono text-xs text-ink-300">{r.direction === "from_airport" ? `${r.airport} → ` : r.direction === "city" ? "🏙️ " : ""}</span>
+                {r.zoneName ?? (r.direction === "city" ? "Ciudad" : "")}
                 <span className="font-mono text-xs text-ink-300">{r.direction === "to_airport" ? ` → ${r.airport}` : ""}</span>
               </td>
               <td className="px-3 py-2.5 font-mono text-xs">{r.flightDesignator ?? (r.flightExceptionReason ? <Badge tone="warn">excepción</Badge> : "—")}</td>

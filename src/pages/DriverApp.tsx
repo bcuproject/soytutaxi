@@ -1,5 +1,6 @@
 // Driver app (installable web app). Spanish-first, built for a phone in a dashboard mount.
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { routeLabel } from "@shared/domain/route.ts";
 // The map engine is big: load it only when the driver screen shows.
 const TripMap = lazy(() => import("../components/TripMap").then((m) => ({ default: m.TripMap })));
 const WorkMap = lazy(() => import("../components/WorkMap").then((m) => ({ default: m.WorkMap })));
@@ -174,9 +175,9 @@ function Driver({ onSignOut }: { onSignOut: () => void }) {
   const current = jobs.find(active);
   const money = (minor: number, cur: string) => formatMoney(minor, cur, "es-AR").replace(/,00$/, "");
   const workPins = [
-    ...offers.map((o) => ({ id: `offer-${o.id}`, kind: "offer" as const, pickup: o.direction === "from_airport" ? o.airport : o.zone ?? "",
+    ...offers.map((o) => ({ id: `offer-${o.id}`, kind: "offer" as const, pickup: o.direction === "from_airport" ? o.airport : o.zone ?? (o.direction === "city" ? "🏙️" : ""),
       time: fmtTime(o.pickupAt), price: money(o.earningsMinor, o.currency).replace(/^[A-Z]{3}\s?/, "$") })),
-    ...(jobBoard?.jobs ?? []).map((b) => ({ id: `board-${b.bookingId}`, kind: "board" as const, pickup: b.direction === "from_airport" ? b.airport : b.zone ?? "",
+    ...(jobBoard?.jobs ?? []).map((b) => ({ id: `board-${b.bookingId}`, kind: "board" as const, pickup: b.direction === "from_airport" ? b.airport : b.zone ?? (b.direction === "city" ? "🏙️" : ""),
       time: fmtTime(b.pickupAt), price: money(b.earningsMinor, b.currency).replace(/^[A-Z]{3}\s?/, "$") })),
   ].filter((p) => p.pickup);
   const pickWork = (id: string) => {
@@ -263,7 +264,7 @@ function Driver({ onSignOut }: { onSignOut: () => void }) {
                       <div className="text-2xl font-extrabold tabular-nums">{fmtTime(b.pickupAt)}</div>
                       <div className="text-xl font-extrabold text-cab-400">{money(b.earningsMinor, b.currency)}</div>
                     </div>
-                    <div className="mt-1 text-lg font-bold leading-snug">{b.direction === "from_airport" ? `${b.airport} → ${b.zone}` : `${b.zone} → ${b.airport}`}</div>
+                    <div className="mt-1 text-lg font-bold leading-snug">{routeLabel(b)}</div>
                     <div className="mt-2 flex items-center justify-between gap-3">
                       <div className="text-sm text-ink-200">👤 {b.passengers} · 🧳 {b.largeBags} · ~{b.estDurationMin} min{b.flight ? ` · ✈️ ${b.flight}` : ""}</div>
                       <Button className="shrink-0 px-5 py-2.5 text-base font-extrabold" disabled={busy || full} data-testid="claim"
@@ -300,7 +301,7 @@ function Driver({ onSignOut }: { onSignOut: () => void }) {
                     </div>
                   </div>
                   <div className="mt-3 text-lg font-bold">
-                    {o.direction === "from_airport" ? `${o.airport} → ${o.zone}` : `${o.zone} → ${o.airport}`}{o.flight ? <span className="font-semibold text-ink-200"> · ✈️ {o.flight}</span> : ""}
+                    {routeLabel(o)}{o.flight ? <span className="font-semibold text-ink-200"> · ✈️ {o.flight}</span> : ""}
                   </div>
                   <div className="text-sm text-ink-200">👤 {o.passengers} · 🧳 {o.largeBags} · 🎒 {o.carryOn} · ~{o.estDurationMin} min</div>
                   <div className="mt-4 grid grid-cols-2 gap-2 [&_button]:py-4 [&_button]:text-base [&_button]:font-extrabold">

@@ -38,7 +38,7 @@ export async function board(db: FlightCacheDb, provider: FlightProvider | null, 
 }
 
 export interface DriverFlightJob {
-  reference: string; direction: "from_airport" | "to_airport"; airport: string; flight: string | null;
+  reference: string; direction: "from_airport" | "to_airport" | "city"; airport: string; flight: string | null;
   flightDate: string | null; pickupAt: string; state: string;
 }
 

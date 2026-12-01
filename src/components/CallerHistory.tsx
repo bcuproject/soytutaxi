@@ -1,4 +1,5 @@
 import { Badge } from "./ui";
+import { routeLabel } from "@shared/domain/route.ts";
 import type { DispatchRow, PastCall, WaCall } from "../lib/backend";
 import { fmtDateTime } from "../lib/format";
 
@@ -23,7 +24,7 @@ export function CallerHistory({ h, onClose }: { h: CallerHistoryData; onClose?: 
             <li key={r.id} className="flex flex-wrap gap-3 py-1.5">
               <span className="font-mono font-semibold">{r.reference}</span>
               <span className="tabular-nums text-ink-300">{fmtDateTime(r.agreedPickupAt)}</span>
-              <span>{r.direction === "from_airport" ? `${r.airport} → ${r.zoneName ?? ""}` : `${r.zoneName ?? ""} → ${r.airport}`}</span>
+              <span>{routeLabel({ ...r, zone: r.zoneName })}</span>
               <Badge tone={r.state}>{STATE[r.state] ?? r.state}</Badge>
             </li>
           ))}

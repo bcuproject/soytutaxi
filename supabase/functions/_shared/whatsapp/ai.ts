@@ -6,10 +6,20 @@
 import type { Locale } from "../domain/types.ts";
 
 export interface AiFields {
-  direction?: "from_airport" | "to_airport" | null;
+  direction?: "from_airport" | "to_airport" | "city" | null;
   airport?: "EZE" | "AEP" | null;
   zone?: string | null;           // zone code from the provided list
   address?: string | null;        // street + number or hotel/building name, as written
+  address_quote?: string | null;  // the exact words of the message the address came from
+  dropoff?: string | null;        // city trips: where to
+  dropoff_quote?: string | null;
+  asap?: boolean | null;
+  wheelchair?: boolean | null;
+  wheelchair_folding?: boolean | null;
+  wheelchair_transfer?: boolean | null;
+  child_seat?: boolean | null;
+  vehicles?: number | null;
+  split?: number[] | null;
   date?: string | null;           // YYYY-MM-DD
   time?: string | null;           // HH:mm 24h, local
   flight?: string | null;
@@ -60,11 +70,14 @@ export function makeExtractor(cfg: AiConfig, fetchImpl: typeof fetch = fetch): E
   return {
     async extract(text, ctx) {
       const system = [
-        "You extract airport-transfer booking details for a transfer service in Buenos Aires from one WhatsApp message.",
+        "You extract booking details for a taxi/transfer service in Buenos Aires from one WhatsApp message (Rioplatense Spanish, often with typos, or English).",
         `Today is ${ctx.weekday} ${ctx.today} (America/Argentina/Buenos_Aires). The bot is currently asking for: ${ctx.awaiting}.`,
-        "Airports: EZE (Ezeiza) and AEP (Aeroparque Jorge Newbery). direction is from_airport when the passenger lands/arrives and needs a ride into the city, to_airport when they are going to catch a flight.",
+        "Airports: EZE (Ezeiza) and AEP (Aeroparque Jorge Newbery). direction is from_airport when the passenger lands/arrives and needs a ride into the city, to_airport when they are going to catch a flight, city when both places are in the city (no airport).",
         `City zones (use the code): ${ctx.zones.map((z) => `${z.code}=${z.name}`).join(", ")}.`,
-        "Return ONLY a JSON object with keys: direction, airport, zone, address, date (YYYY-MM-DD), time (HH:mm 24h), flight, passengers, large_bags, carry_on, language (es|en), wants_staff.",
+        "Return ONLY a JSON object with keys: direction, airport, zone, address, address_quote, dropoff, dropoff_quote, date (YYYY-MM-DD), time (HH:mm 24h), flight, passengers, large_bags, carry_on, asap, wheelchair, wheelchair_folding, wheelchair_transfer, child_seat, vehicles, split, language (es|en), wants_staff.",
+        "address is the pickup (or the city end of an airport trip); dropoff is where a city trip goes. address_quote / dropoff_quote must be the EXACT words copied from the message that name that place (keep the house number as written).",
+        "If the passenger corrects themselves (perdón, me equivoqué, mejor…), use the corrected value only.",
+        "asap is true for 'ahora', 'ya mismo', 'lo antes posible'. wheelchair is true if someone uses a wheelchair (wheelchair_folding: is it folding; wheelchair_transfer: can they move to the car seat). child_seat is true for sillita / baby or child seat. vehicles is how many cars they want (only if more than 1); split is how many people go in each car, e.g. [4,3]. A backpack (mochila) is carry_on. A baby counts as a passenger.",
         "Use null for anything not stated. Never guess or invent values. Resolve relative dates (mañana, tomorrow, el viernes) against today. For arrivals, time is the flight's scheduled landing time.",
         "address is the street and number or hotel/building name exactly as written (not the zone).",
       ].join("\n");

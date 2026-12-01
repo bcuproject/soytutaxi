@@ -76,6 +76,7 @@ export default function BookingPage({ staff = false, embedded = false, prefill, 
   const [airport, setAirport] = useState("EZE");
   const [zoneCode, setZoneCode] = useState(hotel?.zoneCode ?? "");
   const [placeText, setPlaceText] = useState(hotel ? [hotel.name, hotel.address].filter(Boolean).join(", ") : "");
+  const [dropoffText, setDropoffText] = useState("");
   // to-airport: departure flight → suggested pickup time
   const [depFlight, setDepFlight] = useState("");
   const [depTime, setDepTime] = useState("");
@@ -119,6 +120,7 @@ export default function BookingPage({ staff = false, embedded = false, prefill, 
   useEffect(() => { const i = setInterval(() => setNowTick(Date.now()), 15_000); return () => clearInterval(i); }, []);
   const leadH = Math.round((cfg?.policy.leadTimeMinutes ?? 180) / 60);
   const from = direction === "from_airport";
+  const city = direction === "city";
   const expired = (quote ? new Date(quote.expiresAt).getTime() <= nowTick : false) || (rQuote ? new Date(rQuote.expiresAt).getTime() <= nowTick : false);
   const rDirection: Direction = from ? "to_airport" : "from_airport";
   const rFrom = rDirection === "from_airport";
@@ -127,12 +129,13 @@ export default function BookingPage({ staff = false, embedded = false, prefill, 
     setBusy(true); setErrs({}); setGeneral(null);
     try {
       const q = await backend.api<QuoteResponse>("POST", "/quotes", {
-        direction, airport, zoneCode, place: { text: placeText }, date, time,
+        direction, airport: city ? "" : airport, zoneCode: city ? "" : zoneCode, place: { text: placeText },
+        ...(city ? { dropoff: { text: dropoffText } } : {}), date, time,
         flightDesignator: from ? flight : null, passengers, largeBags, carryOn, vehicleClass, locale,
         ...(staff && source ? { source } : {}),
       }, await authHeaders());
       let rq: QuoteResponse | null = null;
-      if (wantReturn) {
+      if (wantReturn && !city) {
         try {
           rq = await backend.api<QuoteResponse>("POST", "/quotes", {
             direction: rDirection, airport, zoneCode, place: { text: placeText }, date: rDate, time: rTime,
@@ -401,17 +404,27 @@ export default function BookingPage({ staff = false, embedded = false, prefill, 
 
       {hotel && <p className="mt-6 rounded-2xl border border-cab-500/40 bg-cab-500/10 px-4 py-3 text-sm text-cab-100" data-testid="hotel-banner">🏨 {t("hotel.banner", { name: hotel.name })}</p>}
       <form onSubmit={(e) => { e.preventDefault(); requestQuote(); }} className="mt-8 rounded-3xl border border-ink-700 bg-ink-900/60 p-5 sm:p-7" noValidate>
-        <div className="grid grid-cols-2 gap-1 rounded-xl bg-ink-800 p-1" role="tablist">
-          {(["from_airport", "to_airport"] as Direction[]).map((d) => (
+        <div className="grid grid-cols-3 gap-1 rounded-xl bg-ink-800 p-1" role="tablist">
+          {(["from_airport", "to_airport", "city"] as Direction[]).map((d) => (
             <button key={d} type="button" role="tab" aria-selected={direction === d} onClick={() => setDirection(d)}
               className={cx("rounded-lg py-2.5 text-sm font-semibold transition", direction === d ? "bg-cab-500 text-ink-950" : "text-ink-300 hover:text-white")}>
-              {t(d === "from_airport" ? "form.direction.from" : "form.direction.to")}
+              {t(d === "from_airport" ? "form.direction.from" : d === "to_airport" ? "form.direction.to" : "form.direction.city")}
             </button>
           ))}
         </div>
 
         <div className="mt-6 grid gap-5">
-          <div>
+          {city && (
+            <div className="grid gap-5 sm:grid-cols-2" data-testid="city-fields">
+              <Field label={t("form.city.pickup")} hint={t("form.address.hint")} error={errs["place.text"] ?? errs["place.coordinates"]}>
+                <Input value={placeText} onChange={(e) => setPlaceText(e.target.value)} invalid={!!errs["place.text"]} autoComplete="street-address" data-testid="city-pickup" />
+              </Field>
+              <Field label={t("form.city.dropoff")} hint={t("form.city.hint")} error={errs["dropoff.text"] ?? errs["dropoff.coordinates"]}>
+                <Input value={dropoffText} onChange={(e) => setDropoffText(e.target.value)} invalid={!!errs["dropoff.text"]} data-testid="city-dropoff" />
+              </Field>
+            </div>
+          )}
+          {!city && <div>
             <span className="mb-1.5 block text-xs font-medium uppercase tracking-wide text-ink-300">{t("form.airport")}</span>
             <div className="grid grid-cols-2 gap-3">
               {cfg.airports.map((a) => (
@@ -422,9 +435,9 @@ export default function BookingPage({ staff = false, embedded = false, prefill, 
                 </button>
               ))}
             </div>
-          </div>
+          </div>}
 
-          <div className="grid gap-5 sm:grid-cols-[1fr_1.4fr]">
+          {!city && <div className="grid gap-5 sm:grid-cols-[1fr_1.4fr]">
             <Field label={t("form.zone")} error={errs.zoneCode}>
               <Select value={zoneCode} onChange={(e) => setZoneCode(e.target.value)} invalid={!!errs.zoneCode} disabled={!!hotel?.zoneCode} data-testid="zone">
                 <option value="">{t("form.zone.placeholder")}</option>
@@ -434,13 +447,13 @@ export default function BookingPage({ staff = false, embedded = false, prefill, 
             <Field label={t(from ? "form.address.from" : "form.address.to")} hint={t("form.address.hint")} error={errs["place.text"] ?? errs["place.coordinates"]}>
               <Input value={placeText} onChange={(e) => setPlaceText(e.target.value)} invalid={!!errs["place.text"]} autoComplete="street-address" readOnly={!!hotel} data-testid="address" />
             </Field>
-          </div>
+          </div>}
 
           <div className={cx("grid gap-5", from ? "sm:grid-cols-3" : "sm:grid-cols-2")}>
-            <Field label={t(from ? "form.date.from" : "form.date.to")} error={errs.date}>
+            <Field label={t(city ? "form.date.city" : from ? "form.date.from" : "form.date.to")} error={errs.date}>
               <Input type="date" value={date} min={utcToLocalDate(new Date())} onChange={(e) => setDate(e.target.value)} invalid={!!errs.date} />
             </Field>
-            <Field label={t(from ? "form.time.from" : "form.time.to")} error={errs.time}>
+            <Field label={t(city ? "form.time.city" : from ? "form.time.from" : "form.time.to")} error={errs.time}>
               <Input type="time" value={time} onChange={(e) => setTime(e.target.value)} invalid={!!errs.time} />
             </Field>
             {from && (
@@ -451,7 +464,7 @@ export default function BookingPage({ staff = false, embedded = false, prefill, 
           </div>
           {from && <p className="-mt-3 text-xs text-ink-400">{t("form.flight.hint")}</p>}
           {date && <p className="-mt-2 text-xs text-ink-400">{fmtLocalDate(date, locale)}</p>}
-          {!from && (
+          {!from && !city && (
             <div className="rounded-2xl border border-sky-500/30 bg-sky-500/5 p-4" data-testid="departure-box">
               <p className="text-sm font-semibold text-white">✈️ {t("dep.title")}</p>
               <p className="mb-3 text-xs text-ink-400">{t("dep.hint")}</p>
@@ -495,7 +508,7 @@ export default function BookingPage({ staff = false, embedded = false, prefill, 
           </div>
         </div>
 
-        <div className="mt-6 rounded-2xl border border-ink-700 p-4" data-testid="return-box">
+        {!city && <div className="mt-6 rounded-2xl border border-ink-700 p-4" data-testid="return-box">
           <label className="flex cursor-pointer items-start gap-3">
             <input type="checkbox" className="mt-1 h-4 w-4 accent-[#f5c400]" checked={wantReturn} onChange={(e) => { setWantReturn(e.target.checked); setRQuote(null); }} data-testid="return-add" />
             <span><span className="block text-sm font-semibold">↩︎ {t("ret.add")}</span><span className="block text-xs text-ink-400">{t("ret.addHint")}</span></span>
@@ -540,7 +553,7 @@ export default function BookingPage({ staff = false, embedded = false, prefill, 
               <button type="button" className="justify-self-start text-xs text-ink-400 hover:text-white" onClick={() => { setWantReturn(false); setRQuote(null); }}>{t("ret.remove")}</button>
             </div>
           )}
-        </div>
+        </div>}
 
         {general && <p role="alert" className="mt-5 rounded-xl bg-red-500/10 px-4 py-3 text-sm text-red-300">{general}</p>}
         <Button type="submit" className="mt-7 w-full text-base" disabled={busy} data-testid="get-quote">{busy ? "…" : t("form.submit")}</Button>
@@ -558,6 +571,7 @@ export function TripSummary({ j, t, locale, vehicle }: { j: NormalizedJourney; t
       <div className={row}><dt className="text-ink-400">{t("summary.from")}</dt><dd>{j.pickup.label}</dd></div>
       <div className={row}><dt className="text-ink-400">{t("summary.to")}</dt><dd>{j.dropoff.label}</dd></div>
       <div className={row}><dt className="text-ink-400">{t("summary.when")}</dt><dd className="first-letter:uppercase">{fmtLocalDate(j.pickupLocalDate, locale)} · {fmtTime(j.pickupAt, locale)}</dd></div>
+      {j.distanceKm ? <div className={row}><dt className="text-ink-400">{t("summary.distance")}</dt><dd>{j.distanceKm.toFixed(1)} km</dd></div> : null}
       {j.flight && <div className={row}><dt className="text-ink-400">{t("summary.flight")}</dt><dd className="font-mono">{j.flight.designator} · {j.flight.scheduledArrivalLocal}</dd></div>}
       <div className={row}><dt className="text-ink-400">{t("quote.vehicle")}</dt><dd>{vehicle ? `${vehicle} · ` : ""}{t("summary.people", { n: j.passengers, l: j.largeBags, c: j.carryOn })}</dd></div>
     </dl>
