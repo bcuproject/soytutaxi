@@ -37,6 +37,7 @@ export interface CallEvent {
   profileName?: string;
   event: "connect" | "terminate";
   sdp?: string;               // WebRTC offer on connect
+  answerSdp?: string;         // WebRTC answer: a business-initiated call (Sofía ringing staff) was picked up
   status?: string;            // COMPLETED | FAILED on terminate
   duration?: number;          // seconds, only if answered
   error?: string;
@@ -56,7 +57,9 @@ export type Outbound =
   | { type: "template"; name: string; language: string; params: string[]; buttonPayloads?: string[] }
   /** One button that opens a web page (WhatsApp "call to action URL"). */
   | { type: "cta"; text: string; button: string; url: string; footer?: string }
-  | { type: "flow"; text: string; flowId: string; cta: string; token: string; screen: string; data: Record<string, unknown>; footer?: string };
+  | { type: "flow"; text: string; flowId: string; cta: string; token: string; screen: string; data: Record<string, unknown>; footer?: string }
+  /** WhatsApp asks the person to allow this business number to call them (needed before ringing them). */
+  | { type: "call_permission"; text: string };
 
 const enc = new TextEncoder();
 
@@ -127,6 +130,7 @@ export function parseWebhook(body: Any): ParsedWebhook {
         out.calls.push({
           id: String(c.id), from, profileName: names.get(from) || undefined, event: c.event,
           sdp: c.event === "connect" && c.session?.sdp_type === "offer" ? String(c.session.sdp ?? "") : undefined,
+          answerSdp: c.event === "connect" && c.session?.sdp_type === "answer" ? String(c.session.sdp ?? "") : undefined,
           status: c.status ? String(c.status) : undefined,
           duration: Number.isFinite(Number(c.duration)) ? Number(c.duration) : undefined,
           error: c.errors?.[0] ? `${c.errors[0].code}: ${c.errors[0].message ?? c.errors[0].title ?? ""}`.slice(0, 300) : undefined,
@@ -153,6 +157,9 @@ export function toGraphPayload(to: string, m: Outbound): Record<string, unknown>
   switch (m.type) {
     case "text":
       return { ...base, type: "text", text: { body: cut(m.text, 4096), preview_url: !!m.previewUrl } };
+    case "call_permission":
+      return { ...base, type: "interactive", interactive: { type: "call_permission_request", body: { text: cut(m.text, 1024) },
+        action: { name: "call_permission_request" } } };
     case "buttons":
       return {
         ...base, type: "interactive",
@@ -218,6 +225,7 @@ export function toGraphPayload(to: string, m: Outbound): Record<string, unknown>
 export function previewOf(m: Outbound): string {
   switch (m.type) {
     case "text": return m.text;
+    case "call_permission": return `📞 ${m.text}\n[Permitir llamadas]`;
     case "buttons": return `${m.headerImage ? "🖼️ " : ""}${m.text}${m.footer ? `\n${m.footer}` : ""}\n[${m.buttons.map((b) => b.title).join("] [")}]`;
     case "flow": return `${m.text}\n[📅 ${m.cta}]`;
     case "list": return `${m.text}\n▸ ${m.button}: ${m.rows.map((r) => r.title).join(" · ")}`;

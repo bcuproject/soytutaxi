@@ -49,6 +49,11 @@ export const TOOLS: ToolDef[] = [
     description: "Cancel one of the caller's bookings. First with confirm=\"false\" to get the terms, read them, and only after a clear yes call again with confirm=\"true\".",
     params: { reference: S('Booking reference, e.g. "STT-AB12CD".'), confirm: S('"false" = only the terms; "true" = cancel now.', ["true", "false"]), language: LANG },
     required: ["reference", "confirm", "language"] },
+  { name: "stt_change_booking", action: "change",
+    description: "Change one of the caller's bookings (day, time, address, passengers, bags, flight or vehicle), keeping its reference. First call stt_get_quote with ALL the trip details (the changed ones and the ones that stay the same), then call this with confirm=\"false\" to get the before/after, read it to the caller, and only after a clear yes call again with confirm=\"true\" and the same quote_id.",
+    params: { reference: S('Booking reference, e.g. "STT-AB12CD" (from stt_my_bookings).'), quote_id: S("quoteId from stt_get_quote for the new trip."),
+      confirm: S('"false" = only show before/after; "true" = change it now.', ["true", "false"]), language: LANG },
+    required: ["reference", "quote_id", "confirm", "language"] },
   { name: "stt_leave_note", action: "note",
     description: "Leave a note for the SoyTuTaxi team (changes, complaints, special requests, wants a person to call back).",
     params: { note: S("One-line summary of what the caller needs."), callback: S('"true" if a person should contact them on WhatsApp.', ["true", "false"]) },
@@ -89,6 +94,7 @@ export function fishArgs(action: string, raw: Record<string, unknown>): Record<s
       addressConfirmed: b("address_confirmed") };
     case "book": return { quoteId: s("quote_id"), name: s("name"), paymentMode: s("payment_mode"), notes: s("notes") };
     case "cancel": return { reference: s("reference"), confirm: b("confirm") };
+    case "change": return { reference: s("reference"), quoteId: s("quote_id"), confirm: b("confirm") };
     case "note": return { note: s("note"), callback: b("callback") };
     case "transfer": return { reason: s("reason") };
     case "flight": return { flight: s("flight"), date: s("date") };
@@ -110,8 +116,8 @@ export function agentConfig(src: Any, toolIds: string[]) {
   delete conv.outbound; delete conv.keypad_menu; delete conv.keypad_input;
   return clean({
     prompt: {
-      system_prompt: "You are Sofía, the phone assistant of SoyTuTaxi, an airport transfer company in Buenos Aires. (Replaced on every call.)",
-      first_message_mode: "fixed", first_message: "¡Hola! SoyTuTaxi, traslados al aeropuerto. Soy Sofía, ¿en qué te ayudo?",
+      system_prompt: "You are Sofía, the phone assistant of an airport transfer service in Buenos Aires. (Replaced on every call.)",
+      first_message_mode: "fixed", first_message: "¡Hola! Traslados al aeropuerto, soy Sofía. ¿En qué te ayudo?",
       first_message_start: "agent_first", first_message_interruptible: true,
     },
     voice: src?.voice ?? { voice_id: "clara", speaking_language: "es" },
@@ -173,6 +179,12 @@ export async function setupFishAgent(opts: { key: string; toolUrl: string; exist
   const config = agentConfig(src, toolIds);
   let created = false;
   if (agentId) {
+    // Refreshing our own agent: keep what was tuned on it in the Fish console (speech-recognition keywords for
+    // street names, the protected greeting against echo) instead of resetting them to the source agent's.
+    const mineRaw = await api("GET", `/v1/agent/agents/${agentId}/config`).catch(() => null);
+    const mine = mineRaw?.config ?? mineRaw;
+    if (mine?.asr) config.asr = mine.asr;
+    if (mine?.prompt && typeof mine.prompt.first_message_interruptible === "boolean") config.prompt.first_message_interruptible = mine.prompt.first_message_interruptible;
     await api("PATCH", `/v1/agent/agents/${agentId}/config`, config);
   } else {
     const a = await api("POST", "/v1/agent/agents", { name: AGENT_NAME, description: "SoyTuTaxi WhatsApp calls (Sofía). Voice copied from the BA agent.", config });

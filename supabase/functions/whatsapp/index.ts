@@ -143,10 +143,39 @@ const waDb: WaDb = {
     const { data, error } = await db.from("wa_calls").select("*").eq("provider_call_id", id).maybeSingle();
     if (error) throw new Error(error.message);
     return data ? { operatorId: data.operator_id, providerCallId: data.provider_call_id, phone: data.phone_e164, waId: data.wa_id, name: data.caller_name,
-      status: data.status, handledBy: data.handled_by, endedAt: data.ended_at, conversationId: data.conversation_id } : null;
+      status: data.status, handledBy: data.handled_by, endedAt: data.ended_at, conversationId: data.conversation_id, botRoom: data.bot_room ?? null } : null;
   },
   callNote: async (id, note, callback) => { await rpc("wa_call_bot_note", { p_call_id: id, p_note: note, p_callback: callback }); },
 };
+
+// ------------------------------------------------------------------------------------------------------------
+// Transfers ring the on-call person's WhatsApp (setting "transfer.whatsapp" = their number; "off" or absent = only
+// the Central screen). Business-initiated calls need the person's permission: if Meta refuses for that reason, they
+// get WhatsApp's "allow calls" request (Meta allows 1 a day), and the caller gets Sofía's "nobody could answer".
+async function ringStaff(call: VoiceCall): Promise<{ ok: boolean; reason?: string }> {
+  const to = (RT.templates["transfer.whatsapp"]?.name ?? "").replace(/\D/g, "");
+  if (!to || RT.templates["transfer.whatsapp"]?.language === "off") return { ok: false, reason: "not_set" };
+  if (!call.botRoom) return { ok: false, reason: "no_room" };
+  const bot = configured() && sec("LIVEKIT_URL") && sec("LIVEKIT_API_KEY") && sec("LIVEKIT_API_SECRET")
+    ? liveKitVoiceBot({ url: sec("LIVEKIT_URL"), apiKey: sec("LIVEKIT_API_KEY"), apiSecret: sec("LIVEKIT_API_SECRET"), phoneNumberId: RT.phoneId, waToken: sec("WHATSAPP_ACCESS_TOKEN") })
+    : null;
+  if (!bot?.dial) return { ok: false, reason: "voice_not_configured" };
+  try {
+    const id = await bot.dial({ room: call.botRoom, to, identity: `desk-wa-${to}`, name: "Central", ringSeconds: 40 });
+    log({ level: "info", where: "transfer", rang: to.slice(-4), staffCall: id });
+    return { ok: true };
+  } catch (e) {
+    const msg = String((e as Error)?.message ?? e);
+    log({ level: "warn", where: "transfer", rang: to.slice(-4), error: msg.slice(0, 300) });
+    if (/permission|138006|138013|not.?allowed/i.test(msg)) {
+      await sender.send(to, { type: "call_permission",
+        text: "Para pasarte las llamadas de los clientes cuando piden hablar con una persona, permití que este número te llame por WhatsApp." })
+        .catch((err: Error) => log({ level: "warn", where: "transfer", permissionRequest: String(err?.message ?? err).slice(0, 200) }));
+      return { ok: false, reason: "needs_permission" };
+    }
+    return { ok: false, reason: "dial_failed" };
+  }
+}
 
 const DESK_ROLES = ["admin", "dispatcher", "agent"];
 async function staffOf(userId: string, operatorId: string) {
@@ -281,7 +310,10 @@ Deno.serve(async (req) => {
       bookingsForPhone: (phone) => waDb.bookingsForPhone(cfg.operatorId, phone),
       note: (id, note, cb) => waDb.callNote(id, note, cb),
       cancel: (phone, ref, ok) => waDb.passengerCancel!(cfg.operatorId, phone, ref, ok, "voice"),
+      change: (phone, ref, quoteId, hash, ok) => rpc("wa_passenger_change", { p_operator: cfg.operatorId, p_phone: phone, p_reference: ref,
+        p_quote: quoteId, p_session_hash: hash, p_confirm: ok, p_via: "voice" }),
       transfer: (id, reason) => waDb.callTransferRequest!(id, reason),
+      ringStaff: (call) => ringStaff(call),
       transferFailed: (id) => waDb.callTransferFailed!(id),
       customerContext: (phone) => waDb.customerContext!(cfg.operatorId, phone),
       saveTranscript: (id, t) => waDb.callTranscript!(id, t),

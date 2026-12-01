@@ -63,3 +63,11 @@ describe("Sofía on a Fish agent", () => {
     expect(calls).toContain("PATCH /v1/agent/agents/agentsoytutaxi0001/config");
   });
 });
+
+it("Sofía on Fish can change a booking: tool listed, arguments mapped (01/12)", async () => {
+  const { TOOLS: tools, fishArgs: map } = await import("@shared/whatsapp/fishAgent.ts");
+  const t = tools.find((x) => x.name === "stt_change_booking");
+  expect(t).toMatchObject({ action: "change", required: ["reference", "quote_id", "confirm", "language"] });
+  expect(map("change", { reference: " STT-3YTEAR ", quote_id: "q-1", confirm: "true" })).toEqual({ reference: "STT-3YTEAR", quoteId: "q-1", confirm: true });
+  expect(map("change", { reference: "STT-3YTEAR", quote_id: "q-1", confirm: "false" })).toMatchObject({ confirm: false });
+});

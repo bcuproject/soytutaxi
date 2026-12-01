@@ -47,6 +47,10 @@ export interface VoiceBot {
   /** Hand Meta's WebRTC offer to LiveKit's WhatsApp connector, which answers and dispatches the agent. */
   accept(a: { callId: string; sdp: string; room: string; callerPhone: string; attributes: Record<string, string> }): Promise<void>;
   disconnect(callId: string): Promise<void>;
+  /** Ring a WhatsApp user from the business number into an existing room (business-initiated call). Returns Meta's call id. */
+  dial?(a: { room: string; to: string; identity: string; name: string; ringSeconds: number }): Promise<string | null>;
+  /** The person picked up: hand Meta's WebRTC answer to LiveKit. */
+  connect?(callId: string, sdp: string): Promise<void>;
 }
 
 export const VOICE_AGENT_NAME = "bcu-taxi";        // the BCU server's LiveKit worker; it routes on bcu_assistant
@@ -79,6 +83,17 @@ export function liveKitVoiceBot(cfg: { url: string; apiKey: string; apiSecret: s
     async disconnect(callId) {
       await call("DisconnectWhatsAppCall", { whatsapp_call_id: callId, whatsapp_api_key: cfg.waToken });
     },
+    async dial(a) {
+      const r = await call("DialWhatsAppCall", {
+        whatsapp_phone_number_id: cfg.phoneNumberId, whatsapp_to_phone_number: a.to.replace(/\D/g, ""), whatsapp_api_key: cfg.waToken,
+        whatsapp_cloud_api_version: "23.0", room_name: a.room, participant_identity: a.identity, participant_name: a.name,
+        ringing_timeout: `${a.ringSeconds}s`,
+      });
+      return r?.whatsapp_call_id ?? r?.whatsappCallId ?? null;
+    },
+    async connect(callId, sdp) {
+      await call("ConnectWhatsAppCall", { whatsapp_call_id: callId, sdp: { type: "answer", sdp } });
+    },
   };
 }
 
@@ -86,6 +101,8 @@ export function liveKitVoiceBot(cfg: { url: string; apiKey: string; apiSecret: s
 export interface VoiceCall {
   operatorId: string; providerCallId: string; phone: string; waId: string; name: string | null;
   status: string; handledBy: string; endedAt: string | null; conversationId: string | null;
+  /** LiveKit room of a bot-handled call (where a person can be added). */
+  botRoom?: string | null;
 }
 
 export interface VoiceDeps {
@@ -104,8 +121,12 @@ export interface VoiceDeps {
   note(providerCallId: string, note: string, callback: boolean): Promise<void>;
   /** Cancellation for the caller's own number; confirm=false returns the terms only. */
   cancel?(phone: string, reference: string, confirm: boolean): Promise<CancelTerms & { cancelled?: boolean }>;
+  /** Change one of the caller's bookings to a newly priced quote (same reference); confirm=false only checks. */
+  change?(phone: string, reference: string, quoteId: string, sessionHash: string, confirm: boolean): Promise<ChangeResult>;
   /** Ask the Central for a person (a desk agent joins the LiveKit room). */
   transfer?(providerCallId: string, reason: string): Promise<{ ok: boolean }>;
+  /** Also ring the on-call person's WhatsApp into this call (they join as "desk-…", so Sofía steps out when they answer). */
+  ringStaff?(call: VoiceCall, reason: string): Promise<{ ok: boolean; reason?: string }>;
   /** Memory: what we know about this number (bookings, WhatsApp, previous calls), and saving this call's transcript. */
   customerContext?(phone: string): Promise<CustomerContext | null>;
   saveTranscript?(providerCallId: string, transcript: string): Promise<void>;
@@ -117,6 +138,12 @@ export interface VoiceDeps {
 }
 
 export type VoiceResult = { status: number; body: Record<string, unknown> };
+
+export interface ChangeResult {
+  reference: string; allowed?: boolean; changed?: boolean; bookingId?: string; driverAssigned: boolean; paid: boolean;
+  old: { pickupAt: string; amountMinor: number | null; currency: string | null };
+  new: { pickupAt: string; amountMinor: number | null; currency: string | null };
+}
 
 const PAY_ES: Record<PaymentMode, [string, string]> = {
   prepaid: ["pago online con link", "online payment link"],
@@ -175,7 +202,9 @@ export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>)
       return { status: 200, body: {
         ...operatorFacts(cfg, deps.now),
         callerName: call.name, callerPhoneLast4: call.phone.slice(-4),
-        upcomingBookings: bookings.map((b) => ({ reference: b.reference, spoken: spellReference(b.reference), state: b.state,
+        // Only bookings still ahead and active: old test bookings stuck in "finding a driver" aren't "upcoming".
+        upcomingBookings: bookings.filter((b) => ["requested", "needs_driver", "held", "confirmed"].includes(b.state)
+          && new Date(b.pickupAt).getTime() > deps.now.getTime() - 30 * 60_000).map((b) => ({ reference: b.reference, spoken: spellReference(b.reference), state: b.state,
           pickup: when(b.pickupAt, cfg.timezone, "es-AR"), route: b.direction === "from_airport" ? `${b.airport} → ${b.zone ?? ""}` : `${b.zone ?? ""} → ${b.airport}` })),
         customer: customerFacts(memory, cfg, "es-AR"),
       } };
@@ -212,8 +241,11 @@ export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>)
       const r = placed.result;
       if (r.kind === "invalid") {
         return { status: 200, body: { ok: false, problems: r.errors.map((e) => `${e.field}: ${(PROBLEM[e.code] ?? [e.code, e.code])[lang === "en" ? 1 : 0]}`),
-          hint: L(`Recordá: mínimo ${Math.round(pc.lead_time_minutes / 60)} h de anticipación y hasta ${pc.max_advance_days} días.`,
-                  `Remember: at least ${Math.round(pc.lead_time_minutes / 60)} h notice and up to ${pc.max_advance_days} days ahead.`) } };
+          hint: pc.lead_time_minutes > 0
+            ? L(`Recordá: mínimo ${Math.round(pc.lead_time_minutes / 60)} h de anticipación y hasta ${pc.max_advance_days} días.`,
+                `Remember: at least ${Math.round(pc.lead_time_minutes / 60)} h notice and up to ${pc.max_advance_days} days ahead.`)
+            : L(`Se puede reservar para cualquier horario desde ahora y hasta ${pc.max_advance_days} días.`,
+                `Any time from now on, up to ${pc.max_advance_days} days ahead.`) } };
       }
       if (r.kind === "manual") {
         return { status: 200, body: { ok: false, manual: true,
@@ -358,9 +390,57 @@ export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>)
       }
     }
 
+    case "change": {
+      if (!deps.change) return { status: 200, body: { ok: false, say: L("No puedo modificar por teléfono; ofrecé pasarlo con una persona.", "I can't change bookings by phone; offer a person.") } };
+      const reference = str(args.reference, 20).toUpperCase().replace(/\s+/g, "");
+      const quoteId = str(args.quoteId, 40);
+      if (!/^[A-Z0-9-]{4,20}$/.test(reference)) return { status: 200, body: { ok: false, say: L("Pedí el código de la reserva (o usá my_bookings).", "Ask for the booking reference (or use my_bookings).") } };
+      if (!/^[0-9a-f-]{36}$/.test(quoteId)) return { status: 200, body: { ok: false, say: L("Primero cotizá el viaje nuevo con get_quote (con todos los datos, los que cambian y los que siguen igual) y pasá su quoteId.", "First price the new trip with get_quote (all details, changed and unchanged) and pass its quoteId.") } };
+      const confirm = args.confirm === true;
+      const why: Record<string, [string, string]> = {
+        driver_on_the_way: ["el chofer ya está en camino", "the driver is already on the way"], trip_started: ["el viaje ya empezó", "the trip has started"],
+        already_cancelled: ["la reserva está cancelada", "the booking is cancelled"], already_closed: ["el viaje ya terminó", "the trip has finished"],
+        booking_not_found: ["no hay una reserva con ese código para este número", "there's no booking with that reference for this number"],
+        paid_price_change: ["ya está pagada online y el precio cambia; eso lo resuelve una persona", "it's paid online and the price changes; a person has to do that"],
+        quote_expired: ["el precio nuevo venció; volvé a cotizar", "the new price expired; quote again"],
+        quote_not_found: ["no encuentro el precio nuevo; volvé a cotizar", "I can't find the new price; quote again"],
+        quote_already_used: ["ese precio ya se usó; volvé a cotizar", "that price was already used; quote again"],
+        pickup_too_soon: ["ese horario ya pasó", "that time has already passed"],
+        flight_required: ["falta el número de vuelo", "the flight number is missing"],
+        manual_quote_required: ["ese viaje lo cotiza una persona", "a person has to quote that trip"],
+      };
+      const money = (n: number | null, c: string | null) => (n != null && c ? formatMoney(n, c, lang) : "");
+      try {
+        const t = await deps.change(call.phone, reference, quoteId, await sessionHash(`voice:${callId}`), confirm);
+        const oldWhen = when(t.old.pickupAt, cfg.timezone, lang), newWhen = when(t.new.pickupAt, cfg.timezone, lang);
+        const oldP = money(t.old.amountMinor, t.old.currency), newP = money(t.new.amountMinor, t.new.currency);
+        const price = oldP === newP ? L(`el precio sigue en ${newP}`, `the price stays ${newP}`) : L(`el precio pasa de ${oldP} a ${newP}`, `the price goes from ${oldP} to ${newP}`);
+        if (t.changed) {
+          const key = (await deps.bookingsForPhone(call.phone).catch(() => [] as BookingSummary[])).find((x) => x.reference === t.reference)?.idempotencyKey;
+          const url = key ? `${deps.publicAppUrl.replace(/\/$/, "")}/reserva/${t.reference}?t=${await deriveStatusToken(deps.statusTokenSecret, cfg.operatorId, key)}` : null;
+          await deps.sendWhatsApp(call, { type: "text", text: L(
+            `✏️ *Modificamos tu reserva ${t.reference}* (por llamada)\n\n🕐 ${newWhen}\n💰 ${newP}${t.driverAssigned ? "\n\nEstamos confirmando el chofer de nuevo con los datos nuevos; te avisamos por acá." : ""}${url ? `\n\nVer estado: ${url}` : ""}`,
+            `✏️ *We've changed your booking ${t.reference}* (by phone)\n\n🕐 ${newWhen}\n💰 ${newP}${t.driverAssigned ? "\n\nWe're confirming a driver again with the new details; we'll message you here." : ""}${url ? `\n\nStatus: ${url}` : ""}`) }).catch(() => false);
+          return { status: 200, body: { ok: true, changed: true, reference: t.reference, spoken: spellReference(t.reference),
+            say: L(`Listo, la reserva ${spellReference(t.reference)} quedó modificada: ${newWhen}, ${price}. Le mandamos el detalle por WhatsApp.${t.driverAssigned ? " Como cambió, volvemos a confirmar el chofer." : ""}`,
+                   `Done, booking ${spellReference(t.reference)} is changed: ${newWhen}, ${price}. The details are on WhatsApp.${t.driverAssigned ? " As it changed, we're confirming the driver again." : ""}`) } };
+        }
+        return { status: 200, body: { ok: true, needsConfirm: true, reference: t.reference, before: { pickup: oldWhen, price: oldP }, after: { pickup: newWhen, price: newP },
+          say: L(`Confirmá con el cliente: la reserva ${spellReference(t.reference)} pasa del ${oldWhen} al ${newWhen} (y los datos nuevos que cotizaste); ${price}.${t.driverAssigned ? " Ya tenía chofer: con el cambio se vuelve a confirmar." : ""} Si dice que sí, llamá de nuevo con confirm=true y el mismo quoteId.`,
+                 `Confirm with the caller: booking ${spellReference(t.reference)} moves from ${oldWhen} to ${newWhen} (with the new details you quoted); ${price}.${t.driverAssigned ? " It had a driver: after the change it's confirmed again." : ""} If yes, call again with confirm=true and the same quoteId.`) } };
+      } catch (e) {
+        if (!(e instanceof ApiError)) throw e;
+        const w = (why[e.code] ?? [e.code, e.code])[lang === "en" ? 1 : 0];
+        return { status: 200, body: { ok: false, code: e.code, say: L(`No se pudo modificar: ${w}. Si hace falta, ofrecé pasarlo con una persona.`, `It couldn't be changed: ${w}. If needed, offer a person.`) } };
+      }
+    }
+
     case "transfer": {
       if (!deps.transfer) return { status: 200, body: { ok: false, say: L("No hay transferencia disponible; ofrecé que lo llamen por WhatsApp.", "Transfer isn't available; offer a WhatsApp callback.") } };
-      const r = await deps.transfer(callId, str(args.reason, 300));
+      const reason = str(args.reason, 300);
+      const r = await deps.transfer(callId, reason);
+      // Ring the on-call WhatsApp too (in the background of the hold); failures fall back to Sofía's "nobody could answer".
+      if (r.ok && deps.ringStaff) await deps.ringStaff(call, reason).catch(() => ({ ok: false }));
       return { status: 200, body: r.ok
         ? { ok: true, waitSeconds: 45, say: L("Decí que lo pasás con una persona del equipo y que aguarde un momento en línea.", "Say you're putting them through to a team member and to hold on a moment.") }
         : { ok: false, say: L("No se pudo transferir; ofrecé que lo llamen por WhatsApp.", "The transfer failed; offer a WhatsApp callback.") } };

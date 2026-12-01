@@ -81,7 +81,9 @@ describe("Accounts and monthly invoices", () => {
     const acc = await save(ADMIN, "Viajes Patagonia", 0);
     const b = await booking("STT-DEM006");
     await as(DISPATCHER, "select dispatch_set_account($1, $2, $3, null) as r", [b.id, b.version, acc]);
-    await q("update bookings set state = 'closed', agreed_pickup_at = date_trunc('month', now()) - interval '10 days' where id = $1", [b.id]);
+    // "Last month" in Buenos Aires time, as the monthly job counts it (in UTC the first hours of a month are still last month there).
+    await q(`update bookings set state = 'closed', agreed_pickup_at = (date_trunc('month', now() at time zone 'America/Argentina/Buenos_Aires') - interval '10 days')
+             at time zone 'America/Argentina/Buenos_Aires' where id = $1`, [b.id]);
     expect((await q("select app.monthly_invoices() as n"))[0].n).toBe(1);
     const inv = (await q("select id from account_invoices where account_id = $1", [acc]))[0].id;
     await as(ADMIN, "select finance_invoice_state($1, 'void') as r", [inv]);
