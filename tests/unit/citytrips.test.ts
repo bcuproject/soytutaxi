@@ -3,7 +3,7 @@ import { MemoryStore } from "@shared/api/memoryStore.ts";
 import { handleMessage, type ConversationState, type EngineDeps } from "@shared/whatsapp/engine.ts";
 import { previewOf } from "@shared/whatsapp/meta.ts";
 import { demoOperatorConfig } from "@shared/domain/fixtures.ts";
-import { extractAll, parseCityTrip } from "@shared/whatsapp/parse.ts";
+import { extractAll, parseCityTrip, strip } from "@shared/whatsapp/parse.ts";
 import { cityFare, computeQuote } from "@shared/domain/quote.ts";
 import { quoteCity } from "@shared/geo/google.ts";
 
@@ -15,7 +15,7 @@ const PLACES: Record<string, { label: string; lat: number; lng: number }> = {
 };
 const geocoder = {
   async find(text: string) { return PLACES[text.toLowerCase().replace(/, buenos aires$/, "").trim()] ?? null; },
-  async route() { return { km: 4.2, min: 14 }; },
+  async route(): Promise<never> { throw new Error("road distance must not be called (haversine only)"); },
 };
 
 describe("city trips: reading the message", () => {
@@ -125,7 +125,9 @@ describe("Sofía quotes city trips", () => {
       { callId: "wacid.C9", token: await voiceToken("s", "wacid.C9"), action: "quote",
         args: { direction: "city", address: "Corrientes 1659", dropoffAddress: "Puerto Madero", date: "2026-12-02", time: "10:00", passengers: 2, largeBags: 0, carryOn: 0, addressConfirmed: true } });
     const body = r.body as Record<string, unknown>;
-    expect(body).toMatchObject({ ok: true, distanceKm: 4.2 });
+    // Straight line Corrientes 1659 → Puerto Madero ≈ 2.8 km, x 1.35 ≈ 3.7 km.
+    expect(body.ok).toBe(true);
+    expect(body.distanceKm).toBeCloseTo(3.7, 1);
     expect(String(body.dropoffAddress)).toContain("Puerto Madero");
   });
 });
@@ -228,5 +230,69 @@ describe("Sofía (calls): now, special requests, two cars", () => {
     expect(fishArgs("quote", { direction: "city", asap: "true", vehicles: "2", wheelchair: "folding", wheelchair_transfer: "yes", child_seat: "true" }))
       .toMatchObject({ asap: true, vehicles: 2, wheelchair: "folding", wheelchairTransfer: "yes", childSeat: true });
     expect(fishArgs("book", { quote_id: "q", child_seat: "false" })).toMatchObject({ childSeat: false });
+  });
+});
+
+describe("a new route while another quote is open (1 Dec, Hospital Italiano → Teatro Colón)", () => {
+  const PLACES2: Record<string, { label: string; lat: number; lng: number }> = {
+    ...PLACES, "plaza italia": { label: "Plaza Italia, Palermo", lat: -34.5810, lng: -58.4210 },
+    "hospital italiano": { label: "Hospital Italiano, Tte. Gral. Juan Domingo Perón 4190", lat: -34.6063, lng: -58.4250 },
+    "teatro colon": { label: "Teatro Colón, Cerrito 628", lat: -34.6012, lng: -58.3833 },
+    "av. corrientes 1659": PLACES["corrientes 1659"],
+  };
+  const geo2 = { async find(t: string) { return PLACES2[strip(t).replace(/, buenos aires$/, "")] ?? null; } };
+  const open = async () => {
+    const NOW = new Date("2026-12-01T12:00:00Z"); const cfg = demoOperatorConfig();
+    const deps: EngineDeps = { cfg, now: NOW, store: new MemoryStore(() => NOW), ai: null, statusTokenSecret: "s", publicAppUrl: "https://x.test",
+      bookingsForPhone: async () => [], geocoder: geo2 as never };
+    let conv: ConversationState = { id: "c7", operatorId: cfg.operatorId, waId: "549117", profileName: "Max", kind: "passenger", locale: "es-AR", step: "menu", draft: {} };
+    const send = async (m: Record<string, unknown>) => {
+      const r = await handleMessage(conv, { id: `w${Math.random()}`, from: conv.waId, timestamp: 0, ...m } as never, deps);
+      conv = { ...conv, step: r.step, draft: r.draft, locale: r.locale };
+      return r.replies.map(previewOf).join("\n");
+    };
+    const say = (text: string) => send({ rawType: "text", type: "text", text });
+    const tap = (id: string) => send({ rawType: "interactive", type: "reply", replyId: id, replyTitle: id });
+    // The hospital quote, left open on the summary.
+    await say("¿me cotizás un taxi desde Plaza Italia hasta el Hospital Italiano para el lunes a las 7:45? Somos 2 con 1 valija y 1 bolso de mano");
+    expect(conv.step).toBe("review");
+    expect(conv.draft).toMatchObject({ date: "2026-12-07", time: "07:45", passengers: 2 });
+    return { say, tap, get conv() { return conv; } };
+  };
+
+  it("a new pickup and drop-off start a new trip: old day, time and people are dropped, the day is asked", async () => {
+    const t = await open();
+    const out = await t.say("desde Av. Corrientes 1659 hasta el Teatro Colón");
+    expect(t.conv.draft).toMatchObject({ direction: "city", placeText: "Av. Corrientes 1659", dropoffText: "Teatro Colón", name: undefined });
+    expect(t.conv.draft.date).toBeUndefined();
+    expect(t.conv.draft.time).toBeUndefined();
+    expect(t.conv.draft.passengers).toBeUndefined();
+    expect(t.conv.draft.quoteId).toBeUndefined();
+    expect(out).not.toContain("Confirmar");
+    expect(t.conv.step).toBe("date");
+  });
+
+  it("'cambiá el viaje…' with a whole new route asks: new trip or change the previous one", async () => {
+    const t = await open();
+    const q = await t.say("cambiá el viaje: desde Av. Corrientes 1659 hasta el Teatro Colón");
+    expect(q).toContain("¿Es un viaje nuevo o querés cambiar el anterior?");
+    await t.tap("trip:edit");                                   // a change: keeps the day, time and people
+    expect(t.conv.draft).toMatchObject({ placeText: "Av. Corrientes 1659", dropoffText: "Teatro Colón", date: "2026-12-07", time: "07:45", passengers: 2 });
+    expect(t.conv.step).toBe("review");
+  });
+
+  it("…and 🆕 Viaje nuevo starts from the new route only", async () => {
+    const t = await open();
+    await t.say("en vez de eso, desde Av. Corrientes 1659 hasta el Teatro Colón");
+    await t.tap("trip:new");
+    expect(t.conv.draft).toMatchObject({ placeText: "Av. Corrientes 1659", dropoffText: "Teatro Colón" });
+    expect(t.conv.draft.date).toBeUndefined();
+    expect(t.conv.step).toBe("date");
+  });
+
+  it("the same route with a new time just updates the open trip", async () => {
+    const t = await open();
+    await t.say("desde Plaza Italia hasta el Hospital Italiano, mejor a las 8:30");
+    expect(t.conv.draft).toMatchObject({ date: "2026-12-07", time: "08:30", passengers: 2 });
   });
 });

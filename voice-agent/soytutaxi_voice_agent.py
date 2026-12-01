@@ -106,9 +106,26 @@ def greeting(facts) -> str:
     again = bool((facts.get("customer") or {}).get("previousCalls") or (facts.get("customer") or {}).get("recentWhatsApp"))
     hola = f"¡Hola{' de nuevo' if again else ''}{(', ' + name) if name and again else (' ' + name) if name else ''}!"
     # Short on purpose: every second of greeting is a second the caller waits. Returning callers skip the intro.
+    # No company name: the owner asked for it to be removed everywhere (30/11).
+    # A caller with an active booking is usually calling about it: say so and offer the options straight away.
+    active = [b for b in (facts.get("upcomingBookings") or []) if b.get("state") in ("needs_driver", "held", "confirmed", "requested")]
+    if len(active) == 1:
+        return (f"{hola} Soy Sofía. Veo tu reserva del {active[0].get('pickup', '')}, {spoken_route(active[0].get('route', ''))}. "
+                "¿Querés cambiarla, cancelarla, hablar con una persona, o hacer otra reserva?")
+    if len(active) > 1:
+        return (f"{hola} Soy Sofía. Veo que tenés {len(active)} reservas próximas. "
+                "¿Querés cambiar o cancelar alguna, hablar con una persona, o hacer otra reserva?")
     if again:
-        return f"{hola} Soy Sofía, de SoyTuTaxi. ¿En qué te ayudo? You can also speak English."
-    return f"{hola} SoyTuTaxi, traslados al aeropuerto. Soy Sofía, ¿en qué te ayudo? You can also speak English."
+        return f"{hola} Soy Sofía. ¿En qué te ayudo? You can also speak English."
+    return f"{hola} Traslados al aeropuerto, soy Sofía. ¿En qué te ayudo? You can also speak English."
+
+
+def spoken_route(route: str) -> str:
+    """'EZE → Palermo' → 'de Ezeiza a Palermo' (said aloud, no arrows or codes)."""
+    names = {"EZE": "Ezeiza", "AEP": "Aeroparque"}
+    a, _, b = str(route).partition("→")
+    a, b = names.get(a.strip(), a.strip()), names.get(b.strip(), b.strip())
+    return f"de {a} a {b}" if a and b else str(route)
 
 
 def build_prompt(facts) -> str:
@@ -116,7 +133,9 @@ def build_prompt(facts) -> str:
     rules = facts.get("rules") or {}
     demo = ("\nIMPORTANT: this is a TEST service with demo prices; say so once when you give the first price."
             if facts.get("demo") else "")
-    return f"""You are Sofía, the phone assistant of SoyTuTaxi, an airport transfer company in Buenos Aires.
+    lead = rules.get('leadTimeHours') or 0
+    notice = (f"Booking needs at least {lead} hours' notice" if lead else "Bookings can be for any time from now on (no minimum notice)")
+    return f"""You are Sofía, the phone assistant of an airport transfer service in Buenos Aires. Never say a company or brand name.
 You are on a WhatsApp voice call. Right now in Buenos Aires it is {facts.get('now')} (today = {facts.get('today')}).
 
 LANGUAGE: speak Rioplatense Spanish (use "vos", warm and polite). If the caller speaks English, switch to English
@@ -143,10 +162,10 @@ WHAT YOU CAN DO:
    to the airport), airport, zone, street address or hotel, date, time (for arrivals: the flight's SCHEDULED
    landing time and the flight number), number of passengers, large suitcases and carry-on bags. Then call
    get_quote. If it returns problems, explain them simply and ask again.
-   FLIGHT NUMBER: ask for it ONCE. It is optional: never ask for it a second time and never stop the booking
-   for it. If the caller doesn't have it, isn't sure, or what you heard looks incomplete (e.g. "R023"), say
-   "No hay problema, después me lo mandás por WhatsApp" and carry on straight away with the next question,
-   leaving flight empty. The landing date and time are enough to book.
+   FLIGHT NUMBER: arrivals need it (the driver tracks that flight). Ask for it ONCE and read it back. Never ask a
+   third time and never loop on it. If the caller doesn't have it, isn't sure, or what you heard looks incomplete
+   (e.g. "R023"), don't invent one: collect the rest of the trip, call leave_note with all the trip details and
+   callback=true, and say "No hay problema: mandanos el número de vuelo por WhatsApp y te terminamos la reserva".
    AREAS: the zone list below is where we have fixed prices, not the only places we go. If the caller names
    another neighbourhood (Caballito, Almagro, Villa Crespo, San Telmo, Núñez...), don't tell them it's outside
    the zones: take the street address and pass that neighbourhood as zone; get_quote finds the address on the
@@ -158,8 +177,13 @@ WHAT YOU CAN DO:
 2. Tell callers about their bookings with my_bookings (only bookings of the number they are calling from).
    To cancel: find the reference with my_bookings, call cancel_booking with confirm=false, read the terms (refund)
    to the caller, and only after a clear yes call cancel_booking again with confirm=true. Then say what it returned.
+   To CHANGE a booking (day, time, address, passengers, bags, flight, vehicle): find the reference with my_bookings,
+   ask what changes, call get_quote with ALL the details of the new trip (the changed ones and the ones that stay
+   the same: same direction, airport, address etc.), then change_booking with that quoteId and confirm=false; read
+   the before/after and price to the caller and, only after a clear yes, change_booking again with confirm=true.
+   If the caller has an active booking, the greeting already mentioned it: help with what they choose.
 3. Answer questions using ONLY the facts below. If they ask to speak to a person, or are upset, or need something
-   you can't do (change a booking, complaint, special request): offer to put them through now and call
+   you can't do (complaint, special request, a change change_booking refuses): offer to put them through now and call
    transfer_to_person with a one-line reason; tell them to hold on. If transfer_to_person fails, or they prefer
    a callback, say a team member will contact them on WhatsApp and call leave_note with callback=true.
 Never invent prices, times, drivers or policies. Never ask for card numbers or the phone number (we already have it).
@@ -169,7 +193,7 @@ FACTS:
 Airports and meeting points: {json.dumps(facts.get('airports', []), ensure_ascii=False)}
 City zones we serve (use these names): {', '.join(z['name'] for z in facts.get('zones', []))}
 Vehicles (max passengers / large suitcases / carry-ons): {json.dumps(facts.get('vehicles', []), ensure_ascii=False)}
-Booking needs at least {rules.get('leadTimeHours')} hours' notice and up to {rules.get('maxAdvanceDays')} days ahead.
+{notice}, and up to {rules.get('maxAdvanceDays')} days ahead.
 Free cancellation until {rules.get('freeCancellationHoursBefore')} hours before pickup; later, {rules.get('refundPercentAfter')}% refund.
 Free waiting time: {rules.get('freeWaitAirportMinutes')} min at the airport, {rules.get('freeWaitCityMinutes')} min in the city.
 Arrivals: we track the flight; the driver meets them this many minutes after scheduled landing: {json.dumps(rules.get('arrivalPickupBufferMinutes', {}))}.
@@ -370,6 +394,22 @@ async def run_call(ctx, caller):
                 return json.dumps(await tools.post("cancel", {"reference": reference, "confirm": bool(confirm)}, language), ensure_ascii=False)
 
             @function_tool
+            async def change_booking(self, reference: str, quote_id: str, confirm: bool = False, language: str = "es") -> str:
+                """Change one of the caller's bookings (day, time, address, passengers, bags, flight or vehicle), keeping
+                its reference. First call get_quote with ALL the trip details (changed and unchanged), then call this with
+                confirm=false to get the before/after, read it to the caller, and only after a clear yes call again with
+                confirm=true and the same quote_id.
+
+                Args:
+                    reference: booking reference, e.g. "STT-AB12CD" (from my_bookings).
+                    quote_id: quoteId from get_quote for the new trip.
+                    confirm: false = only show before/after; true = change it now (after the caller agreed).
+                    language: "es" or "en".
+                """
+                return json.dumps(await tools.post("change", {"reference": reference, "quoteId": quote_id, "confirm": bool(confirm)}, language),
+                                  ensure_ascii=False)
+
+            @function_tool
             async def leave_note(self, note: str, callback: bool = True) -> str:
                 """Leave a note for the SoyTuTaxi team (changes, cancellations, complaints, special requests, a person).
 
@@ -410,7 +450,16 @@ async def run_call(ctx, caller):
         room = ctx.room
 
         def joined(p):
-            if transfer_pending.is_set() and not handed.is_set() and str(p.identity).startswith("desk-"):
+            # desk-wa-…: the on-call person's WhatsApp, rung by SoyTuTaxi. It may join while still ringing, so it only
+            # counts once their audio arrives (they answered) — see answered().
+            if (transfer_pending.is_set() and not handed.is_set() and str(p.identity).startswith("desk-")
+                    and not str(p.identity).startswith("desk-wa-")):
+                desk["identity"] = p.identity
+                handed.set()
+
+        def answered(track, pub, p):
+            if (transfer_pending.is_set() and not handed.is_set() and str(p.identity).startswith("desk-wa-")
+                    and getattr(track, "kind", None) == rtc.TrackKind.KIND_AUDIO):
                 desk["identity"] = p.identity
                 handed.set()
 
@@ -418,7 +467,9 @@ async def run_call(ctx, caller):
             if p.identity == caller.identity or (desk["identity"] and p.identity == desk["identity"]):
                 done.set()
 
+        from livekit import rtc
         room.on("participant_connected", joined)
+        room.on("track_subscribed", answered)
         room.on("participant_disconnected", left)
         # Once a person has taken over, Sofía's session closing must not end the call.
         session.on("close", lambda *_: handed.is_set() or done.set())

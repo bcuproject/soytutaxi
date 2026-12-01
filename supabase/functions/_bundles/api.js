@@ -628,12 +628,7 @@ async function quoteCity(input, cfg, opts, geo2, confirmed = false) {
       dropoffSuggestion: b?.differs ? b.label : null
     };
   }
-  let km = null, min = null;
-  if (pa && pb) {
-    const r = await geo2.route?.(pa, pb).catch(() => null) ?? null;
-    km = r?.km ?? kmBetween(pa, pb) * CITY_ROAD_FACTOR;
-    min = r?.min ?? null;
-  }
+  const km = pa && pb ? kmBetween(pa, pb) * CITY_ROAD_FACTOR : null, min = null;
   const result = computeQuote({
     ...input,
     place: pa ? { text: pa.label, lat: pa.lat, lng: pa.lng } : input.place,

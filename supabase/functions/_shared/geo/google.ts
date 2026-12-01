@@ -233,12 +233,9 @@ export async function quoteCity(input: JourneyInput, cfg: OperatorConfig, opts: 
     return { result: computeQuote({ ...input, distanceKm: null }, cfg, opts), found: pa, dropoffFound: pb, zoneChangedTo: null, outsideZones: false,
       suggestion: a?.differs ? a.label : null, dropoffSuggestion: b?.differs ? b.label : null };
   }
-  let km: number | null = null, min: number | null = null;
-  if (pa && pb) {
-    const r = await geo.route?.(pa, pb).catch(() => null) ?? null;
-    km = r?.km ?? kmBetween(pa, pb) * CITY_ROAD_FACTOR;
-    min = r?.min ?? null;
-  }
+  // Distance: straight line (haversine) x 1.35 for now (owner's choice, 1 Dec). Google's road distance (geo.route,
+  // Routes API) is kept in the code but not called until that API is switched on for the key.
+  const km = pa && pb ? kmBetween(pa, pb) * CITY_ROAD_FACTOR : null, min: number | null = null;
   const result = computeQuote({
     ...input,
     place: pa ? { text: pa.label, lat: pa.lat, lng: pa.lng } : input.place,

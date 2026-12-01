@@ -43,6 +43,8 @@ export interface Draft {
   /** More than one car (and how people split between them): a person arranges it. */
   vehicles?: number;
   split?: number[];
+  /** A whole new route said while another trip was open, waiting for "¿viaje nuevo o cambiar el anterior?". */
+  pendingRoute?: Extracted;
   /** Google confirmed the address (label shown in the review); geoAsked = we already asked again once. */
   geoLabel?: string;
   geoAsked?: boolean;
@@ -323,6 +325,23 @@ class Turn {
     // Reply in the passenger's language: at the start, or whenever they write/speak a full sentence in the other one.
     if (extracted.language && ((["menu", "done"].includes(this.step) && !this.hasAnyField())
       || this.text.split(/\s+/).filter(Boolean).length >= 6)) this.locale = extracted.language;
+    // A whole new route (pickup AND drop-off, or airport AND address) different from the open trip is a NEW trip:
+    // nothing of the old one (day, time, people, flight) is kept. If the message says it's a change ("cambiá…",
+    // "en vez de…"), ask. After tapping ✏️ Cambiar → route the old route was already cleared, so this doesn't apply.
+    if (!["name", "payment"].includes(this.step)) {
+      const now = routeKeyOf(extracted), before = routeKeyOf(this.draft);
+      if (now && before && now !== before) {
+        if (EDIT_WORDS.test(strip(this.text))) {
+          this.draft.pendingRoute = extracted;
+          this.step = "change";
+          this.replies.push({ type: "buttons", text: this.t("newOrEdit"),
+            buttons: [{ id: "trip:new", title: this.t("btnNewTrip") }, { id: "trip:edit", title: this.t("btnEditTrip") }] });
+          return;
+        }
+        this.resetDraft();
+        this.step = "direction";
+      }
+    }
     // A fresh request in the middle of an old, unfinished booking ("Quiero reservar un taxi desde Ezeiza hasta el
     // hotel…"): start from it, so nothing from the old draft (another hotel, time or flight) is kept by mistake.
     if (!["menu", "done", "review", "name", "payment"].includes(this.step) && wantsBooking(this.text)
@@ -736,6 +755,18 @@ class Turn {
       case "ret":
         if (val.startsWith("add:")) return this.startReturn(val.slice(4));
         break;
+      case "trip": {
+        // Answer to "¿Es un viaje nuevo o querés cambiar el anterior?".
+        const pending = this.draft.pendingRoute;
+        delete this.draft.pendingRoute;
+        if (!pending) break;
+        if (val === "new") { this.resetDraft(); this.step = "direction"; }
+        else for (const k of ["direction", "airport", "zoneCode", "placeText", "lat", "lng", "dropoffText", "dropGeoLabel", "dropLat", "dropLng", "geoLabel", "geoAsked", "dropGeoAsked", "flight"] as const) delete this.draft[k];
+        this.merge(pending);
+        this.clearQuote();
+        if (["menu", "done", "change"].includes(this.step)) this.step = "direction";
+        return this.next();
+      }
       case "review":
         if (val === "confirm") return this.confirm();
         if (val === "change") return this.askChange();
@@ -1256,6 +1287,17 @@ class Turn {
 /** "¿Cuántas valijas entran?", "do you have child seats", "donde me espera el chofer" … */
 /** Small-talk questions that open a message ("Hola, ¿qué tal?", "how are you?") don't make it a question. */
 const SMALL_TALK = /[¿]?\s*(que tal|qué tal|como estas|cómo estás|como esta|cómo está|como va|cómo va|todo bien|como andas|cómo andás|cómo andas|how are you|how's it going)\s*[?]?/gi;
+
+/** "Cambiá el destino…", "en vez de…": the passenger is changing the open trip, not asking for another one. */
+const EDIT_WORDS = /\b(cambi\w*|modific\w*|en vez de|en lugar de|corregi\w*|change|instead of|modify)\b/;
+
+/** The route of a message or a draft, when it is complete: city pickup + drop-off, or airport + direction + address. */
+export function routeKeyOf(x: { direction?: string; airport?: string; placeText?: string; dropoffText?: string }): string | null {
+  if (x.direction === "city" && x.placeText && x.dropoffText) return `city|${strip(x.placeText)}|${strip(x.dropoffText)}`;
+  if ((x.direction === "from_airport" || x.direction === "to_airport") && x.airport && x.placeText)
+    return `${x.direction}|${x.airport}|${strip(x.placeText)}`;
+  return null;
+}
 
 export function hasTripDetails(e: Extracted): boolean {
   return !!(e.direction || e.airport || e.zoneCode || e.placeText || e.date || e.dateOptions || e.time || e.flight)
