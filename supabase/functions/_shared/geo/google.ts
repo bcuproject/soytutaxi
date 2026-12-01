@@ -218,10 +218,23 @@ export async function quoteWithPlace(input: JourneyInput, cfg: OperatorConfig, o
  * can't place (or only at another house number) is reported so the caller can be asked again; without a map
  * key, or if the caller insists, it's a manual quote for the team.
  */
+/** The passenger named the city, the province or a town, so the address is searched as written. */
+const NAMES_A_PLACE = /\b(buenos aires|caba|capital federal|ciudad autonoma|provincia|argentina|tigre|olivos|vicente lopez|san isidro|martinez|acassuso|beccar|florida|munro|sarandi|avellaneda|lanus|quilmes|banfield|lomas de zamora|adrogue|ezeiza|moron|haedo|ramos mejia|san justo|castelar|ituzaingo|hurlingham|caseros|san martin|villa ballester|pilar|nordelta|escobar|la plata|bernal|wilde|temperley|burzaco|canning|monte grande)\b/;
+
 export async function quoteCity(input: JourneyInput, cfg: OperatorConfig, opts: Parameters<typeof computeQuote>[2], geo: Geocoder | null,
   confirmed = false): Promise<PlacedQuote & { dropoffFound: GeoPlace | null; dropoffSuggestion?: string | null }> {
   if (!geo) return { result: computeQuote(input, cfg, opts), found: null, dropoffFound: null, zoneChangedTo: null, outsideZones: false };
-  const look = (t: string) => (t.trim().length >= 3 ? geo.find(/buenos aires|caba|argentina/i.test(t) ? t : `${t}, Buenos Aires`).catch(() => null) : Promise.resolve(null));
+  // City trips are in the city (CABA): "Córdoba 1280" is Av. Córdoba 1280 in CABA, not Calle Córdoba in Sarandí
+  // (1 Dec, "…, Buenos Aires" matched the Province). The Province is searched only if CABA has no such address,
+  // or when the passenger names a town or the province themselves.
+  const look = async (t: string): Promise<GeoPlace | null> => {
+    const q = t.trim();
+    if (q.length < 3) return null;
+    const find = (x: string) => geo.find(x).catch(() => null);
+    if (NAMES_A_PLACE.test(q.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""))) return find(q);
+    const caba = await find(`${q}, Ciudad Autónoma de Buenos Aires`);
+    return caba ?? find(`${q}, Buenos Aires`);
+  };
   // A point the passenger already gave (a shared location 📍) is used as it is; only typed addresses go to the map.
   const given = (p: JourneyInput["place"] | null | undefined): GeoPlace | null =>
     p && typeof p.lat === "number" && typeof p.lng === "number" ? { label: String(p.text ?? ""), lat: p.lat, lng: p.lng } as GeoPlace : null;
@@ -233,12 +246,9 @@ export async function quoteCity(input: JourneyInput, cfg: OperatorConfig, opts: 
     return { result: computeQuote({ ...input, distanceKm: null }, cfg, opts), found: pa, dropoffFound: pb, zoneChangedTo: null, outsideZones: false,
       suggestion: a?.differs ? a.label : null, dropoffSuggestion: b?.differs ? b.label : null };
   }
-  let km: number | null = null, min: number | null = null;
-  if (pa && pb) {
-    const r = await geo.route?.(pa, pb).catch(() => null) ?? null;
-    km = r?.km ?? kmBetween(pa, pb) * CITY_ROAD_FACTOR;
-    min = r?.min ?? null;
-  }
+  // Distance: straight line (haversine) x 1.35 for now (owner's choice, 1 Dec). Google's road distance (geo.route,
+  // Routes API) is kept in the code but not called until that API is switched on for the key.
+  const km = pa && pb ? kmBetween(pa, pb) * CITY_ROAD_FACTOR : null, min: number | null = null;
   const result = computeQuote({
     ...input,
     place: pa ? { text: pa.label, lat: pa.lat, lng: pa.lng } : input.place,

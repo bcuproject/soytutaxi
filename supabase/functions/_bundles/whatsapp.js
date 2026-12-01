@@ -1378,9 +1378,17 @@ async function quoteWithPlace(input, cfg, opts, geo, zoneName, keepZone = false)
   }
   return { result, found, zoneChangedTo, outsideZones };
 }
+var NAMES_A_PLACE = /\b(buenos aires|caba|capital federal|ciudad autonoma|provincia|argentina|tigre|olivos|vicente lopez|san isidro|martinez|acassuso|beccar|florida|munro|sarandi|avellaneda|lanus|quilmes|banfield|lomas de zamora|adrogue|ezeiza|moron|haedo|ramos mejia|san justo|castelar|ituzaingo|hurlingham|caseros|san martin|villa ballester|pilar|nordelta|escobar|la plata|bernal|wilde|temperley|burzaco|canning|monte grande)\b/;
 async function quoteCity(input, cfg, opts, geo, confirmed = false) {
   if (!geo) return { result: computeQuote(input, cfg, opts), found: null, dropoffFound: null, zoneChangedTo: null, outsideZones: false };
-  const look = (t) => t.trim().length >= 3 ? geo.find(/buenos aires|caba|argentina/i.test(t) ? t : `${t}, Buenos Aires`).catch(() => null) : Promise.resolve(null);
+  const look = async (t) => {
+    const q = t.trim();
+    if (q.length < 3) return null;
+    const find = (x) => geo.find(x).catch(() => null);
+    if (NAMES_A_PLACE.test(q.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""))) return find(q);
+    const caba = await find(`${q}, Ciudad Aut\xF3noma de Buenos Aires`);
+    return caba ?? find(`${q}, Buenos Aires`);
+  };
   const given = (p) => p && typeof p.lat === "number" && typeof p.lng === "number" ? { label: String(p.text ?? ""), lat: p.lat, lng: p.lng } : null;
   const ga = given(input.place), gb = given(input.dropoff);
   const [a, b] = await Promise.all([ga ?? look(String(input.place?.text ?? "")), gb ?? look(String(input.dropoff?.text ?? ""))]);
@@ -1397,12 +1405,7 @@ async function quoteCity(input, cfg, opts, geo, confirmed = false) {
       dropoffSuggestion: b?.differs ? b.label : null
     };
   }
-  let km = null, min = null;
-  if (pa && pb) {
-    const r = await geo.route?.(pa, pb).catch(() => null) ?? null;
-    km = r?.km ?? kmBetween(pa, pb) * CITY_ROAD_FACTOR;
-    min = r?.min ?? null;
-  }
+  const km = pa && pb ? kmBetween(pa, pb) * CITY_ROAD_FACTOR : null, min = null;
   const result = computeQuote({
     ...input,
     place: pa ? { text: pa.label, lat: pa.lat, lng: pa.lng } : input.place,
@@ -3187,6 +3190,9 @@ var es = {
   asapNow: "\u{1F550} Lo antes posible: te buscamos a las *{time}*{day}.",
   asapLater: "\u{1F550} Lo antes posible que podemos reservar es a las *{time}*{day} (pedimos {hours} h de anticipaci\xF3n). Si lo necesit\xE1s ya, escrib\xED *staff*.",
   asapTomorrow: " de ma\xF1ana",
+  newOrEdit: "\xBFEs un viaje nuevo o quer\xE9s cambiar el anterior?",
+  btnNewTrip: "\u{1F195} Viaje nuevo",
+  btnEditTrip: "\u270F\uFE0F Cambiar anterior",
   twoCars: "\u{1F695}\u{1F695} Para {n} autos{split} te ayuda una persona del equipo: ya le pas\xE9 tu pedido y te escribe por ac\xE1 en breve \u{1F64C}",
   wheelchairStaff: "\u267F Para una silla de ruedas que no se pliega, o si no puede pasar al asiento, necesitamos un veh\xEDculo adaptado: una persona del equipo te escribe por ac\xE1 en breve \u{1F64C}",
   reviewNeeds: "\n\u{1F4DD} *Pedidos especiales:* {needs}\n_Se lo avisamos al chofer._",
@@ -3399,6 +3405,9 @@ Or tap a button (or type *1* book \xB7 *2* my booking \xB7 *3* talk to a person)
   asapNow: "\u{1F550} As soon as possible: we'll pick you up at *{time}*{day}.",
   asapLater: "\u{1F550} The earliest we can book is *{time}*{day} (we need {hours} h notice). If you need it right now, type *staff*.",
   asapTomorrow: " tomorrow",
+  newOrEdit: "Is this a new trip, or do you want to change the previous one?",
+  btnNewTrip: "\u{1F195} New trip",
+  btnEditTrip: "\u270F\uFE0F Change previous",
   twoCars: "\u{1F695}\u{1F695} For {n} cars{split} someone from the team will help: I've passed on your request and they'll write here shortly \u{1F64C}",
   wheelchairStaff: "\u267F For a wheelchair that doesn't fold, or if the passenger can't move to the seat, we need an adapted vehicle: someone from the team will write here shortly \u{1F64C}",
   reviewNeeds: "\n\u{1F4DD} *Special requests:* {needs}\n_We'll tell the driver._",
@@ -4044,6 +4053,7 @@ function parseCount(text, kind) {
   const nouns = kind === "passengers" ? "(?:pasajeros?|personas?|people|persons?|pax|adults?|adultos?|passengers?)" : kind === "large" ? "(?:valijas?|maletas?|suitcases?|bags?|luggage|equipajes? grandes?)" : "(?:(?:equipajes? |bolsos? )?de mano|carry[- ]?ons?|hand luggage|mochilas?|backpacks?)";
   let m = new RegExp(`\\b${num}\\s+${nouns}\\b`).exec(t);
   if (!m && kind === "passengers") m = new RegExp(`\\b(?:somos|seremos|vamos|viajamos|we are|we're|were|party of|group of)\\s+${num}\\b`).exec(t);
+  if (!m && kind === "passengers" && /\b(?:(?:voy|viajo|vengo|estoy|ando|llego|salgo) (?:solo|sola)|solo yo|sola yo|soy (?:uno|una) sol[oa]|just me|only me|travell?ing alone|i'?m alone|on my own)\b/.test(t)) return 1;
   if (!m) return null;
   const v = /^\d+$/.test(m[1]) ? +m[1] : words[m[1]];
   return v >= 0 && v <= 60 ? v : null;
@@ -4334,6 +4344,23 @@ var Turn = class {
     }
     const extracted = await this.understand();
     if (extracted.language && (["menu", "done"].includes(this.step) && !this.hasAnyField() || this.text.split(/\s+/).filter(Boolean).length >= 6)) this.locale = extracted.language;
+    if (!["name", "payment"].includes(this.step)) {
+      const now = routeKeyOf(extracted), before = routeKeyOf(this.draft);
+      if (now && before && now !== before) {
+        if (EDIT_WORDS.test(strip(this.text))) {
+          this.draft.pendingRoute = extracted;
+          this.step = "change";
+          this.replies.push({
+            type: "buttons",
+            text: this.t("newOrEdit"),
+            buttons: [{ id: "trip:new", title: this.t("btnNewTrip") }, { id: "trip:edit", title: this.t("btnEditTrip") }]
+          });
+          return;
+        }
+        this.resetDraft();
+        this.step = "direction";
+      }
+    }
     if (!["menu", "done", "review", "name", "payment"].includes(this.step) && wantsBooking(this.text) && (extracted.direction || extracted.airport) && (extracted.placeText || extracted.zoneCode || extracted.date || extracted.time)) {
       this.resetDraft();
       this.step = "direction";
@@ -4781,6 +4808,7 @@ ${lines.join("\n\n")}`);
     if (e.direction === "city") {
       delete this.draft.airport;
       delete this.draft.flight;
+      delete this.draft.zoneCode;
     }
     if (e.dateOptions) {
       this.draft.dateOptions = e.dateOptions;
@@ -4862,6 +4890,7 @@ ${lines.join("\n\n")}`);
           if (val === "city") {
             delete this.draft.airport;
             delete this.draft.flight;
+            delete this.draft.zoneCode;
           } else delete this.draft.dropoffText;
           this.draft.direction = val;
           this.clearQuote();
@@ -4909,6 +4938,19 @@ ${lines.join("\n\n")}`);
       case "ret":
         if (val.startsWith("add:")) return this.startReturn(val.slice(4));
         break;
+      case "trip": {
+        const pending = this.draft.pendingRoute;
+        delete this.draft.pendingRoute;
+        if (!pending) break;
+        if (val === "new") {
+          this.resetDraft();
+          this.step = "direction";
+        } else for (const k of ["direction", "airport", "zoneCode", "placeText", "lat", "lng", "dropoffText", "dropGeoLabel", "dropLat", "dropLng", "geoLabel", "geoAsked", "dropGeoAsked", "flight"]) delete this.draft[k];
+        this.merge(pending);
+        this.clearQuote();
+        if (["menu", "done", "change"].includes(this.step)) this.step = "direction";
+        return this.next();
+      }
       case "review":
         if (val === "confirm") return this.confirm();
         if (val === "change") return this.askChange();
@@ -5241,7 +5283,7 @@ ${this.t("flowHint")}`,
     const placed = await quoteCity({
       direction: "city",
       airport: "",
-      zoneCode: d.zoneCode ?? "",
+      zoneCode: "",
       place: { text: d.placeText, lat: d.lat ?? null, lng: d.lng ?? null },
       dropoff: { text: d.dropoffText, lat: d.dropLat ?? null, lng: d.dropLng ?? null },
       date: d.date,
@@ -5378,7 +5420,7 @@ ${this.t("flowHint")}`,
     const zone = cfg.zones.find((z) => z.code === d.zoneCode)?.name ?? "";
     const typed = d.geoLabel ?? d.placeText ?? "";
     const checked = !!d.geoLabel || d.lat != null;
-    const place = `${typed}${zone && !typed.includes(zone) ? ` (${zone})` : ""} ${checked ? "\u2705" : this.t("unverified")}`;
+    const place = `${typed}${zone && d.direction !== "city" && !typed.includes(zone) ? ` (${zone})` : ""} ${checked ? "\u2705" : this.t("unverified")}`;
     if (d.direction === "city") {
       const to2 = d.dropGeoLabel ?? d.dropoffText ?? "";
       return { from: place, to: `${to2} ${d.dropGeoLabel ? "\u2705" : this.t("unverified")}` };
@@ -5586,6 +5628,13 @@ _${this.t("payNote")}_`,
   }
 };
 var SMALL_TALK = /[¿]?\s*(que tal|qué tal|como estas|cómo estás|como esta|cómo está|como va|cómo va|todo bien|como andas|cómo andás|cómo andas|how are you|how's it going)\s*[?]?/gi;
+var EDIT_WORDS = /\b(cambi\w*|modific\w*|en vez de|en lugar de|corregi\w*|change|instead of|modify)\b/;
+function routeKeyOf(x) {
+  if (x.direction === "city" && x.placeText && x.dropoffText) return `city|${strip(x.placeText)}|${strip(x.dropoffText)}`;
+  if ((x.direction === "from_airport" || x.direction === "to_airport") && x.airport && x.placeText)
+    return `${x.direction}|${x.airport}|${strip(x.placeText)}`;
+  return null;
+}
 function hasTripDetails(e) {
   return !!(e.direction || e.airport || e.zoneCode || e.placeText || e.date || e.dateOptions || e.time || e.flight) || e.passengers !== void 0 || e.largeBags !== void 0 || e.carryOn !== void 0;
 }

@@ -9,6 +9,7 @@ If Fish can't start the session (no key, error, room not reachable) FishUnavaila
 flows, and the caller gets the LiveKit Sofía instead. Once connected, this module owns the call until it ends.
 """
 import asyncio
+import json
 import logging
 import os
 import re
@@ -23,11 +24,18 @@ HEADROOM = 0.5          # same -6 dB peak protection as BA
 CALL_LIMIT_S = 900      # 15 minutes
 DEAD_LINE_S = 30        # no caller audio at all for 30 s: the line is dead
 STEP_LIMIT_S = 5
+TRANSFER_WAIT_S = 45    # caller holds this long for the Central; then Sofía says nobody could answer
+# Fish agent protocol (@fishaudio/agent-protocol): agent→client events and client→agent messages on these data topics.
+AGENT_EVENT_TOPIC, CLIENT_EVENT_TOPIC = "agent-event", "client-event"
+NOBODY_ANSWERED = (
+    "(Mensaje del sistema, no del cliente.) Nadie de la Central pudo atender ahora. Pedile disculpas al cliente, "
+    "decile que una persona del equipo le va a escribir por WhatsApp a la brevedad y preguntale si lo podés ayudar con "
+    "algo más. Si no, despedite y llamá a _end_call. Respondé en el idioma del cliente.")
 
 # LiveKit Sofía's tool names -> the Fish agent's (stt_* so they never clash in the Fish workspace).
 TOOL_NAMES = {
     "get_quote": "stt_get_quote", "book_trip": "stt_book_trip", "my_bookings": "stt_my_bookings",
-    "cancel_booking": "stt_cancel_booking", "leave_note": "stt_leave_note",
+    "cancel_booking": "stt_cancel_booking", "change_booking": "stt_change_booking", "leave_note": "stt_leave_note",
     "transfer_to_person": "stt_transfer_to_person", "end_call": "_end_call",
 }
 
@@ -35,11 +43,24 @@ FISH_RULES = """
 TOOLS ON THIS LINE: pass every tool argument as text (numbers as digits, e.g. "2"; yes/no as "true"/"false").
 stt_get_quote returns "address" (the exact place found on the map): read it back so the caller confirms it.
 If it returns addressNotFound, ask for the street and number (or the hotel's name) and the area; if the caller
-insists on what they said, call stt_get_quote again with address_confirmed="true". If it returns zoneNote, tell
+insists on what they said, call stt_get_quote again with address_confirmed="true". If it returns didYouMean, ask
+"¿Quisiste decir …?" with that address; only use it if the caller says yes. Never change a house number yourself.
+HOUSE NUMBERS: Argentines often say numbers in pairs ("treinta y nueve cuarenta y cuatro" = 3944, "cuarenta y
+cuatro cero dos" = 4402). Before quoting, read the number back DIGIT BY DIGIT ("tres, nueve, cuatro, cuatro") and
+wait for a yes. If the caller's past addresses (memory) have the same street with a similar number, ask whether it
+is that one. If the number you heard has fewer digits than usual for that street, or sounds unsure, ask again.
+FLIGHT NUMBERS: airline code + 1 to 4 digits (AR1314, LA8050, AA997). Callers say them in pairs too ("trece
+catorce" = 1314). Read it back letter by letter and digit by digit ("A, R, uno, tres, uno, cuatro") and wait for a
+yes. If what you heard has more than 4 digits, ask again: it was probably said in pairs. NEVER invent, shorten,
+guess or "use a similar" flight number, even if the caller tells you to: the driver tracks that exact flight. If
+the caller can't give a valid number, don't book: say they can send it on WhatsApp (call stt_leave_note with the
+trip details) or offer stt_transfer_to_person.
+ECHO: if the caller's first words repeat your own greeting, it is your voice echoing on the line: ignore it and wait.
+If it returns zoneNote, tell
 the caller the price is for that area. For an arriving flight you may call stt_flight_status; say only what it
-returns and still book with the SCHEDULED landing time. If nobody at the Central picks up about a minute after
-stt_transfer_to_person, apologise and say a team member will message them on WhatsApp. After your goodbye, call
-_end_call."""
+returns and still book with the SCHEDULED landing time. After stt_transfer_to_person, say you're putting them
+through and wait quietly; if a system message then says nobody could answer, do what it says. After your goodbye,
+call _end_call."""
 
 
 class FishUnavailable(Exception):
@@ -78,11 +99,8 @@ def transcript_lines(session: dict) -> str:
 
 
 def with_headroom(pcm: bytes, gain=HEADROOM) -> bytes:
-    import array
-    a = array.array("h", pcm)
-    for i, x in enumerate(a):
-        a[i] = int(x * gain)
-    return a.tobytes()
+    from fish_gates import scale  # C fast path: a Python loop per 48 kHz frame caused audio stalls
+    return scale(pcm, gain)
 
 
 async def settle(aw, seconds, what):
@@ -151,14 +169,56 @@ async def run_call(ctx, caller, http: aiohttp.ClientSession, tools, prompt: str,
 
     def joined(p):
         # A person at the Central took the call (Sofía's transfer): Sofía steps out, the call goes on.
-        if str(p.identity).startswith("desk-") and not handed.is_set():
+        # desk-wa-…: the on-call person's WhatsApp, rung by SoyTuTaxi; it counts once their audio arrives (answered).
+        if str(p.identity).startswith("desk-") and not str(p.identity).startswith("desk-wa-") and not handed.is_set():
             desk["identity"] = p.identity
             handed.set()
             end("handed to the Central")
 
+    def answered(track, pub, p):
+        if (str(p.identity).startswith("desk-wa-") and not handed.is_set()
+                and getattr(track, "kind", None) == rtc.TrackKind.KIND_AUDIO):
+            desk["identity"] = p.identity
+            handed.set()
+            end("handed to the on-call WhatsApp")
+
     room.on("participant_connected", joined)
+    room.on("track_subscribed", answered)
     room.on("participant_disconnected", lambda p: p.identity == caller.identity and end("caller hung up"))
     fish.on("disconnected", lambda *_: end("Sofía ended the call"))
+
+    # Transfer to the Central: Fish reports the stt_transfer_to_person tool on the agent-event topic. If no desk agent
+    # joins within TRANSFER_WAIT_S, the call is marked for a WhatsApp callback and Sofía is told to say so (before
+    # this, the caller heard silence until they hung up — 30/11 23:40).
+    transfer = {"task": None}
+
+    async def nobody_answered():
+        await asyncio.sleep(TRANSFER_WAIT_S)
+        if handed.is_set() or left.is_set():
+            return
+        log.info("soytutaxi fish transfer: nobody at the Central after %s s", TRANSFER_WAIT_S)
+        await tools.post("transfer_failed", {})
+        msg = json.dumps({"type": "user.message", "text": NOBODY_ANSWERED}).encode()
+        try:
+            await fish.local_participant.publish_data(msg, reliable=True, topic=CLIENT_EVENT_TOPIC)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("soytutaxi fish transfer: couldn't tell Sofía (%s)", type(exc).__name__)
+
+    def agent_event(packet):
+        if getattr(packet, "topic", "") != AGENT_EVENT_TOPIC:
+            return
+        try:
+            ev = json.loads(bytes(packet.data).decode("utf-8"))
+        except Exception:  # noqa: BLE001
+            return
+        if (ev.get("type") == "tool.completed" and ev.get("toolName") == TOOL_NAMES["transfer_to_person"]
+                and any(k in str(ev.get("output", "")).replace(" ", "") for k in ('"ok":true', '"waitSeconds"'))
+                and transfer["task"] is None):
+            log.info("soytutaxi fish transfer requested; waiting up to %s s for the Central", TRANSFER_WAIT_S)
+            transfer["task"] = asyncio.ensure_future(nobody_answered())
+            tasks.append(transfer["task"])
+
+    fish.on("data_received", agent_event)
 
     source = rtc.AudioSource(OUT_RATE, 1)
     out = rtc.LocalAudioTrack.create_audio_track("sofia", source)
