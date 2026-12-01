@@ -3,7 +3,9 @@
 // The screens are the driver web app (https://bcuproject.github.io/soytutaxi/chofer) shown in a WebView, so every
 // change to the web app reaches drivers without a new install. The app adds what a web page can't do reliably:
 //  * GPS while the driver is on shift, also with the screen off (a persistent "Compartiendo tu ubicación" notice);
-//  * a loud notification with vibration when a new trip offer arrives while the app is in the background.
+//  * a loud notification with vibration when a new trip offer arrives while the app is in the background;
+//  * the microphone for the radio (push-to-talk): Android permission + the WebView's getUserMedia request,
+//    and radio audio that plays without an extra tap.
 // The page sends the app the driver's session and on/off shift over the "SttNative" JavaScript channel; the app calls
 // the same server functions the page uses (driver_report_location, driver_offers) with that session.
 
@@ -15,8 +17,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
+import 'package:permission_handler/permission_handler.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_flutter_android/webview_flutter_android.dart';
 
 const appUrl = 'https://bcuproject.github.io/soytutaxi/chofer?app=android';
 const allowedHost = 'bcuproject.github.io';
@@ -88,7 +92,9 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    web = WebViewController()
+    // The page asks for the microphone (radio): ask Android once, then let our own page use it. Nothing else
+    // (camera, other sites) is granted.
+    web = WebViewController(onPermissionRequest: onWebPermission)
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(const Color(0xFF0B0D10))
       ..addJavaScriptChannel('SttNative', onMessageReceived: (m) => onPageMessage(m.message))
@@ -107,6 +113,24 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
         },
       ))
       ..loadRequest(Uri.parse(appUrl));
+    final platform = web.platform;
+    if (platform is AndroidWebViewController) {
+      // Radio messages from the Central play as soon as they arrive (no tap needed).
+      platform.setMediaPlaybackRequiresUserGesture(false);
+    }
+  }
+
+  Future<void> onWebPermission(WebViewPermissionRequest req) async {
+    final micOnly = req.types.isNotEmpty && req.types.every((t) => t == WebViewPermissionResourceType.microphone);
+    if (!micOnly) return req.deny();
+    var status = await Permission.microphone.status;
+    if (!status.isGranted) status = await Permission.microphone.request();
+    if (status.isGranted) return req.grant();
+    await req.deny();
+    tellPage({'error': status.isPermanentlyDenied
+        ? 'El micrófono está bloqueado para la app. Activalo en Ajustes → Apps → SoyTuTaxi Chofer → Permisos → Micrófono.'
+        : 'Permití el micrófono para hablar por la radio.'});
+    if (status.isPermanentlyDenied) await openAppSettings();
   }
 
   @override
