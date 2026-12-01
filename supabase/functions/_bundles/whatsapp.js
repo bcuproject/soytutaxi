@@ -1331,10 +1331,15 @@ async function voiceTool(deps2, input) {
   const L = (es2, en2) => lang === "en" ? en2 : es2;
   const args = input.args && typeof input.args === "object" ? input.args : {};
   const pc = cfg.policy.config;
+  const web = call.channel === "web";
+  const webOnly = { status: 200, body: { ok: false, say: L(
+    "Desde la web s\xF3lo puedo tomar reservas nuevas. Para ver, cambiar o cancelar una reserva, que nos escriba por WhatsApp o lo paso con una persona.",
+    "From the website I can only take new bookings. To see, change or cancel a booking, message us on WhatsApp, or I can put you through to a person."
+  ) } };
   switch (String(input.action)) {
     case "config": {
-      const bookings = await deps2.bookingsForPhone(call.phone);
-      const memory = deps2.customerContext ? await deps2.customerContext(call.phone).catch(() => null) : null;
+      const bookings = web ? [] : await deps2.bookingsForPhone(call.phone);
+      const memory = !web && deps2.customerContext ? await deps2.customerContext(call.phone).catch(() => null) : null;
       return { status: 200, body: {
         ...operatorFacts(cfg, deps2.now),
         callerName: call.name,
@@ -1540,6 +1545,7 @@ Status: ${url}`
       ) } };
     }
     case "bookings": {
+      if (web) return webOnly;
       const list = await deps2.bookingsForPhone(call.phone);
       const ST = {
         needs_driver: ["buscando chofer", "finding a driver"],
@@ -1558,6 +1564,7 @@ Status: ${url}`
       })) } };
     }
     case "cancel": {
+      if (web) return webOnly;
       if (!deps2.cancel) return { status: 200, body: { ok: false, say: L("No puedo cancelar por tel\xE9fono; ofrec\xE9 que lo llame una persona.", "I can't cancel by phone; offer a callback.") } };
       const reference = str(args.reference, 20).toUpperCase().replace(/\s+/g, "");
       if (!/^[A-Z0-9-]{4,20}$/.test(reference)) return { status: 200, body: { ok: false, say: L("Ped\xED el c\xF3digo de la reserva.", "Ask for the booking reference.") } };
@@ -1602,6 +1609,7 @@ Status: ${url}`
       }
     }
     case "change": {
+      if (web) return webOnly;
       if (!deps2.change) return { status: 200, body: { ok: false, say: L("No puedo modificar por tel\xE9fono; ofrec\xE9 pasarlo con una persona.", "I can't change bookings by phone; offer a person.") } };
       const reference = str(args.reference, 20).toUpperCase().replace(/\s+/g, "");
       const quoteId = str(args.quoteId, 40);
@@ -1954,6 +1962,8 @@ async function mintLiveKitToken(g) {
     iat,
     exp: iat + (g.ttlSeconds ?? 4 * 3600),
     metadata: g.metadata ? JSON.stringify(g.metadata) : void 0,
+    attributes: g.attributes,
+    roomConfig: g.agents?.length ? { agents: g.agents.map((agentName) => ({ agentName })) } : void 0,
     video: {
       room: g.room,
       roomJoin: true,
@@ -2355,6 +2365,52 @@ async function runSetup(action, args, env2, g) {
     }
   }
   return fail(400, "unknown_action");
+}
+
+// supabase/functions/_shared/whatsapp/webCall.ts
+function typedPhone(text) {
+  const raw = String(text ?? "").trim();
+  if (!raw || /[a-z]/i.test(raw.replace(/whats?app|wsp|tel|cel/gi, ""))) return null;
+  let d = raw.replace(/\D/g, "");
+  const intl = raw.startsWith("+") || raw.startsWith("00");
+  if (raw.startsWith("00")) d = d.slice(2);
+  if (!intl) {
+    d = d.replace(/^0/, "");
+    const m = /^(\d{2,4})15(\d{6,8})$/.exec(d);
+    if (m && (m[1] + m[2]).length === 10) d = m[1] + m[2];
+    if (d.length === 10) d = `549${d}`;
+  }
+  if (d.startsWith("54") && !d.startsWith("549") && d.length === 12) d = `549${d.slice(2)}`;
+  return d.length >= 10 && d.length <= 15 ? d : null;
+}
+async function startWebCall(input, deps2) {
+  const phone = typedPhone(String(input.phone ?? ""));
+  if (!phone) return { ok: false, status: 400, code: "invalid_phone" };
+  const callId = `web-${crypto.randomUUID()}`;
+  const room = `stt-web-${Date.now().toString(36)}-${callId.slice(4, 12)}`;
+  const id = await deps2.start(callId, phone, room);
+  if (!id) return { ok: false, status: 429, code: "rate_limited" };
+  const token = await mintLiveKitToken({
+    apiKey: deps2.livekit.apiKey,
+    apiSecret: deps2.livekit.apiSecret,
+    identity: `caller-web-${phone}`,
+    name: "Web",
+    room,
+    canPublish: true,
+    ttlSeconds: 1800,
+    agents: [VOICE_AGENT_NAME],
+    attributes: {
+      bcu_assistant: VOICE_ASSISTANT,
+      caller_phone: `+${phone}`,
+      caller_name: "",
+      wa_call_id: callId,
+      call_channel: "web",
+      stt_token: await voiceToken(deps2.voiceSecret, callId),
+      stt_api: deps2.voiceToolUrl,
+      ...deps2.voiceAttrs
+    }
+  });
+  return { ok: true, url: deps2.livekit.url, token, room };
 }
 
 // supabase/functions/_shared/secrets.ts
@@ -5323,6 +5379,12 @@ var CORS = {
   "access-control-allow-headers": "authorization, content-type, apikey, x-client-info",
   "access-control-allow-methods": "POST, OPTIONS"
 };
+var WEB_CORS = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-headers": "content-type",
+  "access-control-allow-methods": "POST, OPTIONS",
+  "access-control-max-age": "86400"
+};
 var json = (status2, body) => new Response(JSON.stringify(body), { status: status2, headers: { ...CORS, "content-type": "application/json" } });
 var log = (o) => console.log(JSON.stringify({ fn: "whatsapp", ...o }));
 var envTemplates = {};
@@ -5421,7 +5483,8 @@ var waDb = {
       handledBy: data.handled_by,
       endedAt: data.ended_at,
       conversationId: data.conversation_id,
-      botRoom: data.bot_room ?? null
+      botRoom: data.bot_room ?? null,
+      channel: data.channel === "web" ? "web" : "whatsapp"
     } : null;
   },
   callNote: async (id, note, callback) => {
@@ -5567,8 +5630,35 @@ var background = (p) => globalThis.EdgeRuntime?.waitUntil ? globalThis.EdgeRunti
 Deno.serve(async (req) => {
   const url = new URL(req.url);
   const path = url.pathname.replace(/\/+$/, "");
-  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+  const isWebCall = path.endsWith("/web-call");
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: isWebCall ? WEB_CORS : CORS });
   await Promise.all([refreshRuntime(), SEC.refresh()]);
+  if (isWebCall) {
+    const out = (status2, body3) => new Response(JSON.stringify(body3), { status: status2, headers: { ...WEB_CORS, "content-type": "application/json" } });
+    if (req.method !== "POST") return out(405, { error: { code: "method_not_allowed" } });
+    const lk = { url: sec("LIVEKIT_URL"), apiKey: sec("LIVEKIT_API_KEY"), apiSecret: sec("LIVEKIT_API_SECRET") };
+    if (!lk.url || !lk.apiKey || !lk.apiSecret || !deps.voiceSecret) return out(503, { error: { code: "voice_not_configured" } });
+    const body2 = await req.json().catch(() => ({}));
+    const ip = (req.headers.get("x-forwarded-for") ?? "").split(",")[0].trim();
+    const ipHash = ip ? await sha256Hex(`ip:${KEY}:${ip}`) : null;
+    try {
+      const cfg = await deps.config();
+      const route = await waDb.callRoute(cfg.operatorId).catch(() => null);
+      const r = await startWebCall(body2 ?? {}, {
+        operatorId: cfg.operatorId,
+        livekit: lk,
+        voiceSecret: deps.voiceSecret,
+        voiceToolUrl: deps.voiceToolUrl,
+        voiceAttrs: { stt_voice: route?.voiceId ?? "", ...fishAttrs(deps) },
+        start: (callId, phone, room) => rpc("wa_web_call_start", { p_operator: cfg.operatorId, p_call_id: callId, p_phone: phone, p_room: room, p_ip_hash: ipHash })
+      });
+      if (r.ok) log({ level: "info", where: "web-call", room: r.room, origin: req.headers.get("origin") ?? null });
+      return r.ok ? out(200, { url: r.url, token: r.token }) : out(r.status, { error: { code: r.code } });
+    } catch (e) {
+      log({ level: "error", where: "web-call", error: String(e?.message ?? e).slice(0, 300) });
+      return out(500, { error: { code: "server_error" } });
+    }
+  }
   if (req.method === "GET") {
     const token = sec("WHATSAPP_VERIFY_TOKEN");
     if (url.searchParams.get("hub.mode") === "subscribe" && token && url.searchParams.get("hub.verify_token") === token) {

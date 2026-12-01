@@ -103,6 +103,8 @@ export interface VoiceCall {
   status: string; handledBy: string; endedAt: string | null; conversationId: string | null;
   /** LiveKit room of a bot-handled call (where a person can be added). */
   botRoom?: string | null;
+  /** "web": the call button on a website. The number was typed by the visitor (not verified): new bookings only. */
+  channel?: "whatsapp" | "web";
 }
 
 export interface VoiceDeps {
@@ -194,11 +196,16 @@ export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>)
   const L = (es: string, en: string) => (lang === "en" ? en : es);
   const args = (input.args && typeof input.args === "object" ? input.args : {}) as Record<string, unknown>;
   const pc = cfg.policy.config;
+  const web = call.channel === "web";
+  const webOnly = { status: 200, body: { ok: false, say: L(
+    "Desde la web sólo puedo tomar reservas nuevas. Para ver, cambiar o cancelar una reserva, que nos escriba por WhatsApp o lo paso con una persona.",
+    "From the website I can only take new bookings. To see, change or cancel a booking, message us on WhatsApp, or I can put you through to a person.") } };
 
   switch (String(input.action)) {
     case "config": {
-      const bookings = await deps.bookingsForPhone(call.phone);
-      const memory = deps.customerContext ? await deps.customerContext(call.phone).catch(() => null) : null;
+      // Web: the number isn't verified, so nothing about that number's bookings or history.
+      const bookings = web ? [] : await deps.bookingsForPhone(call.phone);
+      const memory = !web && deps.customerContext ? await deps.customerContext(call.phone).catch(() => null) : null;
       return { status: 200, body: {
         ...operatorFacts(cfg, deps.now),
         callerName: call.name, callerPhoneLast4: call.phone.slice(-4),
@@ -347,6 +354,7 @@ export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>)
     }
 
     case "bookings": {
+      if (web) return webOnly;
       const list = await deps.bookingsForPhone(call.phone);
       const ST: Record<string, [string, string]> = { needs_driver: ["buscando chofer", "finding a driver"], held: ["chofer reservado", "driver reserved"],
         confirmed: ["confirmada", "confirmed"], cancelled: ["cancelada", "cancelled"], requested: ["solicitada", "requested"], closed: ["finalizada", "completed"] };
@@ -356,6 +364,7 @@ export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>)
     }
 
     case "cancel": {
+      if (web) return webOnly;
       if (!deps.cancel) return { status: 200, body: { ok: false, say: L("No puedo cancelar por teléfono; ofrecé que lo llame una persona.", "I can't cancel by phone; offer a callback.") } };
       const reference = str(args.reference, 20).toUpperCase().replace(/\s+/g, "");
       if (!/^[A-Z0-9-]{4,20}$/.test(reference)) return { status: 200, body: { ok: false, say: L("Pedí el código de la reserva.", "Ask for the booking reference.") } };
@@ -391,6 +400,7 @@ export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>)
     }
 
     case "change": {
+      if (web) return webOnly;
       if (!deps.change) return { status: 200, body: { ok: false, say: L("No puedo modificar por teléfono; ofrecé pasarlo con una persona.", "I can't change bookings by phone; offer a person.") } };
       const reference = str(args.reference, 20).toUpperCase().replace(/\s+/g, "");
       const quoteId = str(args.quoteId, 40);

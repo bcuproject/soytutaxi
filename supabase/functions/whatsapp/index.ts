@@ -10,6 +10,7 @@
 //   POST /whatsapp/call-action  answer (SDP), reject or hang up a WhatsApp voice call (same staff check)
 //   POST /whatsapp/setup        WhatsApp connection setup (admin login; outbox key for no-code steps)
 //   POST /whatsapp/call-join    take a call Sofía is transferring: LiveKit token for that call's room (staff)
+//   POST /whatsapp/web-call     website call button (public, CORS *): LiveKit token to talk to Sofía from the browser
 //   POST /whatsapp/voice-tool   tools for the voice bot (LiveKit agent on the BCU server), per-call token
 // Voice bot secrets: LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET (same LiveKit project as the agent),
 //                    optional VOICE_TOKEN_SECRET.
@@ -28,11 +29,12 @@ import { fishArgs, setupFishAgent } from "../_shared/whatsapp/fishAgent.ts";
 import { mintLiveKitToken } from "../_shared/domain/livekit.ts";
 import { graph, runSetup, type SetupAction } from "../_shared/whatsapp/setup.ts";
 import { sha256Hex } from "../_shared/domain/crypto.ts";
+import { startWebCall } from "../_shared/whatsapp/webCall.ts";
 import { secretSource } from "../_shared/secrets.ts";
 import { googleGeocoder, type Geocoder } from "../_shared/geo/google.ts";
 import { aeroDataBox, type FlightProvider } from "../_shared/flights/aerodatabox.ts";
 import { aviationStack } from "../_shared/flights/aviationstack.ts";
-import { callAction, processOutbox, processWebhook, sendAndRecord, type CallRow, type ConversationRow, type ServiceDeps, type WaDb } from "../_shared/whatsapp/service.ts";
+import { callAction, fishAttrs, processOutbox, processWebhook, sendAndRecord, type CallRow, type ConversationRow, type ServiceDeps, type WaDb } from "../_shared/whatsapp/service.ts";
 
 function serviceKey(): string {
   const legacy = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -57,6 +59,12 @@ const CORS = {
   "access-control-allow-origin": env("ALLOWED_ORIGINS") || "*",
   "access-control-allow-headers": "authorization, content-type, apikey, x-client-info",
   "access-control-allow-methods": "POST, OPTIONS",
+};
+const WEB_CORS = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-headers": "content-type",
+  "access-control-allow-methods": "POST, OPTIONS",
+  "access-control-max-age": "86400",
 };
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { ...CORS, "content-type": "application/json" } });
 const log = (o: Record<string, unknown>) => console.log(JSON.stringify({ fn: "whatsapp", ...o }));
@@ -143,7 +151,8 @@ const waDb: WaDb = {
     const { data, error } = await db.from("wa_calls").select("*").eq("provider_call_id", id).maybeSingle();
     if (error) throw new Error(error.message);
     return data ? { operatorId: data.operator_id, providerCallId: data.provider_call_id, phone: data.phone_e164, waId: data.wa_id, name: data.caller_name,
-      status: data.status, handledBy: data.handled_by, endedAt: data.ended_at, conversationId: data.conversation_id, botRoom: data.bot_room ?? null } : null;
+      status: data.status, handledBy: data.handled_by, endedAt: data.ended_at, conversationId: data.conversation_id, botRoom: data.bot_room ?? null,
+      channel: data.channel === "web" ? "web" : "whatsapp" } : null;
   },
   callNote: async (id, note, callback) => { await rpc("wa_call_bot_note", { p_call_id: id, p_note: note, p_callback: callback }); },
 };
@@ -274,8 +283,34 @@ const background = (p: Promise<unknown>) => ((globalThis as any).EdgeRuntime?.wa
 Deno.serve(async (req) => {
   const url = new URL(req.url);
   const path = url.pathname.replace(/\/+$/, "");
-  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+  const isWebCall = path.endsWith("/web-call");
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: isWebCall ? WEB_CORS : CORS });
   await Promise.all([refreshRuntime(), SEC.refresh()]);
+
+  // --- Website call button (public; any site can embed it)
+  if (isWebCall) {
+    const out = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { ...WEB_CORS, "content-type": "application/json" } });
+    if (req.method !== "POST") return out(405, { error: { code: "method_not_allowed" } });
+    const lk = { url: sec("LIVEKIT_URL"), apiKey: sec("LIVEKIT_API_KEY"), apiSecret: sec("LIVEKIT_API_SECRET") };
+    if (!lk.url || !lk.apiKey || !lk.apiSecret || !deps.voiceSecret) return out(503, { error: { code: "voice_not_configured" } });
+    const body = await req.json().catch(() => ({}));
+    const ip = (req.headers.get("x-forwarded-for") ?? "").split(",")[0].trim();
+    const ipHash = ip ? await sha256Hex(`ip:${KEY}:${ip}`) : null;
+    try {
+      const cfg = await deps.config();
+      const route = await waDb.callRoute(cfg.operatorId).catch(() => null);
+      const r = await startWebCall(body ?? {}, {
+        operatorId: cfg.operatorId, livekit: lk, voiceSecret: deps.voiceSecret, voiceToolUrl: deps.voiceToolUrl!,
+        voiceAttrs: { stt_voice: route?.voiceId ?? "", ...fishAttrs(deps) },
+        start: (callId, phone, room) => rpc<string | null>("wa_web_call_start", { p_operator: cfg.operatorId, p_call_id: callId, p_phone: phone, p_room: room, p_ip_hash: ipHash }),
+      });
+      if (r.ok) log({ level: "info", where: "web-call", room: r.room, origin: req.headers.get("origin") ?? null });
+      return r.ok ? out(200, { url: r.url, token: r.token }) : out(r.status, { error: { code: r.code } });
+    } catch (e) {
+      log({ level: "error", where: "web-call", error: String((e as Error)?.message ?? e).slice(0, 300) });
+      return out(500, { error: { code: "server_error" } });
+    }
+  }
 
   // --- Meta verification handshake
   if (req.method === "GET") {

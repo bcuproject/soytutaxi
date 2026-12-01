@@ -19,6 +19,10 @@ export interface RadioGrant {
   canPublish: boolean;
   ttlSeconds?: number;
   metadata?: Record<string, unknown>;
+  /** Participant attributes (read by the voice agent). */
+  attributes?: Record<string, string>;
+  /** Agents dispatched to the room when this participant creates it. */
+  agents?: string[];
   now?: Date;
 }
 
@@ -32,6 +36,8 @@ export async function mintLiveKitToken(g: RadioGrant): Promise<string> {
     iat,
     exp: iat + (g.ttlSeconds ?? 4 * 3600),
     metadata: g.metadata ? JSON.stringify(g.metadata) : undefined,
+    attributes: g.attributes,
+    roomConfig: g.agents?.length ? { agents: g.agents.map((agentName) => ({ agentName })) } : undefined,
     video: {
       room: g.room,
       roomJoin: true,

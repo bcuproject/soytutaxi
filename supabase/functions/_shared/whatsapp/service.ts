@@ -359,7 +359,7 @@ export async function callAction(
 }
 
 /** Sofía on the Fish agent (Clara's voice) when it's set up and switched on; the server falls back to LiveKit Sofía. */
-function fishAttrs(deps: ServiceDeps): Record<string, string> {
+export function fishAttrs(deps: ServiceDeps): Record<string, string> {
   const f = deps.templates?.["fish.agent"];
   return f && f.language === "fish" && /^[a-z0-9]{16,64}$/i.test(f.name) ? { stt_engine: "fish", stt_fish_agent: f.name } : {};
 }
