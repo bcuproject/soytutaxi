@@ -113,15 +113,15 @@
     input.setCustomValidity("");
     store.set("phone", phone);
     show("live"); status(T.connecting); timeEl.textContent = "";
-    // Ask for the microphone first (inside the click), then the token.
+    ring.start();   // inside the click: browsers allow sound now
+    // Microphone permission, the LiveKit library and the call token all at once (Sofía starts picking up meanwhile).
     var mic = navigator.mediaDevices && navigator.mediaDevices.getUserMedia
       ? navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
+          .then(function (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); }, function () { throw new Error("nomic"); })
       : Promise.reject(new Error("nomic"));
-    mic.then(function (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); }, function () { throw new Error("nomic"); })
-      .then(function () {
-        return Promise.all([loadLiveKit(), fetch(ENDPOINT, { method: "POST", headers: { "content-type": "application/json" },
-          body: JSON.stringify({ phone: phone, lang: LANG }) }).then(function (r) { return r.json().then(function (j) { return { s: r.status, j: j }; }); })]);
-      })
+    var token = fetch(ENDPOINT, { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ phone: phone, lang: LANG }) }).then(function (r) { return r.json().then(function (j) { return { s: r.status, j: j }; }); });
+    Promise.all([loadLiveKit(), token, mic])
       .then(function (res) {
         var LK = res[0], r = res[1];
         if (r.s === 400) { show("intro"); input.setCustomValidity(T.badPhone); input.reportValidity(); return; }
@@ -138,12 +138,14 @@
     room.on(LK.RoomEvent.TrackSubscribed, function (track) {
       if (track.kind !== "audio") return;
       var el = track.attach(); el.style.display = "none"; root.appendChild(el); audioEls.push(el);
+      setTimeout(ring.stop, 4000);   // safety: never ring over Sofía
       agentHere();
     });
     room.on(LK.RoomEvent.ParticipantConnected, function () { agentHere(); });
     room.on(LK.RoomEvent.ActiveSpeakersChanged, function (speakers) {
       if (!started) return;
       var agent = speakers.some(function (p) { return p !== room.localParticipant; });
+      if (agent) ring.stop();
       status(agent ? T.talking : T.listening);
       panel.classList.toggle("speaking", agent);
     });
@@ -170,6 +172,7 @@
 
   function hangUp() { if (room) { var r = room; room = null; r.disconnect(); } finish(T.ended, false); }
   function cleanup() {
+    ring.stop();
     clearInterval(timer); clearTimeout(waitTimer); timer = null; started = 0; muted = false;
     muteBtn.classList.remove("off"); muteBtn.setAttribute("aria-label", T.mute);
     panel.classList.remove("speaking");
@@ -184,6 +187,37 @@
     muteBtn.setAttribute("aria-label", muted ? T.unmute : T.mute);
   }
   function status(t) { stateEl.textContent = t; }
+
+  // Ringback while Sofía picks up (425 Hz like Argentine phones, 1 s on / 2 s off; first ring right away).
+  var ring = (function () {
+    var ac = null, gain = null, osc = null, iv = null;
+    function beep() {
+      if (!ac) return;
+      var t = ac.currentTime;
+      gain.gain.cancelScheduledValues(t);
+      gain.gain.setValueAtTime(0, t);
+      gain.gain.linearRampToValueAtTime(0.07, t + 0.03);
+      gain.gain.setValueAtTime(0.07, t + 0.97);
+      gain.gain.linearRampToValueAtTime(0, t + 1.0);
+    }
+    return {
+      start: function () {
+        try {
+          var AC = window.AudioContext || window.webkitAudioContext; if (!AC || ac) return;
+          ac = new AC(); gain = ac.createGain(); gain.gain.value = 0; gain.connect(ac.destination);
+          osc = ac.createOscillator(); osc.frequency.value = 425; osc.connect(gain); osc.start();
+          beep(); iv = setInterval(beep, 3000);
+        } catch (e) { ac = null; }
+      },
+      stop: function () {
+        clearInterval(iv); iv = null;
+        if (!ac) return;
+        var a = ac; ac = null;
+        try { gain.gain.setValueAtTime(0, a.currentTime); osc.stop(a.currentTime + 0.05); } catch (e) { /* stopped */ }
+        setTimeout(function () { try { a.close(); } catch (e) { /* closed */ } }, 200);
+      },
+    };
+  })();
   window.addEventListener("pagehide", function () { if (room) room.disconnect(); });
 
   // ----------------------------------------------------------------------------- look
