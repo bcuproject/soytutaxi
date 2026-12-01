@@ -47,6 +47,10 @@ export interface VoiceBot {
   /** Hand Meta's WebRTC offer to LiveKit's WhatsApp connector, which answers and dispatches the agent. */
   accept(a: { callId: string; sdp: string; room: string; callerPhone: string; attributes: Record<string, string> }): Promise<void>;
   disconnect(callId: string): Promise<void>;
+  /** Ring a WhatsApp user from the business number into an existing room (business-initiated call). Returns Meta's call id. */
+  dial?(a: { room: string; to: string; identity: string; name: string; ringSeconds: number }): Promise<string | null>;
+  /** The person picked up: hand Meta's WebRTC answer to LiveKit. */
+  connect?(callId: string, sdp: string): Promise<void>;
 }
 
 export const VOICE_AGENT_NAME = "bcu-taxi";        // the BCU server's LiveKit worker; it routes on bcu_assistant
@@ -79,6 +83,17 @@ export function liveKitVoiceBot(cfg: { url: string; apiKey: string; apiSecret: s
     async disconnect(callId) {
       await call("DisconnectWhatsAppCall", { whatsapp_call_id: callId, whatsapp_api_key: cfg.waToken });
     },
+    async dial(a) {
+      const r = await call("DialWhatsAppCall", {
+        whatsapp_phone_number_id: cfg.phoneNumberId, whatsapp_to_phone_number: a.to.replace(/\D/g, ""), whatsapp_api_key: cfg.waToken,
+        whatsapp_cloud_api_version: "23.0", room_name: a.room, participant_identity: a.identity, participant_name: a.name,
+        ringing_timeout: `${a.ringSeconds}s`,
+      });
+      return r?.whatsapp_call_id ?? r?.whatsappCallId ?? null;
+    },
+    async connect(callId, sdp) {
+      await call("ConnectWhatsAppCall", { whatsapp_call_id: callId, sdp: { type: "answer", sdp } });
+    },
   };
 }
 
@@ -86,6 +101,8 @@ export function liveKitVoiceBot(cfg: { url: string; apiKey: string; apiSecret: s
 export interface VoiceCall {
   operatorId: string; providerCallId: string; phone: string; waId: string; name: string | null;
   status: string; handledBy: string; endedAt: string | null; conversationId: string | null;
+  /** LiveKit room of a bot-handled call (where a person can be added). */
+  botRoom?: string | null;
 }
 
 export interface VoiceDeps {
@@ -108,6 +125,8 @@ export interface VoiceDeps {
   change?(phone: string, reference: string, quoteId: string, sessionHash: string, confirm: boolean): Promise<ChangeResult>;
   /** Ask the Central for a person (a desk agent joins the LiveKit room). */
   transfer?(providerCallId: string, reason: string): Promise<{ ok: boolean }>;
+  /** Also ring the on-call person's WhatsApp into this call (they join as "desk-…", so Sofía steps out when they answer). */
+  ringStaff?(call: VoiceCall, reason: string): Promise<{ ok: boolean; reason?: string }>;
   /** Memory: what we know about this number (bookings, WhatsApp, previous calls), and saving this call's transcript. */
   customerContext?(phone: string): Promise<CustomerContext | null>;
   saveTranscript?(providerCallId: string, transcript: string): Promise<void>;
@@ -418,7 +437,10 @@ export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>)
 
     case "transfer": {
       if (!deps.transfer) return { status: 200, body: { ok: false, say: L("No hay transferencia disponible; ofrecé que lo llamen por WhatsApp.", "Transfer isn't available; offer a WhatsApp callback.") } };
-      const r = await deps.transfer(callId, str(args.reason, 300));
+      const reason = str(args.reason, 300);
+      const r = await deps.transfer(callId, reason);
+      // Ring the on-call WhatsApp too (in the background of the hold); failures fall back to Sofía's "nobody could answer".
+      if (r.ok && deps.ringStaff) await deps.ringStaff(call, reason).catch(() => ({ ok: false }));
       return { status: 200, body: r.ok
         ? { ok: true, waitSeconds: 45, say: L("Decí que lo pasás con una persona del equipo y que aguarde un momento en línea.", "Say you're putting them through to a team member and to hold on a moment.") }
         : { ok: false, say: L("No se pudo transferir; ofrecé que lo llamen por WhatsApp.", "The transfer failed; offer a WhatsApp callback.") } };

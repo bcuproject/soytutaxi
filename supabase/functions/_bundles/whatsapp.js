@@ -65,6 +65,7 @@ function parseWebhook(body) {
           profileName: names.get(from) || void 0,
           event: c.event,
           sdp: c.event === "connect" && c.session?.sdp_type === "offer" ? String(c.session.sdp ?? "") : void 0,
+          answerSdp: c.event === "connect" && c.session?.sdp_type === "answer" ? String(c.session.sdp ?? "") : void 0,
           status: c.status ? String(c.status) : void 0,
           duration: Number.isFinite(Number(c.duration)) ? Number(c.duration) : void 0,
           error: c.errors?.[0] ? `${c.errors[0].code}: ${c.errors[0].message ?? c.errors[0].title ?? ""}`.slice(0, 300) : void 0
@@ -89,6 +90,12 @@ function toGraphPayload(to, m) {
   switch (m.type) {
     case "text":
       return { ...base, type: "text", text: { body: cut(m.text, 4096), preview_url: !!m.previewUrl } };
+    case "call_permission":
+      return { ...base, type: "interactive", interactive: {
+        type: "call_permission_request",
+        body: { text: cut(m.text, 1024) },
+        action: { name: "call_permission_request" }
+      } };
     case "buttons":
       return {
         ...base,
@@ -163,6 +170,9 @@ function previewOf(m) {
   switch (m.type) {
     case "text":
       return m.text;
+    case "call_permission":
+      return `\u{1F4DE} ${m.text}
+[Permitir llamadas]`;
     case "buttons":
       return `${m.headerImage ? "\u{1F5BC}\uFE0F " : ""}${m.text}${m.footer ? `
 ${m.footer}` : ""}
@@ -1260,6 +1270,22 @@ function liveKitVoiceBot(cfg, fetchImpl = fetch) {
     },
     async disconnect(callId) {
       await call("DisconnectWhatsAppCall", { whatsapp_call_id: callId, whatsapp_api_key: cfg.waToken });
+    },
+    async dial(a) {
+      const r = await call("DialWhatsAppCall", {
+        whatsapp_phone_number_id: cfg.phoneNumberId,
+        whatsapp_to_phone_number: a.to.replace(/\D/g, ""),
+        whatsapp_api_key: cfg.waToken,
+        whatsapp_cloud_api_version: "23.0",
+        room_name: a.room,
+        participant_identity: a.identity,
+        participant_name: a.name,
+        ringing_timeout: `${a.ringSeconds}s`
+      });
+      return r?.whatsapp_call_id ?? r?.whatsappCallId ?? null;
+    },
+    async connect(callId, sdp) {
+      await call("ConnectWhatsAppCall", { whatsapp_call_id: callId, sdp: { type: "answer", sdp } });
     }
   };
 }
@@ -1649,7 +1675,9 @@ Status: ${url}` : ""}`
     }
     case "transfer": {
       if (!deps2.transfer) return { status: 200, body: { ok: false, say: L("No hay transferencia disponible; ofrec\xE9 que lo llamen por WhatsApp.", "Transfer isn't available; offer a WhatsApp callback.") } };
-      const r = await deps2.transfer(callId, str(args.reason, 300));
+      const reason = str(args.reason, 300);
+      const r = await deps2.transfer(callId, reason);
+      if (r.ok && deps2.ringStaff) await deps2.ringStaff(call, reason).catch(() => ({ ok: false }));
       return { status: 200, body: r.ok ? { ok: true, waitSeconds: 45, say: L("Dec\xED que lo pas\xE1s con una persona del equipo y que aguarde un momento en l\xEDnea.", "Say you're putting them through to a team member and to hold on a moment.") } : { ok: false, say: L("No se pudo transferir; ofrec\xE9 que lo llamen por WhatsApp.", "The transfer failed; offer a WhatsApp callback.") } };
     }
     case "transfer_failed": {
@@ -4995,6 +5023,11 @@ async function processWebhook(parsed, deps2) {
     const cfg2 = await deps2.config();
     for (const c of parsed.calls) {
       try {
+        if (c.event === "connect" && c.answerSdp) {
+          if (deps2.voiceBot?.connect) await deps2.voiceBot.connect(c.id, c.answerSdp);
+          log2({ level: "info", where: "wa-call", call: c.id, staffAnswered: true });
+          continue;
+        }
         if (c.event === "connect" && c.from && c.sdp) {
           const route = await deps2.db.callRoute(cfg2.operatorId);
           if (route.mode === "bot" && await routeToBot(deps2, cfg2.operatorId, c.id, c.from, c.profileName ?? null, c.sdp, log2, route)) continue;
@@ -5370,13 +5403,37 @@ var waDb = {
       status: data.status,
       handledBy: data.handled_by,
       endedAt: data.ended_at,
-      conversationId: data.conversation_id
+      conversationId: data.conversation_id,
+      botRoom: data.bot_room ?? null
     } : null;
   },
   callNote: async (id, note, callback) => {
     await rpc("wa_call_bot_note", { p_call_id: id, p_note: note, p_callback: callback });
   }
 };
+async function ringStaff(call) {
+  const to = (RT.templates["transfer.whatsapp"]?.name ?? "").replace(/\D/g, "");
+  if (!to || RT.templates["transfer.whatsapp"]?.language === "off") return { ok: false, reason: "not_set" };
+  if (!call.botRoom) return { ok: false, reason: "no_room" };
+  const bot = configured() && sec("LIVEKIT_URL") && sec("LIVEKIT_API_KEY") && sec("LIVEKIT_API_SECRET") ? liveKitVoiceBot({ url: sec("LIVEKIT_URL"), apiKey: sec("LIVEKIT_API_KEY"), apiSecret: sec("LIVEKIT_API_SECRET"), phoneNumberId: RT.phoneId, waToken: sec("WHATSAPP_ACCESS_TOKEN") }) : null;
+  if (!bot?.dial) return { ok: false, reason: "voice_not_configured" };
+  try {
+    const id = await bot.dial({ room: call.botRoom, to, identity: `desk-wa-${to}`, name: "Central", ringSeconds: 40 });
+    log({ level: "info", where: "transfer", rang: to.slice(-4), staffCall: id });
+    return { ok: true };
+  } catch (e) {
+    const msg = String(e?.message ?? e);
+    log({ level: "warn", where: "transfer", rang: to.slice(-4), error: msg.slice(0, 300) });
+    if (/permission|138006|138013|not.?allowed/i.test(msg)) {
+      await sender.send(to, {
+        type: "call_permission",
+        text: "Para pasarte las llamadas de los clientes cuando piden hablar con una persona, permit\xED que este n\xFAmero te llame por WhatsApp."
+      }).catch((err) => log({ level: "warn", where: "transfer", permissionRequest: String(err?.message ?? err).slice(0, 200) }));
+      return { ok: false, reason: "needs_permission" };
+    }
+    return { ok: false, reason: "dial_failed" };
+  }
+}
 var DESK_ROLES = ["admin", "dispatcher", "agent"];
 async function staffOf(userId, operatorId) {
   const { data } = await db.from("memberships").select("role").eq("operator_id", operatorId).eq("user_id", userId).eq("active", true);
@@ -5537,6 +5594,7 @@ Deno.serve(async (req) => {
         p_via: "voice"
       }),
       transfer: (id, reason) => waDb.callTransferRequest(id, reason),
+      ringStaff: (call) => ringStaff(call),
       transferFailed: (id) => waDb.callTransferFailed(id),
       customerContext: (phone) => waDb.customerContext(cfg.operatorId, phone),
       saveTranscript: (id, t) => waDb.callTranscript(id, t),

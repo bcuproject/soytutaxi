@@ -151,6 +151,12 @@ export async function processWebhook(parsed: ParsedWebhook, deps: ServiceDeps): 
     const cfg = await deps.config();
     for (const c of parsed.calls) {
       try {
+        if (c.event === "connect" && c.answerSdp) {
+          // Business-initiated call (Sofía ringing the on-call person) was answered: complete it in LiveKit.
+          if (deps.voiceBot?.connect) await deps.voiceBot.connect(c.id, c.answerSdp);
+          log({ level: "info", where: "wa-call", call: c.id, staffAnswered: true });
+          continue;
+        }
         if (c.event === "connect" && c.from && c.sdp) {
           const route = await deps.db.callRoute(cfg.operatorId);
           if (route.mode === "bot" && await routeToBot(deps, cfg.operatorId, c.id, c.from, c.profileName ?? null, c.sdp, log, route)) continue;

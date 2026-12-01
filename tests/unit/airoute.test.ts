@@ -115,3 +115,45 @@ describe("going TO the airport in a voice note (30/11 22:01)", () => {
     expect(r.replies.map(previewOf).join("\n")).not.toContain("¿Tu viaje es *desde*");
   });
 });
+
+describe("transfer rings the on-call WhatsApp (Jack, 01/12)", () => {
+  it("the answer to a business-initiated call is read from the webhook; the allow-calls request has WhatsApp's shape", async () => {
+    const { parseWebhook } = await import("@shared/whatsapp/meta.ts");
+    const p = parseWebhook({ entry: [{ changes: [{ field: "calls", value: { metadata: { phone_number_id: "1" },
+      calls: [{ id: "wacid.OUT1", from: "5491100000001", to: "5491124073544", event: "connect", direction: "BUSINESS_INITIATED",
+        session: { sdp_type: "answer", sdp: "v=0 answer" } }] } }] }] });
+    expect(p.calls[0]).toMatchObject({ id: "wacid.OUT1", event: "connect", answerSdp: "v=0 answer" });
+    expect(p.calls[0].sdp).toBeUndefined();                                       // not mistaken for a customer calling in
+    expect(toGraphPayload("5491124073544", { type: "call_permission", text: "Permití las llamadas" })).toMatchObject({
+      to: "5491124073544", type: "interactive",
+      interactive: { type: "call_permission_request", body: { text: "Permití las llamadas" }, action: { name: "call_permission_request" } } });
+  });
+
+  it("the webhook hands the answer to LiveKit and records no incoming call", async () => {
+    const { processWebhook } = await import("@shared/whatsapp/service.ts");
+    const { parseWebhook } = await import("@shared/whatsapp/meta.ts");
+    const connected: string[] = [];
+    let incoming = 0;
+    const deps = { config: async () => demoOperatorConfig(), log: () => {},
+      voiceBot: { accept: async () => {}, disconnect: async () => {}, connect: async (id: string, sdp: string) => { connected.push(`${id}|${sdp}`); } },
+      db: { callIncoming: async () => { incoming++; }, callRoute: async () => ({ mode: "desk" }) } } as never;
+    await processWebhook(parseWebhook({ entry: [{ changes: [{ field: "calls", value: { metadata: { phone_number_id: "1" },
+      calls: [{ id: "wacid.OUT2", from: "5491100000001", event: "connect", session: { sdp_type: "answer", sdp: "v=0 a2" } }] } }] }] }), deps);
+    expect(connected).toEqual(["wacid.OUT2|v=0 a2"]);
+    expect(incoming).toBe(0);
+  });
+
+  it("the transfer tool rings the on-call WhatsApp once the Central request is recorded", async () => {
+    const { voiceTool, voiceToken } = await import("@shared/whatsapp/voice.ts");
+    const NOW = new Date("2026-12-01T00:30:00Z");
+    const rang: string[] = [];
+    const r = await voiceTool({ cfg: demoOperatorConfig(), store: new MemoryStore(() => NOW), now: NOW, secret: "s", statusTokenSecret: "s", publicAppUrl: "x",
+      call: async () => ({ operatorId: "op", providerCallId: "wacid.C1", phone: "+5491100000002", waId: "5491100000002", name: null, status: "active",
+        handledBy: "bot", endedAt: null, conversationId: null, botRoom: "stt-call-1" }),
+      bookingsForPhone: async () => [], note: async () => {}, sendWhatsApp: async () => true,
+      transfer: async () => ({ ok: true }), ringStaff: async (c, reason) => { rang.push(`${c.botRoom}|${reason}`); return { ok: true }; } },
+      { callId: "wacid.C1", token: await voiceToken("s", "wacid.C1"), action: "transfer", args: { reason: "Quiere modificar su reserva" } });
+    expect(r.body).toMatchObject({ ok: true });
+    expect(rang).toEqual(["stt-call-1|Quiere modificar su reserva"]);
+  });
+});
