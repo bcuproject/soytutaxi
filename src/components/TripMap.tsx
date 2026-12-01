@@ -8,7 +8,7 @@ import type { DriverJob } from "../lib/backend";
 // Shows where the driver is, the pickup (A) and the drop-off (B); in navigation view the camera
 // tilts and turns with the car.
 
-type Pt = { lat: number; lng: number };
+export type Pt = { lat: number; lng: number };
 type Me = Pt & { heading: number | null };
 
 const BA: Pt = { lat: -34.6037, lng: -58.3816 };
@@ -22,7 +22,7 @@ const GEO_KEY = "stt_geo_v1";
 const geoCache: Record<string, Pt | null> = (() => { try { return JSON.parse(localStorage.getItem(GEO_KEY) ?? "{}"); } catch { return {}; } })();
 let geoQueue: Promise<unknown> = Promise.resolve();
 
-async function geocode(label: string): Promise<Pt | null> {
+export async function geocode(label: string): Promise<Pt | null> {
   const key = label.trim().toLowerCase();
   if (!key) return null;
   if (key in geoCache) return geoCache[key];
@@ -93,14 +93,24 @@ function setPinColor(wrap: HTMLElement, bg: string) {
   el.style.background = bg; el.style.transform = "rotate(-45deg)";
   (el.firstChild as HTMLElement).style.transform = "rotate(45deg)";
 }
-function meEl(): HTMLDivElement {
+/** The driver: a Buenos Aires taxi seen from above (black body, yellow roof), nose pointing where the car goes. */
+export function taxiEl(size = 40): HTMLDivElement {
   const el = document.createElement("div");
-  el.style.cssText = "width:34px;height:34px";
-  el.innerHTML = `<svg viewBox="0 0 34 34" width="34" height="34"><circle cx="17" cy="17" r="15" fill="rgba(59,130,246,.22)"/><path d="M17 5 L26 27 L17 22 L8 27 Z" fill="#3b82f6" stroke="#fff" stroke-width="2.5" stroke-linejoin="round"/></svg>`;
+  el.style.cssText = `width:${size}px;height:${size}px;filter:drop-shadow(0 2px 3px rgba(0,0,0,.6))`;
+  el.innerHTML = `<svg viewBox="0 0 40 40" width="${size}" height="${size}" aria-label="Tu auto">
+    <circle cx="20" cy="20" r="19" fill="rgba(245,196,0,.18)" stroke="rgba(245,196,0,.55)" stroke-width="1"/>
+    <rect x="12.5" y="6" width="15" height="28" rx="6" fill="#111" stroke="#f5c400" stroke-width="1.6"/>
+    <path d="M14.5 13.5 Q20 10.5 25.5 13.5 L24.6 17 Q20 15.6 15.4 17 Z" fill="#7cc4ff"/>
+    <rect x="14.6" y="18" width="10.8" height="8.5" rx="2" fill="#f5c400"/>
+    <path d="M15.4 28.5 Q20 30 24.6 28.5 L25.2 31 Q20 32.6 14.8 31 Z" fill="#7cc4ff" opacity=".8"/>
+    <circle cx="15.2" cy="7.6" r="1.3" fill="#fff8d0"/><circle cx="24.8" cy="7.6" r="1.3" fill="#fff8d0"/>
+    <path d="M20 0.8 L23 5 L17 5 Z" fill="#f5c400"/>
+  </svg>`;
   return el;
 }
+const meEl = () => taxiEl(40);
 
-const STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";
+export const STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";
 type View = "nav" | "overview";
 
 export function TripMap({ me, job }: { me: Me | null; job: DriverJob | null }) {
@@ -214,7 +224,7 @@ export function TripMap({ me, job }: { me: Me | null; job: DriverJob | null }) {
     }
     if (pts.length >= 2) {
       const bounds = pts.reduce((bb, p) => bb.extend([p.lng, p.lat]), new maplibregl.LngLatBounds([pts[0].lng, pts[0].lat], [pts[0].lng, pts[0].lat]));
-      m.fitBounds(bounds, { padding: { top: 80, bottom: 36, left: 40, right: 84 }, maxZoom: 15.5, pitch: 0, bearing: 0, duration: 800 });
+      m.fitBounds(bounds, { padding: { top: 130, bottom: 40, left: 40, right: 150 }, maxZoom: 15.5, pitch: 0, bearing: 0, duration: 800 });
     } else if (pts.length === 1) m.easeTo({ center: [pts[0].lng, pts[0].lat], zoom: 15, pitch: 0, bearing: 0, duration: 800 });
   }, [loaded, follow, view, threeD, me?.lat, me?.lng, me?.heading, pts]);
 
@@ -222,25 +232,28 @@ export function TripMap({ me, job }: { me: Me | null; job: DriverJob | null }) {
   useEffect(() => { setFollow(true); }, [job?.assignmentId, job?.tripStage]);
 
   const missing = job && ((!pickup && job.pickup.label) || (!dropoff && job.dropoff.label));
-  const btn = "rounded-lg bg-ink-950/90 px-2.5 py-1.5 text-xs font-semibold text-white shadow";
+  const btn = "min-h-[2.5rem] rounded-xl bg-ink-950/90 px-3 py-2 text-sm font-bold text-white shadow-lg";
+  const arrive = rt && me ? new Date(Date.now() + rt.min * 60_000).toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", hour12: false }) : null;
   return (
     <div className="relative mb-3 overflow-hidden rounded-2xl border border-ink-800" data-testid="trip-map">
-      <div ref={box} style={{ height: big ? "62vh" : 260 }} className="w-full bg-ink-900" />
-      {failed && <div className="absolute inset-0 grid place-items-center p-6 text-center text-sm text-ink-400">Este teléfono no puede mostrar el mapa.</div>}
+      <div ref={box} style={{ height: big ? "68vh" : 300 }} className="w-full bg-ink-900" />
+      {failed && <div className="absolute inset-0 grid place-items-center p-6 text-center text-sm text-ink-300">Este teléfono no puede mostrar el mapa.</div>}
       <div className="pointer-events-none absolute inset-x-2 top-2 z-10 flex items-start justify-between gap-2">
-        <div className="pointer-events-auto rounded-lg bg-ink-950/90 px-2.5 py-1.5 text-xs shadow">
-          {rt ? <><b className="text-white">{Math.max(1, Math.round(rt.min))} min</b> <span className="text-ink-300">· {rt.km.toFixed(1)} km</span>
-            <span className="text-ink-400"> {me ? (job ? (onboard ? "hasta el destino" : "hasta la búsqueda") : "") : "del viaje"}</span></>
-            : !me ? <span className="text-ink-300">Iniciá el turno para ver tu ubicación</span>
-            : <span className="text-ink-300">{job ? "Calculando ruta…" : "Tu ubicación"}</span>}
-          {missing && <div className="text-[11px] text-amber-300">Dirección no encontrada en el mapa</div>}
+        <div className="pointer-events-auto rounded-xl bg-ink-950/90 px-3 py-2 shadow-lg">
+          {rt ? <>
+            <div className="flex items-baseline gap-2"><b className="text-2xl font-extrabold leading-none text-cab-400">{Math.max(1, Math.round(rt.min))} min</b>
+              <span className="text-sm font-semibold text-ink-200">{rt.km.toFixed(1)} km</span></div>
+            <div className="mt-0.5 text-xs font-semibold text-ink-200">{me ? (job ? (onboard ? "hasta el destino" : "hasta la búsqueda") : "") : "duración del viaje"}{arrive ? ` · llegás ${arrive}` : ""}</div>
+          </> : !me ? <span className="text-sm text-ink-200">Iniciá el turno para ver tu ubicación</span>
+            : <span className="text-sm text-ink-200">{job ? "Calculando ruta…" : "Tu ubicación"}</span>}
+          {missing && <div className="text-xs font-semibold text-amber-300">Dirección no encontrada en el mapa</div>}
         </div>
         <div className="pointer-events-auto flex flex-col items-end gap-1.5">
           <button type="button" onClick={() => setBig((v) => !v)} className={btn}>{big ? "Achicar" : "Agrandar"}</button>
           {me && <button type="button" onClick={() => { setView((v) => (v === "nav" ? "overview" : "nav")); setFollow(true); }} className={btn}>
             {view === "nav" ? "Ver todo" : "Navegación"}</button>}
           <button type="button" onClick={() => setThreeD((v) => !v)} className={btn} aria-pressed={threeD}>{threeD ? "2D" : "3D"}</button>
-          {!follow && <button type="button" onClick={() => setFollow(true)} className="rounded-lg bg-cab-500 px-2.5 py-1.5 text-xs font-semibold text-ink-950 shadow">Centrar</button>}
+          {!follow && <button type="button" onClick={() => setFollow(true)} className="min-h-[2.5rem] rounded-xl bg-cab-500 px-3 py-2 text-sm font-extrabold text-ink-950 shadow-lg">Centrar</button>}
         </div>
       </div>
     </div>
