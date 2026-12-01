@@ -3364,6 +3364,8 @@ var es = {
   newOrEdit: "\xBFEs un viaje nuevo o quer\xE9s cambiar el anterior?",
   pickWhich: "\u{1F4CD} No encontr\xE9 exactamente \xAB{typed}\xBB en el mapa. \xBFEs alguno de estos? Si no, eleg\xED *Otra direcci\xF3n*.",
   pickButton: "Ver opciones",
+  askExactIn: "\u{1F4CD} \xBFA qu\xE9 direcci\xF3n en *{area}*? (calle y altura, o el nombre del lugar)",
+  askExactFrom: "\u{1F4CD} \xBFEn qu\xE9 direcci\xF3n de *{area}* te buscamos? (calle y altura, o el nombre del lugar)",
   pickOther: "\u270F\uFE0F Otra direcci\xF3n",
   btnNewTrip: "\u{1F195} Viaje nuevo",
   btnEditTrip: "\u270F\uFE0F Cambiar anterior",
@@ -3582,6 +3584,8 @@ Or tap a button (or type *1* book \xB7 *2* my booking \xB7 *3* talk to a person)
   newOrEdit: "Is this a new trip, or do you want to change the previous one?",
   pickWhich: "\u{1F4CD} I couldn't find exactly \xAB{typed}\xBB on the map. Is it one of these? If not, choose *Another address*.",
   pickButton: "See options",
+  askExactIn: "\u{1F4CD} Where exactly in *{area}*? (street and number, or the place's name)",
+  askExactFrom: "\u{1F4CD} Where in *{area}* should we pick you up? (street and number, or the place's name)",
   pickOther: "\u270F\uFE0F Another address",
   btnNewTrip: "\u{1F195} New trip",
   btnEditTrip: "\u270F\uFE0F Change previous",
@@ -4276,6 +4280,14 @@ function namedPlace(seg) {
 }
 function parseCityTrip(text) {
   if (parseAirport(text) || /\baeropuerto\b/i.test(strip(text))) return null;
+  const plain = text.split(CORRECTION).at(-1);
+  for (const m of plain.matchAll(/(?:^|[\s,.;:¿¡])((?:vamos|voy|ir|salgo|salimos|quiero ir|vengo|venimos) )?(de|desde|del)\s+([^.,;!?¿]+?)\s+(?:a|al|hasta|hacia)\s+(?!las?\b|eso\b|ese\b|esa\b|partir\b|que\b)([^.;!?¿]+)/gi)) {
+    const fromSeg = m[3].trim(), toSeg = m[4];
+    if (!m[1] && m[2].toLowerCase() !== "desde" && !/\d/.test(fromSeg)) continue;
+    const from = parsePlaceOnce(` en ${fromSeg}`) ?? (/\d/.test(fromSeg) ? null : namedPlace(fromSeg));
+    const to = parsePlaceOnce(` a ${toSeg}`) ?? namedPlace(toSeg);
+    if (from && to && strip(from) !== strip(to) && !/^(manana|hoy|las?|lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b/.test(strip(from))) return { from, to };
+  }
   const parts = text.split(CORRECTION);
   for (let i = parts.length - 1; i >= 0; i--) {
     const seg = parts[i];
@@ -4342,9 +4354,12 @@ function extractAll(text, zones, today, locale) {
   const c = parseCount(text, "carry");
   if (c !== null) e.carryOn = c;
   const st = strip(text);
-  const noLuggage = /\b(?:sin (?:equipaje|nada de equipaje)|no (?:luggage|bags)|without (?:luggage|bags))\b/.test(st);
-  if (e.largeBags === void 0 && (noLuggage || /\bsin (?:valijas?|maletas?|valija grande)\b/.test(st))) e.largeBags = 0;
-  if (e.carryOn === void 0 && (noLuggage || /\b(?:sin|ni) (?:bolsos?|bolsitos?|mochilas?|equipaje de mano)\b/.test(st))) e.carryOn = 0;
+  const NEG = "(?:sin|no (?:llevo|llevamos|tengo|tenemos|traigo|traemos|hay|vamos con|voy con))";
+  const noLuggage = new RegExp(`\\b(?:${NEG} (?:nada de )?equipajes?|no (?:luggage|bags)|without (?:luggage|bags)|no (?:llevamos|llevo|tenemos|tengo) nada)\\b`).test(st);
+  if (e.largeBags === void 0 && (noLuggage || new RegExp(`\\b${NEG} (?:valijas?|maletas?|valija grande)\\b`).test(st))) e.largeBags = 0;
+  if (e.carryOn === void 0 && (noLuggage || new RegExp(`\\b(?:${NEG}|ni) (?:bolsos?|bolsitos?|mochilas?|equipaje de mano)\\b`).test(st))) e.carryOn = 0;
+  if (e.carryOn !== void 0 && e.largeBags === void 0 && e.carryOn > 0) e.largeBags = 0;
+  if (e.largeBags !== void 0 && e.carryOn === void 0 && e.largeBags > 0) e.carryOn = 0;
   const lang = detectLanguage(text);
   if (lang) e.language = lang;
   if (wantsStaff(text)) e.wantsStaff = true;
@@ -4895,6 +4910,16 @@ ${lines.join("\n\n")}`);
     const t = this.text;
     switch (this.step) {
       case "address":
+        if (this.draft.placeArea && t.length >= 3 && !hasTripDetails({ ...e, placeText: void 0, zoneCode: void 0 })) {
+          const area = this.draft.placeArea;
+          delete this.draft.placeArea;
+          this.draft.placeText = (strip(t).includes(strip(area)) ? t : `${t}, ${area}`).slice(0, 200);
+          delete this.draft.geoLabel;
+          delete this.draft.lat;
+          delete this.draft.lng;
+          this.clearQuote();
+          return true;
+        }
         if (e.placeText && hasTripDetails({ ...e, placeText: void 0 })) {
           this.draft.placeText = e.placeText;
           this.clearQuote();
@@ -4929,6 +4954,16 @@ ${lines.join("\n\n")}`);
         return true;
       }
       case "dropoff":
+        if (this.draft.dropArea && t.length >= 3 && !hasTripDetails({ ...e, placeText: void 0, zoneCode: void 0 })) {
+          const area = this.draft.dropArea;
+          delete this.draft.dropArea;
+          this.draft.dropoffText = (strip(t).includes(strip(area)) ? t : `${t}, ${area}`).slice(0, 200);
+          delete this.draft.dropGeoLabel;
+          delete this.draft.dropLat;
+          delete this.draft.dropLng;
+          this.clearQuote();
+          return true;
+        }
         if (e.dropoffText) {
           this.draft.dropoffText = e.dropoffText;
           delete this.draft.dropGeoLabel;
@@ -5597,6 +5632,24 @@ ${this.t("flowHint")}`,
   /** City trip: both addresses on the map (each asked again once if not found), priced by road distance. */
   async quoteCityTrip(repriced) {
     const d = this.draft, cfg = this.deps.cfg;
+    for (const side of ["pickup", "dropoff"]) {
+      const text = side === "pickup" ? d.placeText : d.dropoffText;
+      const hasPoint = side === "pickup" ? d.lat != null : d.dropLat != null;
+      const area = !hasPoint && text ? areaOnly(text, cfg.zones.map((z) => z.name)) : null;
+      if (area) {
+        if (side === "pickup") {
+          d.placeArea = area;
+          delete d.placeText;
+          this.step = "address";
+        } else {
+          d.dropArea = area;
+          delete d.dropoffText;
+          this.step = "dropoff";
+        }
+        this.textOut(this.t(side === "pickup" ? "askExactFrom" : "askExactIn", { area }));
+        return;
+      }
+    }
     const geo = this.deps.geocoder ?? null;
     delete d.geoLabel;
     delete d.dropGeoLabel;
@@ -5951,6 +6004,82 @@ _${this.t("payNote")}_`,
   }
 };
 var SMALL_TALK = /[¿]?\s*(que tal|qué tal|como estas|cómo estás|como esta|cómo está|como va|cómo va|todo bien|como andas|cómo andás|cómo andas|how are you|how's it going)\s*[?]?/gi;
+var BARRIOS = [
+  "agronomia",
+  "almagro",
+  "balvanera",
+  "barracas",
+  "belgrano",
+  "boedo",
+  "caballito",
+  "chacarita",
+  "coghlan",
+  "colegiales",
+  "constitucion",
+  "flores",
+  "floresta",
+  "la boca",
+  "boca",
+  "la paternal",
+  "paternal",
+  "liniers",
+  "mataderos",
+  "monte castro",
+  "montserrat",
+  "monserrat",
+  "nueva pompeya",
+  "pompeya",
+  "nunez",
+  "palermo",
+  "palermo soho",
+  "palermo hollywood",
+  "palermo chico",
+  "parque avellaneda",
+  "parque chacabuco",
+  "parque chas",
+  "parque patricios",
+  "puerto madero",
+  "recoleta",
+  "retiro",
+  "saavedra",
+  "san cristobal",
+  "san nicolas",
+  "san telmo",
+  "velez sarsfield",
+  "versalles",
+  "villa crespo",
+  "villa del parque",
+  "villa devoto",
+  "devoto",
+  "villa general mitre",
+  "villa lugano",
+  "lugano",
+  "villa luro",
+  "villa ortuzar",
+  "villa pueyrredon",
+  "villa real",
+  "villa riachuelo",
+  "villa santa rita",
+  "villa soldati",
+  "villa urquiza",
+  "microcentro",
+  "centro",
+  "once",
+  "abasto",
+  "las canitas",
+  "barrio norte",
+  "congreso",
+  "tribunales",
+  "capital",
+  "capital federal",
+  "caba"
+];
+function areaOnly(text, zoneNames = []) {
+  const t = strip(text).replace(/^(a |al |en |por |el |la |barrio (de )?)+/, "").replace(/[.,!?]+$/, "").trim();
+  const zone = zoneNames.find((z) => strip(z) === t);
+  if (zone) return zone;
+  return BARRIOS.includes(t) ? text.trim().replace(/^(a |al |en |por |el |la )/i, "").replace(/^\p{L}/u, (c) => c.toUpperCase()) : null;
+}
 var EDIT_WORDS = /\b(cambi\w*|modific\w*|en vez de|en lugar de|corregi\w*|change|instead of|modify)\b/;
 function routeKeyOf(x) {
   if (x.direction === "city" && x.placeText && x.dropoffText) return `city|${strip(x.placeText)}|${strip(x.dropoffText)}`;

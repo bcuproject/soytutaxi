@@ -10,6 +10,7 @@ import { inCaba, quoteCity } from "@shared/geo/google.ts";
 const PLACES: Record<string, { label: string; lat: number; lng: number }> = {
   "corrientes 1659": { label: "Av. Corrientes 1659, CABA", lat: -34.6045, lng: -58.3915 },
   "puerto madero": { label: "Puerto Madero, CABA", lat: -34.6118, lng: -58.3627 },
+  "hotel madero": { label: "Hotel Madero, Rosario Vera Peñaloza 360, CABA", lat: -34.6118, lng: -58.3627 },
   "av. santa fe 3253": { label: "Av. Santa Fe 3253, CABA", lat: -34.5880, lng: -58.4110 },
   "retiro": { label: "Terminal de Ómnibus Retiro, CABA", lat: -34.5913, lng: -58.3740 },
 };
@@ -72,14 +73,14 @@ describe("city trips in the WhatsApp chat", () => {
     const say = (text: string) => send({ rawType: "text", type: "text", text });
     const tap = (id: string) => send({ rawType: "interactive", type: "reply", replyId: id, replyTitle: id });
 
-    await say("Hola, me mandas un auto para mañana a las 21 hs? Salgo de corrientes 1659 y voy a puerto madero. Somos 4.");
-    expect(conv.draft).toMatchObject({ direction: "city", placeText: "Corrientes 1659", dropoffText: "Puerto Madero", date: "2026-12-02", time: "21:00", passengers: 4 });
+    await say("Hola, me mandas un auto para mañana a las 21 hs? Salgo de corrientes 1659 y voy al hotel madero. Somos 4.");
+    expect(conv.draft).toMatchObject({ direction: "city", placeText: "Corrientes 1659", dropoffText: "Hotel Madero", date: "2026-12-02", time: "21:00", passengers: 4 });
     expect(conv.draft.airport).toBeUndefined();
     let out = await tap("bags:0");
     if (conv.step === "carry") out = await tap("carry:0");
     expect(conv.step).toBe("review");
     expect(out).toContain("Av. Corrientes 1659");
-    expect(out).toContain("Puerto Madero");
+    expect(out).toContain("Hotel Madero");
     expect(out).not.toContain("(CIU)");
   });
 
@@ -165,7 +166,7 @@ describe("special requests and 'para ahora'", () => {
 
   it("a wheelchair and child seat show on the summary", async () => {
     const t = setup("menu", {});
-    const { out } = await t.say("Mañana a las 10 salgo de corrientes 1659 y voy a puerto madero. Somos 2 con 1 valija y 1 bolso de mano. Mi mamá usa silla de ruedas plegable y puede pasar al asiento, y llevo un bebé ¿tienen sillita?");
+    const { out } = await t.say("Mañana a las 10 salgo de corrientes 1659 y voy al hotel madero. Somos 2 con 1 valija y 1 bolso de mano. Mi mamá usa silla de ruedas plegable y puede pasar al asiento, y llevo un bebé ¿tienen sillita?");
     expect(t.conv.step).toBe("review");
     expect(out).toContain("Pedidos especiales:* ♿ Silla de ruedas, plegable, puede pasar al asiento · 👶 Sillita para bebé");
   });
@@ -504,5 +505,53 @@ describe("places learned from completed trips", () => {
     const quote = [...(store as any).quotes.values()].at(-1);
     expect(quote.journey.dropoff.originalText).toBe("Plaza de los Bares");
     expect(quote.journey.dropoff.label).toContain("Plaza Serrano");
+  });
+});
+
+describe("the owner's five WhatsApp tests (1 Dec 11:45), in one chat, each with the previous trip still open", () => {
+  it("all pass", async () => {
+    const P: [string, { label: string; lat: number; lng: number }][] = [
+      ["avenida santa fe 3200", { label: "Av. Sta. Fe 3200, C1425BGT CABA", lat: -34.5880, lng: -58.4110 }],
+      ["santa fe 3200", { label: "Av. Sta. Fe 3200, C1425BGT CABA", lat: -34.5880, lng: -58.4110 }],
+      ["plaza serrano", { label: "Plaza Serrano, Honduras & Jorge Luis Borges, C1414 CABA", lat: -34.58848, lng: -58.43053 }],
+      ["gorriti 4300", { label: "Gorriti 4300, C1414BJB CABA", lat: -34.5850, lng: -58.4300 }],
+      ["junin 1760", { label: "Junín 1760, C1113 Recoleta, CABA", lat: -34.5875, lng: -58.3930 }],
+      ["hotel madero", { label: "Hotel Madero, Rosario Vera Peñaloza 360, C1107CLA CABA", lat: -34.6145, lng: -58.3640 }],
+      ["plaza italia", { label: "Plaza Italia, CABA", lat: -34.5810, lng: -58.4210 }],
+      ["teatro colon", { label: "Teatro Colón, Cerrito 628, CABA", lat: -34.6012, lng: -58.3833 }],
+    ];
+    const g = { async find(t: string) { const s = strip(t); return P.find(([k]) => s.startsWith(k))?.[1] ?? null; }, async candidates() { return []; } };
+    const NOW = new Date("2026-12-01T14:45:00Z"); const cfg = demoOperatorConfig(); cfg.policy.config.lead_time_minutes = 0;
+    const deps: EngineDeps = { cfg, now: NOW, store: new MemoryStore(() => NOW), ai: null, statusTokenSecret: "s", publicAppUrl: "https://x.test", bookingsForPhone: async () => [], geocoder: g as never };
+    let conv: ConversationState = { id: "c13", operatorId: cfg.operatorId, waId: "549123", profileName: "Max", kind: "passenger", locale: "es-AR", step: "menu", draft: {} };
+    const say = async (text: string) => { const r = await handleMessage(conv, { id: `w${Math.random()}`, from: conv.waId, timestamp: 0, rawType: "text", type: "text", text } as never, deps); conv = { ...conv, step: r.step, draft: r.draft, locale: r.locale }; return r.replies.map(previewOf).join("\n"); };
+    const d = () => conv.draft as Record<string, unknown>;
+
+    let out = await say("Buenas, nesesito un taxi para mañana a las 18:30. Buscame en Santa Fe al 3200, en Capital, y llebame a Plaza Serrano. Voy sola con una mochila.");
+    expect(conv.step).toBe("review");
+    expect(out).toContain("Av. Sta. Fe 3200"); expect(out).toContain("Plaza Serrano");
+    expect(d()).toMatchObject({ date: "2026-12-02", time: "18:30", passengers: 1, largeBags: 0, carryOn: 1 });
+
+    out = await say("Vamos de Gorriti 4300 a Recoleta el viernes a las 20. Somos 3 y no llevamos equipaje.");
+    expect(out).toContain("¿A qué dirección en *Recoleta*?");
+    expect(out).not.toContain("Confirmar");
+    expect(d()).toMatchObject({ placeText: "Gorriti 4300", date: "2026-12-04", time: "20:00", passengers: 3, largeBags: 0, carryOn: 0 });
+    out = await say("Junín 1760");
+    expect(conv.step).toBe("review");
+    expect(out).toContain("Junín 1760");
+
+    out = await say("Llego a Ezeiza el 12 de diciembre con AR1303 a las 7:10. Quiero ir al Hotel Madero. Somos dos con dos valijas grandes. Pasanos a buscar a las 8:15.");
+    expect(conv.step).toBe("review");
+    expect(d()).toMatchObject({ direction: "from_airport", airport: "EZE", placeText: "Hotel Madero", date: "2026-12-12", time: "07:10", flight: "AR1303",
+      pickupTime: "08:15", passengers: 2, largeBags: 2, carryOn: 0, pickupAt: "2026-12-12T11:15:00.000Z" });
+
+    out = await say("Otro viaje para mañana a las 10:30: desde Plaza Italia hasta el Teatro Colón. Somos cuatro y no llevamos valijas ni bolsos.");
+    expect(conv.step).toBe("review");
+    expect(d()).toMatchObject({ direction: "city", placeText: "Plaza Italia", dropoffText: "Teatro Colón", date: "2026-12-02", time: "10:30", passengers: 4, largeBags: 0, carryOn: 0 });
+    expect(d().flight).toBeUndefined(); expect(d().pickupTime).toBeUndefined();
+
+    out = await say("Perdón, para ese mismo viaje mejor a las once y cuarto. Ah, al final somos tres.");
+    expect(conv.step).toBe("review");
+    expect(d()).toMatchObject({ placeText: "Plaza Italia", dropoffText: "Teatro Colón", date: "2026-12-02", time: "11:15", passengers: 3, largeBags: 0, carryOn: 0 });
   });
 });

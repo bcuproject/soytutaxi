@@ -46,6 +46,9 @@ export interface Draft {
   /** Places Google offered for an address it couldn't confirm, waiting for the passenger to pick one. */
   choices?: { label: string; lat: number; lng: number }[];
   choiceSide?: "pickup" | "dropoff";
+  /** City trips: only a neighbourhood was given ("a Recoleta"): the exact address in it was asked for. */
+  placeArea?: string;
+  dropArea?: string;
   /** What the passenger typed before choosing from the list: saved on the booking so the place can be learned. */
   placeTyped?: string;
   dropTyped?: string;
@@ -640,6 +643,12 @@ class Turn {
     const t = this.text;
     switch (this.step) {
       case "address":
+        if (this.draft.placeArea && t.length >= 3 && !hasTripDetails({ ...e, placeText: undefined, zoneCode: undefined })) {
+          const area = this.draft.placeArea; delete this.draft.placeArea;
+          this.draft.placeText = (strip(t).includes(strip(area)) ? t : `${t}, ${area}`).slice(0, 200);
+          delete this.draft.geoLabel; delete this.draft.lat; delete this.draft.lng; this.clearQuote();
+          return true;
+        }
         // The address alone ("Honduras 5600, depto 3B") is taken as written; a sentence with other trip details
         // ("…desde el hotel familiar Gorriti hasta Ezeiza, somos tres…") gives only the place it names.
         if (e.placeText && hasTripDetails({ ...e, placeText: undefined })) { this.draft.placeText = e.placeText; this.clearQuote(); return true; }
@@ -657,6 +666,12 @@ class Turn {
       }
       case "dropoff":
         // Where to on a city trip: a sentence gives the place it names, a short answer is taken as written.
+        if (this.draft.dropArea && t.length >= 3 && !hasTripDetails({ ...e, placeText: undefined, zoneCode: undefined })) {
+          const area = this.draft.dropArea; delete this.draft.dropArea;
+          this.draft.dropoffText = (strip(t).includes(strip(area)) ? t : `${t}, ${area}`).slice(0, 200);
+          delete this.draft.dropGeoLabel; delete this.draft.dropLat; delete this.draft.dropLng; this.clearQuote();
+          return true;
+        }
         if (e.dropoffText) { this.draft.dropoffText = e.dropoffText; delete this.draft.dropGeoLabel; delete this.draft.dropLat; delete this.draft.dropLng; this.clearQuote(); return true; }
         if (e.placeText && hasTripDetails({ ...e, placeText: undefined, zoneCode: undefined })) { this.draft.dropoffText = e.placeText; this.clearQuote(); return true; }
         if (t.length >= 3 && !hasTripDetails({ ...e, placeText: undefined, zoneCode: undefined })) { this.draft.dropoffText = t.slice(0, 200); delete this.draft.dropGeoLabel; delete this.draft.dropLat; delete this.draft.dropLng; this.clearQuote(); return true; }
@@ -1127,6 +1142,18 @@ class Turn {
   /** City trip: both addresses on the map (each asked again once if not found), priced by road distance. */
   private async quoteCityTrip(repriced: boolean) {
     const d = this.draft, cfg = this.deps.cfg;
+    // Only a neighbourhood ("a Recoleta"): a car needs a door, so ask where in it before any price.
+    for (const side of ["pickup", "dropoff"] as const) {
+      const text = side === "pickup" ? d.placeText : d.dropoffText;
+      const hasPoint = side === "pickup" ? d.lat != null : d.dropLat != null;
+      const area = !hasPoint && text ? areaOnly(text, cfg.zones.map((z) => z.name)) : null;
+      if (area) {
+        if (side === "pickup") { d.placeArea = area; delete d.placeText; this.step = "address"; }
+        else { d.dropArea = area; delete d.dropoffText; this.step = "dropoff"; }
+        this.textOut(this.t(side === "pickup" ? "askExactFrom" : "askExactIn", { area }));
+        return;
+      }
+    }
     const geo = this.deps.geocoder ?? null;
     delete d.geoLabel; delete d.dropGeoLabel;
     const placed = await quoteCity({
@@ -1384,6 +1411,23 @@ class Turn {
 /** "¿Cuántas valijas entran?", "do you have child seats", "donde me espera el chofer" … */
 /** Small-talk questions that open a message ("Hola, ¿qué tal?", "how are you?") don't make it a question. */
 const SMALL_TALK = /[¿]?\s*(que tal|qué tal|como estas|cómo estás|como esta|cómo está|como va|cómo va|todo bien|como andas|cómo andás|cómo andas|how are you|how's it going)\s*[?]?/gi;
+
+/** Buenos Aires neighbourhoods: a name that is only one of these isn't a place a car can go to. */
+const BARRIOS = ["agronomia", "almagro", "balvanera", "barracas", "belgrano", "boedo", "caballito", "chacarita", "coghlan", "colegiales",
+  "constitucion", "flores", "floresta", "la boca", "boca", "la paternal", "paternal", "liniers", "mataderos", "monte castro", "montserrat", "monserrat",
+  "nueva pompeya", "pompeya", "nunez", "palermo", "palermo soho", "palermo hollywood", "palermo chico", "parque avellaneda", "parque chacabuco",
+  "parque chas", "parque patricios", "puerto madero", "recoleta", "retiro", "saavedra", "san cristobal", "san nicolas", "san telmo", "velez sarsfield",
+  "versalles", "villa crespo", "villa del parque", "villa devoto", "devoto", "villa general mitre", "villa lugano", "lugano", "villa luro",
+  "villa ortuzar", "villa pueyrredon", "villa real", "villa riachuelo", "villa santa rita", "villa soldati", "villa urquiza", "microcentro",
+  "centro", "once", "abasto", "las canitas", "barrio norte", "congreso", "tribunales", "capital", "capital federal", "caba"];
+
+/** The neighbourhood, if the text is nothing but its name ("Recoleta", "a Palermo", "el centro"). */
+export function areaOnly(text: string, zoneNames: string[] = []): string | null {
+  const t = strip(text).replace(/^(a |al |en |por |el |la |barrio (de )?)+/, "").replace(/[.,!?]+$/, "").trim();
+  const zone = zoneNames.find((z) => strip(z) === t);
+  if (zone) return zone;
+  return BARRIOS.includes(t) ? text.trim().replace(/^(a |al |en |por |el |la )/i, "").replace(/^\p{L}/u, (c) => c.toUpperCase()) : null;
+}
 
 /** "Cambiá el destino…", "en vez de…": the passenger is changing the open trip, not asking for another one. */
 const EDIT_WORDS = /\b(cambi\w*|modific\w*|en vez de|en lugar de|corregi\w*|change|instead of|modify)\b/;
