@@ -5,6 +5,7 @@
 
 import { canonicalJson, deriveStatusToken, hmacBase64Url, sessionHash, sha256Hex } from "../domain/crypto.ts";
 import { routeLabel } from "../domain/route.ts";
+import { areaOnly } from "./parse.ts";
 import { earliestPickup, needsAdaptedVehicle, needsText, type Needs } from "../domain/special.ts";
 import { formatMoney } from "../domain/fare.ts";
 import { addMinutes } from "../domain/time.ts";
@@ -293,11 +294,26 @@ export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>)
       const zone = cfg.zones.find((z) => z.active && (z.code === str(args.zone) || z.name.toLowerCase() === str(args.zone).toLowerCase()));
       if (!direction) return { status: 200, body: { ok: false, problems: [L("falta saber si es desde o hacia el aeropuerto, o un viaje dentro de la ciudad", "need to know if it's from or to the airport, or a trip within the city")] } };
       const geo = deps.geocoder ?? null;
+      // City trip from only a neighbourhood ("de Palermo"): no price until the street and number (or the place) of the
+      // pickup is known; a car needs a door. Same as the WhatsApp chat.
+      if (city) {
+        // Only the pickup: a drop-off neighbourhood is enough (priced to its centre; the door is sorted on the way).
+        for (const [which, text] of [["pickup", str(args.address)]] as const) {
+          const area = text ? areaOnly(text, cfg.zones.map((z) => z.name)) : null;
+          if (area) {
+            return { status: 200, body: { ok: false, askExactAddress: { which, area }, say: L(
+              `${which === "pickup" ? "La partida" : "El destino"} es solo un barrio (${area}). Preguntá en qué calle y altura, o qué lugar de ${area} (un hotel, un restaurante…), y llamá a get_quote de nuevo con esa dirección.`,
+              `The ${which} is only a neighbourhood (${area}). Ask for the street and number, or which place in ${area} (a hotel, a restaurant…), and call get_quote again with that address.`) } };
+          }
+        }
+      }
       const journey = {
         direction, airport: city ? "" : str(args.airport, 3).toUpperCase(), zoneCode: zone?.code ?? str(args.zone, 40),
         place: { text: str(args.address), lat: null, lng: null }, date: str(args.date, 10), time: str(args.time, 5),
         ...(city ? { dropoff: { text: str(args.dropoffAddress) } } : {}),
         flightDesignator: direction === "from_airport" ? str(args.flight, 10) || null : null,
+        // Arrivals: a pickup time the caller asked for ("pasanos a buscar a las 8:15"); used when after the landing.
+        pickupTime: direction === "from_airport" && /^\d{1,2}:\d{2}$/.test(str(args.pickupTime, 5)) ? str(args.pickupTime, 5).padStart(5, "0") : null,
         passengers: int(args.passengers), largeBags: int(args.largeBags), carryOn: int(args.carryOn ?? 0),
         vehicleClass: str(args.vehicleClass, 30) || null, locale: lang,
       };

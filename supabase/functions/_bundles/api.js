@@ -443,6 +443,85 @@ function computeCityQuote(input, cfg, opts) {
   } };
 }
 
+// supabase/functions/_shared/geo/areas.ts
+var fold = (x) => x.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
+var BARRIOS = [
+  "agronomia",
+  "almagro",
+  "balvanera",
+  "barracas",
+  "belgrano",
+  "boedo",
+  "caballito",
+  "chacarita",
+  "coghlan",
+  "colegiales",
+  "constitucion",
+  "flores",
+  "floresta",
+  "la boca",
+  "boca",
+  "la paternal",
+  "paternal",
+  "liniers",
+  "mataderos",
+  "monte castro",
+  "montserrat",
+  "monserrat",
+  "nueva pompeya",
+  "pompeya",
+  "nunez",
+  "palermo",
+  "palermo soho",
+  "palermo hollywood",
+  "palermo chico",
+  "parque avellaneda",
+  "parque chacabuco",
+  "parque chas",
+  "parque patricios",
+  "puerto madero",
+  "recoleta",
+  "retiro",
+  "saavedra",
+  "san cristobal",
+  "san nicolas",
+  "san telmo",
+  "velez sarsfield",
+  "versalles",
+  "villa crespo",
+  "villa del parque",
+  "villa devoto",
+  "devoto",
+  "villa general mitre",
+  "villa lugano",
+  "lugano",
+  "villa luro",
+  "villa ortuzar",
+  "villa pueyrredon",
+  "villa real",
+  "villa riachuelo",
+  "villa santa rita",
+  "villa soldati",
+  "villa urquiza",
+  "microcentro",
+  "centro",
+  "once",
+  "abasto",
+  "las canitas",
+  "barrio norte",
+  "congreso",
+  "tribunales",
+  "capital",
+  "capital federal",
+  "caba"
+];
+function areaOnly(text, zoneNames = []) {
+  const t = fold(text).replace(/^(a |al |en |por |el |la |barrio (de )?)+/, "").replace(/[.,!?]+$/, "").trim();
+  const zone = zoneNames.find((z) => fold(z) === t);
+  if (zone) return zone;
+  return BARRIOS.includes(t) ? text.trim().replace(/^(a |al |en |por |el |la )/i, "").replace(/^\p{L}/u, (c) => c.toUpperCase()) : null;
+}
+
 // supabase/functions/_shared/geo/google.ts
 var BA = { latitude: -34.6037, longitude: -58.3816 };
 var POI_TYPES = ["establishment", "point_of_interest", "airport", "premise", "subpremise", "transit_station", "train_station", "intersection", "lodging"];
@@ -565,15 +644,15 @@ var ABBR = {
   alte: "almirante",
   bme: "bartolome"
 };
-var fold = (x) => x.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\b([a-z]{2,5})\./g, (m, w) => ABBR[w] ? ABBR[w] + " " : m).replace(/\b(av|sta|gral|pte|dr|tte|cnel)\b/g, (w) => ABBR[w] ?? w);
+var fold2 = (x) => x.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\b([a-z]{2,5})\./g, (m, w) => ABBR[w] ? ABBR[w] + " " : m).replace(/\b(av|sta|gral|pte|dr|tte|cnel)\b/g, (w) => ABBR[w] ?? w);
 var GENERIC = new Set("avenida av avda calle pasaje pje boulevard bulevar diagonal plaza plazoleta hotel hostel restaurante restaurant bar cafe ciudad autonoma buenos aires capital federal provincia argentina caba barrio entre esquina altura numero frente cerca del las los para desde hasta casa depto departamento piso local edificio torre terminal estacion hospital sanatorio clinica teatro museo iglesia shopping centro street road".split(" "));
 var SAID_TOWNS = /\b(tigre|olivos|vicente lopez|san isidro|martinez|acassuso|beccar|florida|munro|sarandi|avellaneda|lanus|quilmes|banfield|lomas de zamora|adrogue|moron|haedo|ramos mejia|san justo|castelar|ituzaingo|hurlingham|caseros|san martin|villa ballester|pilar|nordelta|escobar|la plata|bernal|wilde|temperley|burzaco|canning|monte grande)\b/;
 function nameWords(typed) {
-  return fold(typed).replace(/,\s*(ciudad autonoma de buenos aires|buenos aires|caba|capital federal|argentina)\b.*$/, "").split(/[^a-z0-9ñ]+/).filter((w) => w.length >= 4 && !/\d/.test(w) && !GENERIC.has(w));
+  return fold2(typed).replace(/,\s*(ciudad autonoma de buenos aires|buenos aires|caba|capital federal|argentina)\b.*$/, "").split(/[^a-z0-9ñ]+/).filter((w) => w.length >= 4 && !/\d/.test(w) && !GENERIC.has(w));
 }
 function matchesTyped(typed, label) {
-  const l = fold(label), words = nameWords(typed);
-  const town = SAID_TOWNS.exec(fold(typed))?.[1];
+  const l = fold2(label), words = nameWords(typed);
+  const town = SAID_TOWNS.exec(fold2(typed))?.[1];
   if (town && !l.includes(town)) return false;
   if (!words.length) return true;
   const lw = l.split(/[^a-z0-9ñ]+/).filter(Boolean);
@@ -692,6 +771,17 @@ function googleGeocoder(key2, fetchImpl = fetch) {
       }
       return hit;
     },
+    async area(name) {
+      const u = new URL("https://maps.googleapis.com/maps/api/geocode/json");
+      u.searchParams.set("address", `${name}, Ciudad Aut\xF3noma de Buenos Aires, Argentina`);
+      u.searchParams.set("components", "country:AR");
+      u.searchParams.set("language", "es");
+      u.searchParams.set("key", key2);
+      const r = await fetchImpl(u, { signal: AbortSignal.timeout(6e3) }).catch(() => null);
+      const top = (r?.ok ? await r.json().catch(() => null) : null)?.results?.[0];
+      if (!top?.geometry?.location) return null;
+      return { label: `${name} (barrio)`, lat: top.geometry.location.lat, lng: top.geometry.location.lng };
+    },
     async candidates(text) {
       const q = String(text ?? "").trim().slice(0, 200);
       if (q.length < 3) return [];
@@ -753,6 +843,15 @@ async function quoteWithPlace(input, cfg, opts, geo2, zoneName, keepZone = false
   keepTyped(result, input.direction === "from_airport" ? "dropoff" : "pickup", input.place.text);
   return { result, found, zoneChangedTo, outsideZones };
 }
+async function areaCentre(name, cfg, geo2) {
+  const fromGoogle = await geo2.area?.(name).catch(() => null);
+  if (fromGoogle) return fromGoogle;
+  const zone = cfg.zones.find((z) => z.name.toLowerCase() === name.toLowerCase());
+  const ring = zone?.polygon?.[0];
+  if (!ring?.length) return null;
+  const lng = ring.reduce((a, p) => a + p[0], 0) / ring.length, lat = ring.reduce((a, p) => a + p[1], 0) / ring.length;
+  return { label: `${name} (barrio)`, lat, lng };
+}
 var inCaba = (g) => !!g && /\bC\d{4}[A-Z]{0,3}\b|aut[oó]noma de buenos aires|\bCABA\b/i.test(g.label) && !/provincia de buenos aires/i.test(g.label);
 var NAMES_A_PLACE = /\b(buenos aires|caba|capital federal|ciudad autonoma|provincia|argentina|tigre|olivos|vicente lopez|san isidro|martinez|acassuso|beccar|florida|munro|sarandi|avellaneda|lanus|quilmes|banfield|lomas de zamora|adrogue|ezeiza|moron|haedo|ramos mejia|san justo|castelar|ituzaingo|hurlingham|caseros|san martin|villa ballester|pilar|nordelta|escobar|la plata|bernal|wilde|temperley|burzaco|canning|monte grande)\b/;
 async function quoteCity(input, cfg, opts, geo2, confirmed = false) {
@@ -772,7 +871,9 @@ async function quoteCity(input, cfg, opts, geo2, confirmed = false) {
     return first ?? find(`${q}, Buenos Aires`);
   };
   const given = (p) => p && typeof p.lat === "number" && typeof p.lng === "number" ? { label: String(p.text ?? ""), lat: p.lat, lng: p.lng } : null;
-  const ga = given(input.place), gb = given(input.dropoff);
+  const ga = given(input.place);
+  const dropArea = !given(input.dropoff) && input.dropoff?.text ? areaOnly(String(input.dropoff.text), cfg.zones.map((z) => z.name)) : null;
+  const gb = given(input.dropoff) ?? (dropArea ? await areaCentre(dropArea, cfg, geo2) : null);
   const [a, b] = await Promise.all([ga ?? look(String(input.place?.text ?? "")), gb ?? look(String(input.dropoff?.text ?? ""))]);
   const sure = (g) => g && !g.differs ? g : null;
   const pa = sure(a), pb = sure(b);

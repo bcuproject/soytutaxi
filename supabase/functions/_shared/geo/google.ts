@@ -5,6 +5,7 @@
 import { CITY_ROAD_FACTOR, computeQuote, kmBetween } from "../domain/quote.ts";
 import { zoneFor, zonesContaining } from "../domain/geo.ts";
 import type { JourneyInput, OperatorConfig } from "../domain/types.ts";
+import { areaOnly } from "./areas.ts";
 
 export interface GeoPlace {
   label: string; lat: number; lng: number;
@@ -14,6 +15,8 @@ export interface GeoPlace {
 }
 export interface Geocoder {
   find(text: string): Promise<GeoPlace | null>;
+  /** The centre of a neighbourhood ("Recoleta"): for a drop-off given only as a neighbourhood. */
+  area?(name: string): Promise<GeoPlace | null>;
   /** Up to 3 places Google offers for a text, to let the passenger choose ("¿Cuál es?"). */
   candidates?(text: string): Promise<GeoPlace[]>;
   /** Road distance and driving time between two points (Google Routes); null if unavailable. */
@@ -235,6 +238,17 @@ export function googleGeocoder(key: string, fetchImpl: typeof fetch = fetch): Ge
       }
       return hit;
     },
+    async area(name) {
+      const u = new URL("https://maps.googleapis.com/maps/api/geocode/json");
+      u.searchParams.set("address", `${name}, Ciudad Autónoma de Buenos Aires, Argentina`);
+      u.searchParams.set("components", "country:AR");
+      u.searchParams.set("language", "es");
+      u.searchParams.set("key", key);
+      const r = await fetchImpl(u, { signal: AbortSignal.timeout(6000) }).catch(() => null);
+      const top = (r?.ok ? await r.json().catch(() => null) : null)?.results?.[0];
+      if (!top?.geometry?.location) return null;
+      return { label: `${name} (barrio)`, lat: top.geometry.location.lat, lng: top.geometry.location.lng };
+    },
     async candidates(text) {
       const q = String(text ?? "").trim().slice(0, 200);
       if (q.length < 3) return [];
@@ -330,6 +344,17 @@ export async function quoteWithPlace(input: JourneyInput, cfg: OperatorConfig, o
  * can't place (or only at another house number) is reported so the caller can be asked again; without a map
  * key, or if the caller insists, it's a manual quote for the team.
  */
+/** The centre of a neighbourhood: Google's, else the middle of the operator's zone of that name. */
+async function areaCentre(name: string, cfg: OperatorConfig, geo: Geocoder): Promise<GeoPlace | null> {
+  const fromGoogle = await geo.area?.(name).catch(() => null);
+  if (fromGoogle) return fromGoogle;
+  const zone = cfg.zones.find((z) => z.name.toLowerCase() === name.toLowerCase());
+  const ring = zone?.polygon?.[0];
+  if (!ring?.length) return null;
+  const lng = ring.reduce((a, p) => a + p[0], 0) / ring.length, lat = ring.reduce((a, p) => a + p[1], 0) / ring.length;
+  return { label: `${name} (barrio)`, lat, lng };
+}
+
 /** A place in the City of Buenos Aires: its postcode starts with C ("C1055AAP"); the Province's start with B. */
 export const inCaba = (g: GeoPlace | null): g is GeoPlace =>
   !!g && /\bC\d{4}[A-Z]{0,3}\b|aut[oó]noma de buenos aires|\bCABA\b/i.test(g.label) && !/provincia de buenos aires/i.test(g.label);
@@ -363,7 +388,11 @@ export async function quoteCity(input: JourneyInput, cfg: OperatorConfig, opts: 
   // A point the passenger already gave (a shared location 📍) is used as it is; only typed addresses go to the map.
   const given = (p: JourneyInput["place"] | null | undefined): GeoPlace | null =>
     p && typeof p.lat === "number" && typeof p.lng === "number" ? { label: String(p.text ?? ""), lat: p.lat, lng: p.lng } as GeoPlace : null;
-  const ga = given(input.place), gb = given(input.dropoff);
+  const ga = given(input.place);
+  // A drop-off that is only a neighbourhood ("a Recoleta") is enough: priced to its centre (the door is sorted on the
+  // way). A pickup always needs the door; the chat and Sofía ask for it before quoting.
+  const dropArea = !given(input.dropoff) && input.dropoff?.text ? areaOnly(String(input.dropoff.text), cfg.zones.map((z) => z.name)) : null;
+  const gb = given(input.dropoff) ?? (dropArea ? await areaCentre(dropArea, cfg, geo) : null);
   const [a, b] = await Promise.all([ga ?? look(String(input.place?.text ?? "")), gb ?? look(String(input.dropoff?.text ?? ""))]);
   const sure = (g: GeoPlace | null) => (g && !g.differs ? g : null);
   const pa = sure(a), pb = sure(b);

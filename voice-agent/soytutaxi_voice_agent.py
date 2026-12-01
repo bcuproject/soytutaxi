@@ -148,8 +148,9 @@ WHAT YOU CAN DO:
 0. CITY TRIPS: we also do rides between two addresses in Buenos Aires, with no airport (e.g. a hotel to a
    restaurant, home to the bus station). Collect the pickup address, the drop-off address, date, time, number
    of passengers and bags, then call get_quote with direction="city", address = pickup, dropoff_address =
-   drop-off, airport empty, zone = the pickup's neighbourhood if said. The price is by road distance. Then
-   read back and book exactly as below.
+   drop-off, airport empty, zone = the pickup's neighbourhood if said. The price is by distance. The PICKUP needs
+   the street and number or the place (a neighbourhood alone is not enough there); a drop-off neighbourhood alone
+   ("a Recoleta") is fine: pass it as dropoff_address. Then read back and book exactly as below.
    NOW / AHORA: if they want it "ahora", "ya", "lo antes posible", call get_quote with asap=true (date and time
    can be today and any time): the tool fills in the earliest time we can do. Say that time and its asapNote.
    SPECIAL REQUESTS (any trip): ask nothing extra, but when the caller mentions them pass them to get_quote AND
@@ -162,6 +163,9 @@ WHAT YOU CAN DO:
    to the airport), airport, zone, street address or hotel, date, time (for arrivals: the flight's SCHEDULED
    landing time and the flight number), number of passengers, large suitcases and carry-on bags. Then call
    get_quote. If it returns problems, explain them simply and ask again.
+   PICKUP TIME (arrivals): the driver normally meets them a set time after the scheduled landing. If the caller asks
+   to be picked up at a specific time ("pasanos a buscar a las 8:15"), pass it as pickup_time (HH:MM) and keep time =
+   the landing time; it is used when it is after the landing.
    FLIGHT NUMBER: arrivals need it (the driver tracks that flight). Ask for it ONCE and read it back. Never ask a
    third time and never loop on it. If the caller doesn't have it, isn't sure, or what you heard looks incomplete
    (e.g. "R023"), don't invent one: collect the rest of the trip, call leave_note with all the trip details and
@@ -238,12 +242,14 @@ class Tools:
 
 
 def quote_args(direction, airport, zone, address, date, time, passengers, large_bags, carry_on, flight, vehicle,
-               dropoff_address="", asap=False, vehicles=1, wheelchair="", wheelchair_transfer="", child_seat=False):
+               dropoff_address="", asap=False, vehicles=1, wheelchair="", wheelchair_transfer="", child_seat=False,
+               pickup_time=""):
     return {"direction": direction, "airport": (airport or "").upper()[:3], "zone": zone, "address": address,
             "date": date, "time": time, "passengers": passengers, "largeBags": large_bags, "carryOn": carry_on,
             "flight": flight or "", "vehicleClass": vehicle or "", "dropoffAddress": dropoff_address or "",
             "asap": bool(asap), "vehicles": int(vehicles or 1), "wheelchair": wheelchair or "",
-            "wheelchairTransfer": wheelchair_transfer or "", "childSeat": bool(child_seat)}
+            "wheelchairTransfer": wheelchair_transfer or "", "childSeat": bool(child_seat),
+            "pickupTime": pickup_time or ""}
 
 
 def transcript_text(session) -> str:
@@ -320,7 +326,7 @@ async def run_call(ctx, caller):
                                 passengers: int, large_bags: int, carry_on: int = 0, flight: str = "",
                                 vehicle: str = "", language: str = "es", dropoff_address: str = "",
                                 asap: bool = False, vehicles: int = 1, wheelchair: str = "",
-                                wheelchair_transfer: str = "", child_seat: bool = False) -> str:
+                                wheelchair_transfer: str = "", child_seat: bool = False, pickup_time: str = "") -> str:
                 """Price a transfer. Call it once you have all the trip details.
 
                 Args:
@@ -343,11 +349,12 @@ async def run_call(ctx, caller):
                     wheelchair: "folding", "not_folding", "yes" (unknown) or empty.
                     wheelchair_transfer: "yes"/"no" if the wheelchair user can move to the seat, else empty.
                     child_seat: true if they ask for a baby or child seat.
+                    pickup_time: arrivals only: the pickup time the caller asked for, HH:MM 24h; else empty.
                 """
                 r = await tools.post("quote", quote_args(direction, airport, zone, address, date, time, passengers,
                                                          large_bags, carry_on, flight, vehicle, dropoff_address,
                                                          asap, vehicles, wheelchair, wheelchair_transfer,
-                                                         child_seat), language)
+                                                         child_seat, pickup_time), language)
                 return json.dumps(r, ensure_ascii=False)
 
             @function_tool

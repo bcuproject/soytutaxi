@@ -37,6 +37,7 @@ export const TOOLS: ToolDef[] = [
       vehicle: S("Optional vehicle code from otherVehicles of a previous quote; empty otherwise."),
       address_confirmed: S('"true" only if the caller insisted on an address the map did not find; else "false".', ["true", "false"]),
       asap: S('"true" if they want it now / as soon as possible: the earliest time is used and returned; else "false".', ["true", "false"]),
+      pickup_time: S('Arrivals only: the pickup time the caller asked for, HH:MM 24h ("pasanos a buscar a las 8:15" = "08:15"), if different from the usual wait after landing; else empty.'),
       vehicles: S('How many cars they want, digits ("1" normally).'),
       wheelchair: S('"folding" or "not_folding" if someone uses a wheelchair ("yes" if not said); empty if none.', ["", "folding", "not_folding", "yes"]),
       wheelchair_transfer: S('"yes" / "no": can the wheelchair user move to the car seat; empty if not said.', ["", "yes", "no"]),
@@ -101,7 +102,7 @@ export function fishArgs(action: string, raw: Record<string, unknown>): Record<s
     case "quote": return { direction: s("direction"), airport: s("airport"), zone: s("zone"), address: s("address"), date: s("date"), time: s("time"),
       passengers: n("passengers"), largeBags: n("large_bags"), carryOn: n("carry_on"), flight: s("flight"), vehicleClass: s("vehicle"),
       dropoffAddress: s("dropoff_address"),
-      addressConfirmed: b("address_confirmed"), asap: b("asap"), vehicles: n("vehicles") || 1,
+      addressConfirmed: b("address_confirmed"), asap: b("asap"), pickupTime: s("pickup_time"), vehicles: n("vehicles") || 1,
       wheelchair: s("wheelchair"), wheelchairTransfer: s("wheelchair_transfer"), childSeat: b("child_seat") };
     case "book": return { quoteId: s("quote_id"), name: s("name"), paymentMode: s("payment_mode"), notes: s("notes"),
       wheelchair: s("wheelchair"), wheelchairTransfer: s("wheelchair_transfer"), childSeat: s("child_seat") === "true" };
