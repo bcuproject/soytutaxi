@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Llamá a Sofía · demo del botón</title>
+<meta name="robots" content="noindex">
+<style>
+  body{margin:0;background:#090b0e;color:#e6e8eb;font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  main{max-width:760px;margin:0 auto;padding:64px 24px 160px}
+  .tag{display:inline-block;font:600 12px/1 ui-monospace,monospace;letter-spacing:.18em;color:#090b0e;background:#f5b800;padding:6px 8px;border-radius:3px}
+  h1{font-size:40px;line-height:1.15;margin:18px 0 12px;letter-spacing:-.5px}
+  p,li{color:#aab2bd}
+  pre{background:#13171c;border:1px solid #232a33;border-radius:10px;padding:16px;overflow:auto;color:#f5d36b;font-size:14px}
+  .btn{display:inline-block;background:#f5b800;color:#090b0e;font-weight:700;padding:14px 22px;border-radius:10px;text-decoration:none;margin-top:8px}
+  h2{margin-top:44px;font-size:20px}
+  code{color:#f5d36b}
+</style>
+</head>
+<body>
+<main>
+  <span class="tag">ARRIVALS · EZE · AEP</span>
+  <h1>Reservá tu traslado hablando con Sofía</h1>
+  <p>Tocá el botón de abajo a la derecha, poné tu WhatsApp y hablá con la asistente desde el navegador:
+     <em>«Mañana a las 8 de Palermo a Ezeiza, somos dos con dos valijas»</em>.</p>
+  <a class="btn" href="#llamar">Llamar a Sofía</a>
+
+  <h2>Cómo agregarlo a tu sitio</h2>
+  <p>Pegá esta línea antes de <code>&lt;/body&gt;</code>:</p>
+  <pre>&lt;script src="https://bcuproject.github.io/soytutaxi/widget.js" async&gt;&lt;/script&gt;</pre>
+  <p>Opcional, en la misma etiqueta:</p>
+  <ul>
+    <li><code>data-color="#f5b800"</code> color del botón</li>
+    <li><code>data-label="Llamar a Sofía"</code> texto del botón</li>
+    <li><code>data-position="left"</code> botón a la izquierda</li>
+    <li><code>data-lang="en"</code> en inglés</li>
+    <li><code>data-button="false"</code> sin botón flotante (sólo tus propios botones)</li>
+  </ul>
+  <p>Cualquier enlace con <code>href="#llamar"</code> abre la llamada.</p>
+</main>
+<script>
+  (function () {
+    var s = document.createElement("script");
+    s.src = "widget.js"; s.async = true;
+    var ep = new URLSearchParams(location.search).get("endpoint");
+    if (ep) s.setAttribute("data-endpoint", ep);
+    document.body.appendChild(s);
+  })();
+</script>
+</body>
+</html>
