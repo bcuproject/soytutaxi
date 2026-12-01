@@ -192,8 +192,12 @@ class Turn {
     if (m && this.conv.driverId && this.deps.driverRespond) {
       try {
         const r = await this.deps.driverRespond(this.conv.driverId, m[1], m[2] === "a");
-        this.textOut(r.outcome === "accepted" ? this.t("offerAccepted", { ref: r.reference ?? "", url: app })
-          : r.outcome === "declined" ? this.t("offerDeclined")
+        if (r.outcome === "accepted") {
+          this.replies.push({ type: "cta", text: this.t("offerAccepted", { ref: r.reference ?? "" }),
+            button: this.locale === "en" ? "Open the app" : "Abrir la app", url: app });
+          return;
+        }
+        this.textOut(r.outcome === "declined" ? this.t("offerDeclined")
           : r.outcome === "expired" ? this.t("offerExpired") : this.t("offerTaken"));
       } catch (e) {
         this.textOut(this.t("offerError", { reason: e instanceof ApiError ? e.code : "error" }));

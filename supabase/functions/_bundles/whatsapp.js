@@ -2625,9 +2625,12 @@ This number isn't registered as a driver. Sign up here: ${app}`)];
   if (offer && st.driverId) {
     try {
       const r = await deps2.respond(st.driverId, offer[1], offer[2] === "a");
-      return [text(r.outcome === "accepted" ? `\u2705 \xA1El viaje ${r.reference ?? ""} es tuyo! Detalles en la app: ${app}
+      if (r.outcome === "accepted") {
+        return [{ type: "cta", text: `\u2705 \xA1El viaje ${r.reference ?? ""} es tuyo!
 
-The trip is yours!` : r.outcome === "declined" ? "Listo, rechazaste la oferta. / Offer declined." : r.outcome === "expired" ? "\u231B Esa oferta ya venci\xF3. / That offer has expired." : "Otro chofer tom\xF3 ese viaje primero. / Another driver took it first.")];
+The trip is yours!`, button: "Abrir la app", url: app }];
+      }
+      return [text(r.outcome === "declined" ? "Listo, rechazaste la oferta. / Offer declined." : r.outcome === "expired" ? "\u231B Esa oferta ya venci\xF3. / That offer has expired." : "Otro chofer tom\xF3 ese viaje primero. / Another driver took it first.")];
     } catch {
       return [text("No se pudo responder la oferta; prob\xE1 de nuevo o abr\xED la app. / Couldn't answer the offer; try again.")];
     }
@@ -2670,7 +2673,7 @@ var es = {
   nOffer: "\u{1F695} *Nueva oferta {ref}*\n{route}\n\u{1F5D3}\uFE0F {when}\n\u{1F465} {pax} \xB7 \u{1F9F3} {bags}\n\u{1F4B0} Gan\xE1s *{earn}*\n\u23F3 Respond\xE9 antes de las {expires}",
   btnAccept: "\u2705 Aceptar",
   btnDecline: "\u274C Rechazar",
-  nAssigned: "\u{1F4CB} *Viaje asignado {ref}*\n{route}\n\u{1F5D3}\uFE0F {when}\nDetalles en la app: {url}",
+  nAssigned: "\u{1F4CB} *Viaje asignado {ref}*\n{route}\n\u{1F5D3}\uFE0F {when}",
   nReleased: "\u21A9\uFE0F El viaje *{ref}* se quit\xF3 de tu agenda.",
   menuShort: "\xBFEn qu\xE9 te ayudo? Toc\xE1 un bot\xF3n o escrib\xED *1* reservar \xB7 *2* mi reserva \xB7 *3* hablar con alguien.",
   menuBook: "\u{1F695} Reservar",
@@ -2790,7 +2793,7 @@ var es = {
   routeFrom: "{airport} \u2192 {place}",
   routeTo: "{place} \u2192 {airport}",
   driverHello: "Hola {name} \u{1F44B} Las ofertas de viajes te llegan por ac\xE1. Para tus trabajos, turnos y la bolsa us\xE1 la app: {url}",
-  offerAccepted: "\u2705 \xA1El viaje {ref} es tuyo! Mir\xE1 los detalles en la app: {url}",
+  offerAccepted: "\u2705 \xA1El viaje {ref} es tuyo!",
   offerDeclined: "Listo, rechazaste la oferta.",
   offerTaken: "Otro chofer tom\xF3 ese viaje primero.",
   offerExpired: "Esa oferta ya venci\xF3.",
@@ -2808,7 +2811,7 @@ var es = {
   arrDoorThanks: "\u2705 Le pasamos a tu chofer: *{door}*. Ya va para ah\xED.",
   arrError: "No pudimos avisarle al chofer ({reason}). Escrib\xED *operador* y te ayudamos.",
   nDriverSpot: "\u{1F4CD} *{driver} te espera en: {spot}* ({ref})\n{car}\n\nEstado y mapa: {url}",
-  nDriverArrival: "\u{1F6EC} *{ref}*: {news}\n\nDetalles en la app: {app}",
+  nDriverArrival: "\u{1F6EC} *{ref}*: {news}",
   nArr_immigration: "{name} ya pas\xF3 migraciones",
   nArr_baggage: "{name} est\xE1 retirando el equipaje",
   nArr_outside: "{name} ya sali\xF3",
@@ -2871,7 +2874,7 @@ Or tap a button (or type *1* book \xB7 *2* my booking \xB7 *3* talk to a person)
   nOffer: "\u{1F695} *New offer {ref}*\n{route}\n\u{1F5D3}\uFE0F {when}\n\u{1F465} {pax} \xB7 \u{1F9F3} {bags}\n\u{1F4B0} You earn *{earn}*\n\u23F3 Reply before {expires}",
   btnAccept: "\u2705 Accept",
   btnDecline: "\u274C Decline",
-  nAssigned: "\u{1F4CB} *Trip assigned {ref}*\n{route}\n\u{1F5D3}\uFE0F {when}\nDetails in the app: {url}",
+  nAssigned: "\u{1F4CB} *Trip assigned {ref}*\n{route}\n\u{1F5D3}\uFE0F {when}",
   nReleased: "\u21A9\uFE0F Trip *{ref}* was removed from your schedule.",
   menuShort: "How can I help? Tap a button or type *1* book \xB7 *2* my booking \xB7 *3* talk to a person.",
   menuBook: "\u{1F695} Book a transfer",
@@ -2991,7 +2994,7 @@ Or tap a button (or type *1* book \xB7 *2* my booking \xB7 *3* talk to a person)
   routeFrom: "{airport} \u2192 {place}",
   routeTo: "{place} \u2192 {airport}",
   driverHello: "Hi {name} \u{1F44B} Trip offers arrive here. For jobs, shifts and the job board use the app: {url}",
-  offerAccepted: "\u2705 Trip {ref} is yours! See details in the app: {url}",
+  offerAccepted: "\u2705 Trip {ref} is yours!",
   offerDeclined: "OK, offer declined.",
   offerTaken: "Another driver took that trip first.",
   offerExpired: "That offer has expired.",
@@ -3009,7 +3012,7 @@ Or tap a button (or type *1* book \xB7 *2* my booking \xB7 *3* talk to a person)
   arrDoorThanks: "\u2705 We sent your driver: *{door}*. They're on their way to you.",
   arrError: "We couldn't reach your driver ({reason}). Type *agent* and we'll help.",
   nDriverSpot: "\u{1F4CD} *{driver} is waiting for you at: {spot}* ({ref})\n{car}\n\nStatus and map: {url}",
-  nDriverArrival: "\u{1F6EC} *{ref}*: {news}\n\nDetails in the app: {app}",
+  nDriverArrival: "\u{1F6EC} *{ref}*: {news}",
   nArr_immigration: "{name} is through immigration",
   nArr_baggage: "{name} is collecting their luggage",
   nArr_outside: "{name} is outside",
@@ -3595,7 +3598,16 @@ var Turn = class {
     if (m && this.conv.driverId && this.deps.driverRespond) {
       try {
         const r = await this.deps.driverRespond(this.conv.driverId, m[1], m[2] === "a");
-        this.textOut(r.outcome === "accepted" ? this.t("offerAccepted", { ref: r.reference ?? "", url: app }) : r.outcome === "declined" ? this.t("offerDeclined") : r.outcome === "expired" ? this.t("offerExpired") : this.t("offerTaken"));
+        if (r.outcome === "accepted") {
+          this.replies.push({
+            type: "cta",
+            text: this.t("offerAccepted", { ref: r.reference ?? "" }),
+            button: this.locale === "en" ? "Open the app" : "Abrir la app",
+            url: app
+          });
+          return;
+        }
+        this.textOut(r.outcome === "declined" ? this.t("offerDeclined") : r.outcome === "expired" ? this.t("offerExpired") : this.t("offerTaken"));
       } catch (e) {
         this.textOut(this.t("offerError", { reason: e instanceof ApiError ? e.code : "error" }));
       }
@@ -4869,7 +4881,7 @@ async function composeNotification(kind, ctx, opts) {
       lastInbound = d.lastInboundAt;
       const who = ctx.passenger.name.split(" ")[0] || "El pasajero";
       const news = say("es-AR", `nArr_${st}`, { name: who, door: ctx.arrival?.door ?? "" }) + (st === "outside" && ctx.arrival?.door ? say("es-AR", "nArrDoor", { door: ctx.arrival.door }) : "");
-      message = { type: "text", text: say("es-AR", "nDriverArrival", { ref: ctx.reference, news, app: `${app}/chofer` }) };
+      message = { type: "cta", text: say("es-AR", "nDriverArrival", { ref: ctx.reference, news }), button: "Abrir la app", url: `${app}/chofer` };
       params = [ctx.reference, news];
       break;
     }
@@ -4951,7 +4963,12 @@ async function composeNotification(kind, ctx, opts) {
       if (!d.verified) return { send: false, reason: "driver_whatsapp_unverified", final: true };
       to = digits(d.phone);
       lastInbound = d.lastInboundAt;
-      message = { type: "text", text: kind.endsWith("assigned") ? say(locale, "nAssigned", { ref: ctx.reference, route: route(locale), when: when2(ctx.pickupAt, locale), url: `${app}/chofer` }) : say(locale, "nReleased", { ref: ctx.reference }) };
+      message = kind.endsWith("assigned") ? {
+        type: "cta",
+        text: say(locale, "nAssigned", { ref: ctx.reference, route: route(locale), when: when2(ctx.pickupAt, locale) }),
+        button: "Abrir la app",
+        url: `${app}/chofer`
+      } : { type: "text", text: say(locale, "nReleased", { ref: ctx.reference }) };
       params = [ctx.reference, when2(ctx.pickupAt, locale)];
       break;
     }
