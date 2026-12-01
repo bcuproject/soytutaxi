@@ -389,6 +389,9 @@ export function parseCount(text: string, kind: "passengers" | "large" | "carry")
     : "(?:(?:equipajes? |bolsos? )?de mano|carry[- ]?ons?|hand luggage|mochilas?|backpacks?)";
   let m = new RegExp(`\\b${num}\\s+${nouns}\\b`).exec(t);
   if (!m && kind === "passengers") m = new RegExp(`\\b(?:somos|seremos|vamos|viajamos|we are|we're|were|party of|group of)\\s+${num}\\b`).exec(t);
+  // "Voy solo", "viajo sola", "solo yo", "just me": one passenger.
+  if (!m && kind === "passengers"
+      && /\b(?:(?:voy|viajo|vengo|estoy|ando|llego|salgo) (?:solo|sola)|solo yo|sola yo|soy (?:uno|una) sol[oa]|just me|only me|travell?ing alone|i'?m alone|on my own)\b/.test(t)) return 1;
   if (!m) return null;
   const v = /^\d+$/.test(m[1]) ? +m[1] : words[m[1]];
   return v >= 0 && v <= 60 ? v : null;

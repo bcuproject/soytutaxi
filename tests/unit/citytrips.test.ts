@@ -296,3 +296,14 @@ describe("a new route while another quote is open (1 Dec, Hospital Italiano → 
     expect(t.conv.draft).toMatchObject({ date: "2026-12-07", time: "08:30", passengers: 2 });
   });
 });
+
+describe("one passenger said in words", () => {
+  it("'voy solo', 'viajo sola', 'solo yo', 'just me' are 1; 'solo dos valijas' isn't", () => {
+    for (const t of ["Voy solo.", "viajo sola con una valija", "solo yo", "it's just me"]) expect(extractAll(t, demoOperatorConfig().zones, "2026-12-01", "es-AR").passengers).toBe(1);
+    expect(extractAll("solo dos valijas", demoOperatorConfig().zones, "2026-12-01", "es-AR").passengers).toBeUndefined();
+  });
+  it("the owner's test message (1 Dec 10:05) reads completely", () => {
+    const e = extractAll("Reservame para mañana a las 14 desde Av. Córdoba 1200 hasta el Obelisco. Perdón, me equivoqué: buscame en Córdoba 1280 y llevame al Teatro Colón. Voy solo.", demoOperatorConfig().zones, "2026-12-01", "es-AR");
+    expect(e).toMatchObject({ direction: "city", placeText: "Córdoba 1280", dropoffText: "Teatro Colón", date: "2026-12-02", time: "14:00", passengers: 1 });
+  });
+});
