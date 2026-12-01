@@ -1752,6 +1752,10 @@ function detectLanguage(text) {
   return null;
 }
 var wantsStaff = (text) => /\b(humano|persona real|hablar con (una )?persona|operador|operadora|agente|hablar con alguien|atencion humana|staff|human|agent|real person|a person|speak to someone|talk to someone)\b/.test(strip(text));
+var noFlight = (text) => {
+  const p = strip(text).replace(/[!.?¿¡,]/g, " ").replace(/\s+/g, " ").trim();
+  return /^(no|nop|nope|no se|ni idea|todavia no|aun no|no todavia|idk|dunno)$/.test(p) || /\b(no (lo |la )?tengo|no tengo (el |la )?(numero|nro|vuelo|pasaje|dato)|no (lo |me )?(se|acuerdo|recuerdo|encuentro)|no lo sabemos|no sabemos|(te |se )?(lo |la )?(paso|mando|envio|confirmo) (despues|mas tarde|luego)|despues (te )?(lo )?(paso|mando|envio)|mas tarde|no (lo )?tengo a mano|todavia no (lo )?(tengo|se)|aun no (lo )?(tengo|se)|(do ?n.?t|do not) (have|know|remember)|not sure|no idea|(i.?ll|will) (send|give|tell)( it| you)?( it)? later|later)\b/.test(p);
+};
 var wantsMenu = (text) => /^(menu|menú|hola|hi|hello|hey|buenas|buen dia|buenos dias|buenas tardes|buenas noches|inicio|start|empezar)[!. ]*$/.test(strip(text));
 var wantsCancel = (text) => /^(cancelar|cancel|salir|exit|reset|empezar de nuevo|start over)[!. ]*$/.test(strip(text));
 var wantsBooking = (text) => {
@@ -4108,6 +4112,8 @@ var es = {
   tooFar: "Solo tomamos reservas hasta {days} d\xEDas adelante.",
   badTime: "No entend\xED la hora. Escribila as\xED: *14:30*.",
   badFlight: "Ese n\xFAmero de vuelo no parece v\xE1lido. Ej.: *AR1303*, *LA4521*.",
+  noFlightOnce: "Sin problema \u{1F642} Lo usamos para seguir tu vuelo y esperarte aunque se atrase. Est\xE1 en tu pasaje o en el mail de la aerol\xEDnea (ej. *AR1303*).\n\nSi lo ten\xE9s, mand\xE1melo ac\xE1. Si no, escrib\xED *no lo tengo* y una persona del equipo termina la reserva con vos.",
+  noFlightStaff: "Listo, le paso tu reserva a una persona del equipo para terminarla sin el n\xFAmero de vuelo. Te escribe por ac\xE1 en breve \u{1F64C} Si lo consegu\xEDs antes, mandalo por ac\xE1.",
   tooSoon: "Necesitamos al menos {hours} h de anticipaci\xF3n \u23F1\uFE0F Eleg\xED otro horario, o escrib\xED *staff* y te ayuda una persona.",
   timePassed: "Ese horario ya pas\xF3 \u23F1\uFE0F Eleg\xED otro, o escrib\xED *staff* y te ayuda una persona.",
   outside: "Esa ubicaci\xF3n est\xE1 fuera de nuestras zonas. Eleg\xED la zona m\xE1s cercana o escrib\xED *staff*.",
@@ -4328,6 +4334,8 @@ Or tap a button (or type *1* book \xB7 *2* my booking \xB7 *3* talk to a person)
   tooFar: "We take bookings up to {days} days ahead.",
   badTime: "I didn't get the time. Try *14:30* or *2:30pm*.",
   badFlight: "That flight number doesn't look right. E.g. *AR1303*, *LA4521*.",
+  noFlightOnce: "No problem \u{1F642} We use it to track your flight and wait for you even if it's late. It's on your ticket or in the airline's email (e.g. *AR1303*).\n\nIf you have it, send it here. If not, type *I don't have it* and someone from the team will finish the booking with you.",
+  noFlightStaff: "OK, I'm passing your booking to someone from the team to finish without the flight number. They'll message you here shortly \u{1F64C} If you find it before then, just send it here.",
   tooSoon: "We need at least {hours} h notice \u23F1\uFE0F Pick another time, or type *staff* for a person.",
   timePassed: "That time has already passed \u23F1\uFE0F Pick another one, or type *staff* for a person.",
   outside: "That location is outside our service areas. Choose the nearest area or type *staff*.",
@@ -4703,6 +4711,12 @@ var Turn = class {
     if (!["menu", "done", "review", "name", "payment"].includes(this.step) && wantsBooking(this.text) && (extracted.direction || extracted.airport) && (extracted.placeText || extracted.zoneCode || extracted.date || extracted.time)) {
       this.resetDraft();
       this.step = "direction";
+    }
+    if (this.step === "flight" && !this.id && noFlight(this.text) && !parseFlight(this.text, true) && !extracted.flight) {
+      if (this.draft.noFlightOnce) return this.handoff("noFlightStaff");
+      this.draft.noFlightOnce = true;
+      this.textOut(this.t("noFlightOnce"));
+      return;
     }
     const stepBefore = this.step;
     const captured = this.applyStepText(extracted);

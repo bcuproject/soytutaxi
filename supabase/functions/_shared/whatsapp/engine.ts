@@ -16,7 +16,7 @@ import { customerFacts, operatorFacts, type CustomerContext } from "./facts.ts";
 import { say } from "./copy.ts";
 import type { InboundMessage, Outbound } from "./meta.ts";
 import {
-  extractAll, mentionsDay, parseCount, parseDate, parseFlight, parseTime, strip, wantsBooking, wantsCancel, wantsMenu, wantsStaff, wantsStatus,
+  extractAll, mentionsDay, noFlight, parseCount, parseDate, parseFlight, parseTime, strip, wantsBooking, wantsCancel, wantsMenu, wantsStaff, wantsStatus,
   type Extracted,
 } from "./parse.ts";
 
@@ -82,6 +82,8 @@ export interface Draft {
   lastRef?: string;
   lastUrl?: string;
   staffNotified?: boolean;
+  /** The passenger said they don't have the flight number once; a second time hands the booking to staff. */
+  noFlightOnce?: boolean;
   /** Booking waiting for a comment after a low rating. */
   rateBooking?: string;
   rateScore?: number;
@@ -378,6 +380,14 @@ class Turn {
       this.resetDraft();
       this.step = "direction";
     }
+    // "No lo tengo" to the flight question: not a wrong number. The first time, say why we need it and where to find
+    // it; the second time a person finishes the booking (staff can book without a flight number; the bot can't).
+    if (this.step === "flight" && !this.id && noFlight(this.text) && !parseFlight(this.text, true) && !extracted.flight) {
+      if (this.draft.noFlightOnce) return this.handoff("noFlightStaff");
+      this.draft.noFlightOnce = true;
+      this.textOut(this.t("noFlightOnce"));
+      return;
+    }
     const stepBefore = this.step;
     const captured = this.applyStepText(extracted);
     // Typed answers to the last two questions (name, payment) carry on with the booking, like the buttons do.
@@ -459,7 +469,7 @@ class Turn {
     });
   }
 
-  private handoff(key: "staffOn" | "manual" | "noVehicle" | "twoCars" | "wheelchairStaff", vars: Record<string, string | number> = {}) {
+  private handoff(key: "staffOn" | "manual" | "noVehicle" | "twoCars" | "wheelchairStaff" | "noFlightStaff", vars: Record<string, string | number> = {}) {
     this.step = "handoff";
     this.needsStaff = true;
     this.draft.staffNotified = true;

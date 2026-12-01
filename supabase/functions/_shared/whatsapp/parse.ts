@@ -429,6 +429,13 @@ export function detectLanguage(text: string): Locale | null {
 
 export const wantsStaff = (text: string) =>
   /\b(humano|persona real|hablar con (una )?persona|operador|operadora|agente|hablar con alguien|atencion humana|staff|human|agent|real person|a person|speak to someone|talk to someone)\b/.test(strip(text));
+/** Answering "what's your flight number?" with "I don't have it": "no lo tengo", "no sé", "después te lo paso",
+ *  "todavía no", "I don't know"… (not a wrong number, so never "not valid"). */
+export const noFlight = (text: string) => {
+  const p = strip(text).replace(/[!.?¿¡,]/g, " ").replace(/\s+/g, " ").trim();
+  return /^(no|nop|nope|no se|ni idea|todavia no|aun no|no todavia|idk|dunno)$/.test(p)
+    || /\b(no (lo |la )?tengo|no tengo (el |la )?(numero|nro|vuelo|pasaje|dato)|no (lo |me )?(se|acuerdo|recuerdo|encuentro)|no lo sabemos|no sabemos|(te |se )?(lo |la )?(paso|mando|envio|confirmo) (despues|mas tarde|luego)|despues (te )?(lo )?(paso|mando|envio)|mas tarde|no (lo )?tengo a mano|todavia no (lo )?(tengo|se)|aun no (lo )?(tengo|se)|(do ?n.?t|do not) (have|know|remember)|not sure|no idea|(i.?ll|will) (send|give|tell)( it| you)?( it)? later|later)\b/.test(p);
+};
 export const wantsMenu = (text: string) => /^(menu|menú|hola|hi|hello|hey|buenas|buen dia|buenos dias|buenas tardes|buenas noches|inicio|start|empezar)[!. ]*$/.test(strip(text));
 export const wantsCancel = (text: string) => /^(cancelar|cancel|salir|exit|reset|empezar de nuevo|start over)[!. ]*$/.test(strip(text));
 /** "quiero hacer una reserva", "reservar", "I need a taxi", "book a transfer"… (a new trip, not an existing one). */
