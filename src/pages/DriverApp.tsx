@@ -2,6 +2,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 // The map engine is big: load it only when the driver screen shows.
 const TripMap = lazy(() => import("../components/TripMap").then((m) => ({ default: m.TripMap })));
+const WorkMap = lazy(() => import("../components/WorkMap").then((m) => ({ default: m.WorkMap })));
 import type { TripStage } from "@shared/domain/types.ts";
 import { Badge, Button, Field, Input, Logo } from "../components/ui";
 import { Radio } from "../components/Radio";
@@ -51,7 +52,7 @@ function Login({ onDone, onSignup }: { onDone: (s: StaffSession) => void; onSign
       <div className="flex items-center justify-between"><Logo /><StaffLangSwitch /></div>
       <h1 className="mt-6 text-2xl font-semibold">App de choferes</h1>
       {backend.mode === "demo" ? (
-        <p className="mt-3 text-sm text-ink-300">La app de choferes necesita el modo en vivo (Supabase). En la demo podés ver el mapa en Despacho → Mapa.</p>
+        <p className="mt-3 text-sm text-ink-200">La app de choferes necesita el modo en vivo (Supabase). En la demo podés ver el mapa en Despacho → Mapa.</p>
       ) : (
         <form onSubmit={submit} className="mt-6 grid gap-4">
           <Field label="Email"><Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" /></Field>
@@ -63,14 +64,14 @@ function Login({ onDone, onSignup }: { onDone: (s: StaffSession) => void; onSign
       {backend.mode !== "demo" && (
         <button onClick={onSignup} className="mt-6 w-full rounded-2xl border border-ink-700 p-4 text-left text-sm hover:bg-ink-900" data-testid="want-to-drive">
           <b className="text-white">¿Querés manejar con SoyTuTaxi?</b><br />
-          <span className="text-ink-300">Anotate como chofer: te avisamos por WhatsApp cuando revisemos tu solicitud.</span>
+          <span className="text-ink-200">Anotate como chofer: te avisamos por WhatsApp cuando revisemos tu solicitud.</span>
         </button>
       )}
       {!inNativeApp() && (
         <a href={DRIVER_APK_URL} className="mt-8 flex items-center gap-3 rounded-2xl border border-cab-500/40 bg-cab-500/10 p-4 text-sm hover:bg-cab-500/20" data-testid="download-apk">
           <span className="text-2xl" aria-hidden>📲</span>
           <span><b className="text-white">Descargá la app para Android</b><br />
-            <span className="text-ink-300">Te avisa de viajes nuevos y comparte tu ubicación aunque la pantalla esté apagada.</span></span>
+            <span className="text-ink-200">Te avisa de viajes nuevos y comparte tu ubicación aunque la pantalla esté apagada.</span></span>
         </a>
       )}
     </div>
@@ -88,6 +89,11 @@ const savePrivate = (p: DriverPrivate) => backend.saveDriverPrivate(p);
 export default function DriverApp() {
   const [session, setSession] = useState<StaffSession | null | undefined>(undefined);
   useEffect(() => { backend.staffSession().then(setSession); }, []);
+  // Bigger text for the whole driver screen (see html.driver-big in index.css).
+  useEffect(() => {
+    document.documentElement.classList.add("driver-big");
+    return () => document.documentElement.classList.remove("driver-big");
+  }, []);
   useEffect(() => {
     const link = document.createElement("link");
     link.rel = "manifest"; link.href = `${import.meta.env.BASE_URL}manifest.webmanifest`;
@@ -116,6 +122,7 @@ function Driver({ onSignOut }: { onSignOut: () => void }) {
   const [jobs, setJobs] = useState<DriverJob[]>([]);
   const [arrivals, setArrivals] = useState<Record<string, DriverArrival>>({});
   const [tab, setTab] = useState<"jobs" | "board" | "offers" | "flights" | "radio" | "earnings">("jobs");
+  const [picked, setPicked] = useState<string | null>(null);
   const [jobBoard, setJobBoard] = useState<JobBoard | null>(null);
   const [fatal, setFatal] = useState<string | null>(null);
   const [application, setApplication] = useState<Awaited<ReturnType<typeof backend.driverApplication>>>(null);
@@ -161,10 +168,27 @@ function Driver({ onSignOut }: { onSignOut: () => void }) {
   const gps = useLocationSharing(!!me?.onShift);
 
   if (application) return <Application a={application} onRefresh={refresh} onSignOut={onSignOut} />;
-  if (fatal) return <div className="mx-auto max-w-sm px-5 py-16"><Logo /><p className="mt-6 text-ink-300">{fatal}</p><Button variant="ghost" className="mt-4" onClick={onSignOut}>Salir</Button></div>;
-  if (!me) return <div className="py-24 text-center text-ink-400">Cargando…</div>;
+  if (fatal) return <div className="mx-auto max-w-sm px-5 py-16"><Logo /><p className="mt-6 text-ink-200">{fatal}</p><Button variant="ghost" className="mt-4" onClick={onSignOut}>Salir</Button></div>;
+  if (!me) return <div className="py-24 text-center text-ink-300">Cargando…</div>;
 
   const current = jobs.find(active);
+  const money = (minor: number, cur: string) => formatMoney(minor, cur, "es-AR").replace(/,00$/, "");
+  const workPins = [
+    ...offers.map((o) => ({ id: `offer-${o.id}`, kind: "offer" as const, pickup: o.direction === "from_airport" ? o.airport : o.zone ?? "",
+      time: fmtTime(o.pickupAt), price: money(o.earningsMinor, o.currency).replace(/^[A-Z]{3}\s?/, "$") })),
+    ...(jobBoard?.jobs ?? []).map((b) => ({ id: `board-${b.bookingId}`, kind: "board" as const, pickup: b.direction === "from_airport" ? b.airport : b.zone ?? "",
+      time: fmtTime(b.pickupAt), price: money(b.earningsMinor, b.currency).replace(/^[A-Z]{3}\s?/, "$") })),
+  ].filter((p) => p.pickup);
+  const pickWork = (id: string) => {
+    setPicked(id);
+    setTab(id.startsWith("offer-") ? "offers" : "board");
+    setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "center" }), 80);
+  };
+  const workMap = workPins.length > 0 && (
+    <Suspense fallback={<div className="mb-4 h-[300px] rounded-2xl border border-ink-800 bg-ink-900" />}>
+      <WorkMap me={gps.pos} pins={workPins} selected={picked} onSelect={pickWork} />
+    </Suspense>
+  );
   const upcoming = jobs.filter((j) => active(j) && j !== current);
   const done = jobs.filter((j) => !active(j));
 
@@ -173,20 +197,20 @@ function Driver({ onSignOut }: { onSignOut: () => void }) {
       <header className="sticky top-0 z-20 border-b border-ink-800 bg-ink-950/95 px-4 py-3 backdrop-blur">
         <div className="flex items-center gap-3">
           <div className="min-w-0 flex-1">
-            <div className="truncate font-semibold">{me.fullName}</div>
-            <div className="text-xs text-ink-400">{me.vehicle ? `${me.vehicle.plate} · ${me.vehicle.description}` : "Sin vehículo asignado"}</div>
+            <div className="truncate text-lg font-bold leading-tight">{me.fullName}</div>
+            <div className="truncate text-sm text-ink-200">{me.vehicle ? `${me.vehicle.plate} · ${me.vehicle.description}` : "Sin vehículo asignado"}</div>
           </div>
           <StaffLangSwitch />
           <button onClick={() => act(() => backend.setShift(!me.onShift), me.onShift ? "Turno terminado." : "Turno iniciado. Compartiendo ubicación.")}
             disabled={busy} data-testid="shift-toggle"
-            className={cx("rounded-full px-4 py-2 text-sm font-bold", me.onShift ? "bg-emerald-500 text-ink-950" : "bg-ink-700 text-white")}>
+            className={cx("rounded-full px-4 py-2.5 text-sm font-extrabold", me.onShift ? "bg-emerald-500 text-ink-950" : "bg-ink-700 text-white")}>
             {me.onShift ? "● En turno" : "Fuera de turno"}
           </button>
         </div>
-        <div className="mt-2 flex items-center gap-2 text-[11px]">
+        <div className="mt-2 flex items-center gap-2 text-xs">
           {!online ? <Badge tone="warn">Sin conexión · datos de {syncedAt ? fmtTime(syncedAt.toISOString()) : "—"}</Badge>
-            : <span className="text-ink-400">Actualizado {syncedAt ? fmtTime(syncedAt.toISOString()) : "—"}</span>}
-          {me.onShift && <span className={cx("ml-auto", gps.error ? "text-red-300" : "text-ink-400")}>
+            : <span className="text-ink-300">Actualizado {syncedAt ? fmtTime(syncedAt.toISOString()) : "—"}</span>}
+          {me.onShift && <span className={cx("ml-auto", gps.error ? "text-red-300" : "text-ink-300")}>
             {gps.error ?? (gps.sentAt ? `📍 ubicación enviada ${fmtTime(gps.sentAt)}${gps.accuracy ? ` (±${Math.round(gps.accuracy)} m)` : ""}` : "📍 buscando GPS…")}
           </span>}
         </div>
@@ -197,16 +221,16 @@ function Driver({ onSignOut }: { onSignOut: () => void }) {
           <>
             <Suspense fallback={<div className="mb-3 h-[260px] rounded-2xl border border-ink-800 bg-ink-900" />}><TripMap me={gps.pos} job={current ?? null} /></Suspense>
             {current ? <JobCard job={current} now={now} busy={busy} act={act} arrival={arrivals[current.assignmentId]} primary /> : (
-              <p className="rounded-2xl border border-ink-800 p-6 text-center text-ink-400">
+              <p className="rounded-2xl border border-ink-800 p-6 text-center text-ink-300">
                 {me.onShift ? "Sin viajes en curso. Las ofertas aparecen en la pestaña Ofertas." : "Iniciá el turno para recibir ofertas."}
               </p>
             )}
-            {upcoming.length > 0 && <h2 className="mb-2 mt-6 text-xs font-semibold uppercase tracking-wide text-ink-400">Próximos</h2>}
+            {upcoming.length > 0 && <h2 className="mb-2 mt-6 text-xs font-semibold uppercase tracking-wide text-ink-300">Próximos</h2>}
             {upcoming.map((j) => <JobCard key={j.assignmentId} job={j} now={now} busy={busy} act={act} arrival={arrivals[j.assignmentId]} />)}
-            {current?.canDrop && <p className="-mt-1 mb-2 text-center text-[11px] text-ink-500">Podés devolver un viaje a la bolsa hasta {jobBoard?.releaseUntilHours ?? 24} h antes.</p>}
-            {done.length > 0 && <h2 className="mb-2 mt-6 text-xs font-semibold uppercase tracking-wide text-ink-400">Terminados hoy</h2>}
+            {current?.canDrop && <p className="-mt-1 mb-2 text-center text-xs text-ink-400">Podés devolver un viaje a la bolsa hasta {jobBoard?.releaseUntilHours ?? 24} h antes.</p>}
+            {done.length > 0 && <h2 className="mb-2 mt-6 text-xs font-semibold uppercase tracking-wide text-ink-300">Terminados hoy</h2>}
             {done.map((j) => (
-              <div key={j.assignmentId} className="mb-2 flex justify-between rounded-xl border border-ink-800 px-4 py-2 text-sm text-ink-400">
+              <div key={j.assignmentId} className="mb-2 flex justify-between rounded-xl border border-ink-800 px-4 py-2 text-sm text-ink-300">
                 <span className="font-mono">{j.reference}</span><span>{STAGE_ES[j.tripStage]}</span>
               </div>
             ))}
@@ -215,11 +239,12 @@ function Driver({ onSignOut }: { onSignOut: () => void }) {
 
         {tab === "board" && jobBoard && (
           <div className="space-y-2" data-testid="board">
-            <p className="mb-3 text-xs text-ink-400">
+            {workMap}
+            <p className="mb-3 text-sm text-ink-200">
               Viajes anticipados para elegir. Máximo {jobBoard.maxPerDay} por día. Los datos del pasajero aparecen al tomarlo.
               Si nadie lo toma, {jobBoard.escalateHours} h antes se ofrece al chofer más cercano.
             </p>
-            {!jobBoard.jobs.length && <p className="rounded-2xl border border-ink-800 p-6 text-center text-ink-400">No hay viajes en la bolsa para tu vehículo y horario.</p>}
+            {!jobBoard.jobs.length && <p className="rounded-2xl border border-ink-800 p-6 text-center text-ink-300">No hay viajes en la bolsa para tu vehículo y horario.</p>}
             {jobBoard.jobs.map((b, i) => {
               const newDay = i === 0 || jobBoard.jobs[i - 1].pickupLocalDate !== b.pickupLocalDate;
               const held = jobBoard.claimsByDay[b.pickupLocalDate] ?? 0;
@@ -227,26 +252,24 @@ function Driver({ onSignOut }: { onSignOut: () => void }) {
               return (
                 <div key={b.bookingId}>
                   {newDay && (
-                    <h2 className="mb-2 mt-4 flex justify-between text-xs font-semibold uppercase tracking-wide text-ink-400">
+                    <h2 className="mb-2 mt-4 flex justify-between text-xs font-semibold uppercase tracking-wide text-ink-300">
                       <span className="first-letter:uppercase">{fmtLocalDate(b.pickupLocalDate)}</span>
                       <span className={full ? "text-amber-300" : ""}>tomados {held}/{jobBoard.maxPerDay}</span>
                     </h2>
                   )}
-                  <div className="flex items-center gap-3 rounded-2xl border border-ink-800 bg-ink-900 p-3">
-                    <div className="w-14 text-center">
-                      <div className="text-lg font-bold tabular-nums">{fmtTime(b.pickupAt)}</div>
-                      <div className="text-[10px] text-ink-400">~{b.estDurationMin} min</div>
+                  <div id={`board-${b.bookingId}`} onClick={() => setPicked(`board-${b.bookingId}`)}
+                    className={cx("rounded-2xl border bg-ink-900 p-4 transition", picked === `board-${b.bookingId}` ? "border-cab-500 ring-2 ring-cab-500/60" : "border-ink-800")}>
+                    <div className="flex items-baseline justify-between gap-3">
+                      <div className="text-2xl font-extrabold tabular-nums">{fmtTime(b.pickupAt)}</div>
+                      <div className="text-xl font-extrabold text-cab-400">{money(b.earningsMinor, b.currency)}</div>
                     </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm font-medium">{b.direction === "from_airport" ? `${b.airport} → ${b.zone}` : `${b.zone} → ${b.airport}`}</div>
-                      <div className="truncate text-xs text-ink-400">{b.passengers} pas. · {b.largeBags} valijas{b.flight ? ` · ${b.flight}` : ""}</div>
-                    </div>
-                    <div className="text-right">
-                      <div className="text-sm font-bold text-cab-400">{formatMoney(b.earningsMinor, b.currency, "es-AR")}</div>
-                      <Button className="mt-1 px-3 py-1.5 text-xs" disabled={busy || full} data-testid="claim"
+                    <div className="mt-1 text-lg font-bold leading-snug">{b.direction === "from_airport" ? `${b.airport} → ${b.zone}` : `${b.zone} → ${b.airport}`}</div>
+                    <div className="mt-2 flex items-center justify-between gap-3">
+                      <div className="text-sm text-ink-200">👤 {b.passengers} · 🧳 {b.largeBags} · ~{b.estDurationMin} min{b.flight ? ` · ✈️ ${b.flight}` : ""}</div>
+                      <Button className="shrink-0 px-5 py-2.5 text-base font-extrabold" disabled={busy || full} data-testid="claim"
                         onClick={() => act(async () => {
                           const r = await backend.claim(b.bookingId);
-                          if (r.outcome === "claimed") { say(true, "¡Viaje tuyo! Lo ves en Trabajos."); }
+                          if (r.outcome === "claimed") { say(true, "¡Viaje tuyo! Lo ves en Viajes."); }
                           else say(false, r.outcome === "already_taken" ? "Otro chofer lo tomó primero." : "Ese viaje ya no está en la bolsa.");
                         })}>{full ? "Límite" : "Tomar"}</Button>
                     </div>
@@ -259,30 +282,32 @@ function Driver({ onSignOut }: { onSignOut: () => void }) {
 
         {tab === "offers" && (
           <div className="space-y-3">
-            {!offers.length && <p className="rounded-2xl border border-ink-800 p-6 text-center text-ink-400">No hay ofertas abiertas.</p>}
+            {workMap}
+            {!offers.length && <p className="rounded-2xl border border-ink-800 p-6 text-center text-ink-300">No hay ofertas abiertas.</p>}
             {offers.map((o) => {
               const left = Math.max(0, Math.round((new Date(o.expiresAt).getTime() - now) / 1000));
               return (
-                <div key={o.id} className="rounded-2xl border border-cab-500/40 bg-cab-500/5 p-4" data-testid="offer">
+                <div key={o.id} id={`offer-${o.id}`} onClick={() => setPicked(`offer-${o.id}`)}
+                  className={cx("rounded-2xl border bg-cab-500/5 p-4 transition", picked === `offer-${o.id}` ? "border-cab-500 ring-2 ring-cab-500/60" : "border-cab-500/40")} data-testid="offer">
                   <div className="flex items-start justify-between">
                     <div>
                       <div className="text-2xl font-bold tabular-nums">{fmtTime(o.pickupAt)}</div>
-                      <div className="text-xs capitalize text-ink-400">{fmtDateShort(o.pickupAt)}</div>
+                      <div className="text-xs capitalize text-ink-300">{fmtDateShort(o.pickupAt)}</div>
                     </div>
                     <div className="text-right">
-                      <div className="text-xl font-bold text-cab-400">{formatMoney(o.earningsMinor, o.currency, "es-AR")}</div>
-                      <div className={cx("text-xs tabular-nums", left < 60 ? "text-red-300" : "text-ink-400")}>vence en {Math.floor(left / 60)}:{String(left % 60).padStart(2, "0")}</div>
+                      <div className="text-2xl font-extrabold text-cab-400">{money(o.earningsMinor, o.currency)}</div>
+                      <div className={cx("text-xs tabular-nums", left < 60 ? "text-red-300" : "text-ink-300")}>vence en {Math.floor(left / 60)}:{String(left % 60).padStart(2, "0")}</div>
                     </div>
                   </div>
-                  <div className="mt-3 text-sm">
-                    {o.direction === "from_airport" ? `${o.airport} → ${o.zone}` : `${o.zone} → ${o.airport}`}{o.flight ? ` · vuelo ${o.flight}` : ""}
+                  <div className="mt-3 text-lg font-bold">
+                    {o.direction === "from_airport" ? `${o.airport} → ${o.zone}` : `${o.zone} → ${o.airport}`}{o.flight ? <span className="font-semibold text-ink-200"> · ✈️ {o.flight}</span> : ""}
                   </div>
-                  <div className="text-xs text-ink-400">{o.passengers} pas. · {o.largeBags} valijas · {o.carryOn} mano · ~{o.estDurationMin} min</div>
-                  <div className="mt-4 grid grid-cols-2 gap-2">
+                  <div className="text-sm text-ink-200">👤 {o.passengers} · 🧳 {o.largeBags} · 🎒 {o.carryOn} · ~{o.estDurationMin} min</div>
+                  <div className="mt-4 grid grid-cols-2 gap-2 [&_button]:py-4 [&_button]:text-base [&_button]:font-extrabold">
                     <Button variant="outline" disabled={busy || left === 0} onClick={() => act(async () => { await backend.respondOffer(o.id, false); }, "Oferta rechazada.")}>Rechazar</Button>
                     <Button disabled={busy || left === 0} data-testid="accept-offer" onClick={() => act(async () => {
                       const r = await backend.respondOffer(o.id, true);
-                      if (r.outcome === "accepted") { say(true, "¡Viaje tuyo! Lo ves en Trabajos."); setTab("jobs"); }
+                      if (r.outcome === "accepted") { say(true, "¡Viaje tuyo! Lo ves en Viajes."); setTab("jobs"); }
                       else say(false, r.outcome === "expired" ? "La oferta venció." : "Otro chofer lo tomó primero.");
                     })}>Aceptar</Button>
                   </div>
@@ -296,9 +321,9 @@ function Driver({ onSignOut }: { onSignOut: () => void }) {
 
         {tab === "radio" && (
           <div className="pt-6">
-            <p className="mb-4 text-center text-sm text-ink-400">Canal de despacho. Dejá la app abierta para escuchar.</p>
+            <p className="mb-4 text-center text-sm text-ink-300">Canal de despacho. Dejá la app abierta para escuchar.</p>
             <Radio disabled={!me.onShift} />
-            {!me.onShift && <p className="mt-3 text-center text-xs text-ink-500">La radio se habilita durante el turno.</p>}
+            {!me.onShift && <p className="mt-3 text-center text-xs text-ink-400">La radio se habilita durante el turno.</p>}
           </div>
         )}
 
@@ -306,7 +331,7 @@ function Driver({ onSignOut }: { onSignOut: () => void }) {
           <div className="grid gap-3">
             {([["Hoy", me.earnings.todayMinor], ["A cobrar (pendiente de liquidar)", me.earnings.accruedMinor], ["Liquidado", me.earnings.settledMinor]] as const).map(([l, v]) => (
               <div key={l} className="flex items-center justify-between rounded-2xl border border-ink-800 px-4 py-4">
-                <span className="text-sm text-ink-300">{l}</span>
+                <span className="text-sm text-ink-200">{l}</span>
                 <span className="text-xl font-bold tabular-nums">{formatMoney(v, me.earnings.currency, "es-AR")}</span>
               </div>
             ))}
@@ -314,7 +339,7 @@ function Driver({ onSignOut }: { onSignOut: () => void }) {
               <span className="text-sm text-amber-200">Efectivo cobrado a rendir</span>
               <span className="text-xl font-bold tabular-nums">{formatMoney(me.cashToHandInMinor, me.earnings.currency, "es-AR")}</span>
             </div>
-            <p className="text-xs text-ink-500">{me.earnings.trips} viaje(s). SoyTuTaxi realiza los pagos a choferes.</p>
+            <p className="text-xs text-ink-400">{me.earnings.trips} viaje(s). SoyTuTaxi realiza los pagos a choferes.</p>
             <MyPay />
             <details className="rounded-2xl border border-ink-800 px-4 py-3" data-testid="my-timetable">
               <summary className="cursor-pointer text-sm font-semibold">📅 Mi horario y ausencias</summary>
@@ -324,19 +349,22 @@ function Driver({ onSignOut }: { onSignOut: () => void }) {
               <summary className="cursor-pointer text-sm font-semibold">🏠 Mis datos y contacto de emergencia</summary>
               <div className="mt-3"><DriverPrivateForm load={loadPrivate} save={savePrivate} /></div>
             </details>
+            <Button variant="ghost" className="mt-2 w-full text-ink-300" onClick={onSignOut}>Cerrar sesión</Button>
           </div>
         )}
       </main>
 
       <nav className="fixed inset-x-0 bottom-0 z-20 border-t border-ink-800 bg-ink-950/95 backdrop-blur">
         <div className="mx-auto grid max-w-md grid-cols-6">
-          {([["jobs", "Trabajos", jobs.filter(active).length], ["board", "Bolsa", jobBoard?.jobs.length ?? 0], ["offers", "Ofertas", offers.length], ["flights", "Vuelos", 0], ["radio", "Radio", 0], ["earnings", "Ganancias", 0]] as const).map(([k, l, n]) => (
-            <button key={k} onClick={() => setTab(k)} className={cx("relative py-4 text-[12px] font-semibold", tab === k ? "text-cab-400" : "text-ink-400")}>
-              {l}{n > 0 && <span className="absolute right-1 top-1.5 grid h-5 min-w-5 place-items-center rounded-full bg-cab-500 px-1 text-[11px] text-ink-950">{n}</span>}
+          {([["jobs", "🚕", "Viajes", jobs.filter(active).length], ["board", "📋", "Bolsa", jobBoard?.jobs.length ?? 0], ["offers", "🔔", "Ofertas", offers.length], ["flights", "✈️", "Vuelos", 0], ["radio", "📻", "Radio", 0], ["earnings", "💰", "Plata", 0]] as const).map(([k, icon, l, n]) => (
+            <button key={k} onClick={() => setTab(k)} aria-current={tab === k ? "page" : undefined}
+              className={cx("relative flex flex-col items-center gap-0.5 pb-2.5 pt-2 text-[0.72rem] font-bold leading-none", tab === k ? "text-cab-400" : "text-ink-200")}>
+              <span className={cx("text-[1.35rem] leading-none", tab === k ? "" : "opacity-80 grayscale-[40%]")} aria-hidden>{icon}</span>{l}
+              {tab === k && <span className="absolute inset-x-3 top-0 h-[3px] rounded-b bg-cab-500" />}
+              {n > 0 && <span className="absolute right-1 top-1 grid h-5 min-w-5 place-items-center rounded-full bg-cab-500 px-1 text-xs font-extrabold text-ink-950">{n}</span>}
             </button>
           ))}
         </div>
-        <button onClick={onSignOut} className="absolute -top-7 right-2 text-[11px] text-ink-500">Salir</button>
       </nav>
 
       {toast && <div role="status" className={cx("fixed inset-x-4 bottom-20 z-30 mx-auto max-w-md rounded-xl px-4 py-3 text-sm font-medium shadow-lg", toast.ok ? "bg-emerald-500 text-ink-950" : "bg-red-500 text-white")}>{toast.text}</div>}
@@ -367,31 +395,31 @@ function MyPay() {
         </div>
         {st.lines.slice(-30).map((l, i) => (
           <div key={i} className="flex justify-between border-t border-ink-800 py-1.5 text-xs">
-            <span className="text-ink-300">{fmtDateShort(l.at)} · {l.kind === "trip" ? `Viaje ${l.reference}` : l.kind === "cash" ? `Efectivo ${l.reference}` : `Ajuste: ${l.note}`}</span>
+            <span className="text-ink-200">{fmtDateShort(l.at)} · {l.kind === "trip" ? `Viaje ${l.reference}` : l.kind === "cash" ? `Efectivo ${l.reference}` : `Ajuste: ${l.note}`}</span>
             <span className={cx("tabular-nums", l.cashMinor ? "text-amber-300" : "text-white")}>{l.cashMinor ? `−${formatMoney(l.cashMinor, l.currency, "es-AR")}` : formatMoney(l.earningMinor, l.currency, "es-AR")}</span>
           </div>
         ))}
         {t && <div className="mt-2 flex justify-between border-t border-ink-700 pt-2 text-sm font-semibold">
           <span>{t.netMinor >= 0 ? "Te pagamos" : "A rendir"}</span><span className="tabular-nums">{formatMoney(Math.abs(t.netMinor), t.currency, "es-AR")}</span>
         </div>}
-        {!st.lines.length && <p className="py-2 text-xs text-ink-500">Sin movimientos pendientes.</p>}
+        {!st.lines.length && <p className="py-2 text-xs text-ink-400">Sin movimientos pendientes.</p>}
       </div>
       {st.batches.length > 0 && (
         <div className="rounded-2xl border border-ink-800 px-4 py-3 text-xs">
-          <div className="mb-1 font-semibold uppercase tracking-wide text-ink-400">Liquidaciones</div>
+          <div className="mb-1 font-semibold uppercase tracking-wide text-ink-300">Liquidaciones</div>
           {st.batches.map((b) => (
             <button key={b.id} onClick={() => setBatch(b.id)} className="flex w-full justify-between py-1.5 text-left">
-              <span className="text-ink-300">{fmtDateShort(b.at)} · {b.trips} viaje(s)</span><span className="tabular-nums text-white">{formatMoney(b.netMinor, b.currency, "es-AR")}</span>
+              <span className="text-ink-200">{fmtDateShort(b.at)} · {b.trips} viaje(s)</span><span className="tabular-nums text-white">{formatMoney(b.netMinor, b.currency, "es-AR")}</span>
             </button>
           ))}
         </div>
       )}
       {st.documents.length > 0 && (
         <div className="rounded-2xl border border-ink-800 px-4 py-3 text-xs">
-          <div className="mb-1 font-semibold uppercase tracking-wide text-ink-400">Mi documentación</div>
+          <div className="mb-1 font-semibold uppercase tracking-wide text-ink-300">Mi documentación</div>
           {st.documents.map((d) => (
             <div key={d.kind} className="flex justify-between py-1">
-              <span className="text-ink-300">{DOC_ES[d.kind]}</span>
+              <span className="text-ink-200">{DOC_ES[d.kind]}</span>
               <span className={d.status === "ok" ? "text-emerald-300" : d.status === "expiring" ? "text-amber-300" : "text-red-300"}>
                 {d.status === "expired" ? "Vencida " : "Vence "}{fmtLocalDate(d.expiresOn, "es-AR")}
               </span>
@@ -421,35 +449,50 @@ function JobCard({ job: j, now, busy, act, arrival, primary = false }: {
       <div className="flex items-start justify-between">
         <div>
           <div className={cx("font-bold tabular-nums", primary ? "text-3xl" : "text-xl")}>{fmtTime(j.pickupAt)}</div>
-          <div className="text-xs text-ink-400">{mins > 0 ? `en ${mins >= 120 ? Math.round(mins / 60) + " h" : mins + " min"}` : "ahora"} · <span className="font-mono">{j.reference}</span></div>
+          <div className="text-xs text-ink-300">{mins > 0 ? `en ${mins >= 120 ? Math.round(mins / 60) + " h" : mins + " min"}` : "ahora"} · <span className="font-mono">{j.reference}</span></div>
         </div>
         <div className="flex flex-col items-end gap-1">
           <Badge tone={j.state === "reserving" ? "held" : "confirmed"}>{j.state === "reserving" ? "Esperando pago" : STAGE_ES[j.tripStage]}</Badge>
-          {j.claimSource === "board" && <span className="text-[10px] text-ink-500">de la bolsa</span>}
+          {j.claimSource === "board" && <span className="text-xs text-ink-400">de la bolsa</span>}
         </div>
       </div>
       {arrival?.pin && (
         <a className="mt-3 block rounded-xl border border-emerald-500/50 bg-emerald-500/15 px-3 py-2" data-testid="job-pin" target="_blank" rel="noreferrer"
           href={`https://www.google.com/maps/search/?api=1&query=${arrival.pin.lat},${arrival.pin.lng}`}>
           <div className="font-semibold">📍 El pasajero está en: {arrival.pin.place ?? "ubicación enviada"}</div>
-          <div className="text-[11px] text-ink-300">A las {fmtTime(arrival.pin.at)} · tocá para abrir el mapa</div>
+          <div className="text-xs text-ink-200">A las {fmtTime(arrival.pin.at)} · tocá para abrir el mapa</div>
         </a>
       )}
       {arrival?.status && (
         <div className="mt-3 rounded-xl border border-cab-500/50 bg-cab-500/15 px-3 py-2" data-testid="job-arrival">
           <div className="font-semibold">{ARR_ES[arrival.status]}{arrival.status === "outside" && arrival.door ? ` · 🚪 ${arrival.door}` : ""}</div>
-          {arrival.updatedAt && <div className="text-[11px] text-ink-400">Aviso del pasajero a las {fmtTime(arrival.updatedAt)}{arrival.status !== "outside" && arrival.door ? ` · dijo: ${arrival.door}` : ""}</div>}
+          {arrival.updatedAt && <div className="text-xs text-ink-300">Aviso del pasajero a las {fmtTime(arrival.updatedAt)}{arrival.status !== "outside" && arrival.door ? ` · dijo: ${arrival.door}` : ""}</div>}
         </div>
       )}
+      <div className="mt-4 space-y-2.5">
+        <div className="flex items-start gap-3">
+          <span className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-full bg-cab-500 text-sm font-extrabold text-ink-950" aria-label="Desde">A</span>
+          <div className="min-w-0"><div className="text-xs font-semibold uppercase tracking-wide text-ink-300">Buscar en</div>
+            <div className="text-base font-semibold leading-snug text-white">{j.pickup.label}</div></div>
+        </div>
+        <div className="flex items-start gap-3">
+          <span className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-full bg-emerald-500 text-sm font-extrabold text-ink-950" aria-label="Hasta">B</span>
+          <div className="min-w-0"><div className="text-xs font-semibold uppercase tracking-wide text-ink-300">Llevar a</div>
+            <div className="text-base font-semibold leading-snug text-white">{j.dropoff.label}</div></div>
+        </div>
+      </div>
       <dl className="mt-3 space-y-1.5 text-sm">
-        <div><dt className="inline text-ink-400">Desde: </dt><dd className="inline">{j.pickup.label}</dd></div>
-        <div><dt className="inline text-ink-400">Hasta: </dt><dd className="inline">{j.dropoff.label}</dd></div>
-        {j.flight && <div><dt className="inline text-ink-400">Vuelo: </dt><dd className="inline font-mono">{j.flight}</dd></div>}
-        {j.direction === "from_airport" && primary && <div className="text-xs text-ink-400">{j.meetingPoint}</div>}
-        <div className="text-ink-300">{j.passengers} pas. · {j.largeBags} valijas · {j.carryOn} mano</div>
-        <div><dt className="inline text-ink-400">Pasajero: </dt><dd className="inline">{j.passenger.name}{j.passenger.locale === "en" ? " (EN)" : ""}</dd></div>
+        {j.flight && <div><dt className="inline text-ink-300">Vuelo: </dt><dd className="inline font-mono">{j.flight}</dd></div>}
+        {j.direction === "from_airport" && primary && <div className="text-xs text-ink-300">{j.meetingPoint}</div>}
+        <div className="flex flex-wrap gap-1.5 pt-1">
+          <span className="rounded-lg bg-ink-800 px-2.5 py-1 font-semibold text-white">👤 {j.passengers}</span>
+          <span className="rounded-lg bg-ink-800 px-2.5 py-1 font-semibold text-white">🧳 {j.largeBags}</span>
+          <span className="rounded-lg bg-ink-800 px-2.5 py-1 font-semibold text-white">🎒 {j.carryOn}</span>
+        </div>
+        <div><dt className="inline text-ink-300">Pasajero: </dt><dd className="inline">{j.passenger.name}{j.passenger.locale === "en" ? " (EN)" : ""}</dd></div>
         {j.notes && <div className="rounded-lg bg-amber-500/10 px-3 py-2 text-amber-200">{j.notes}</div>}
-        <div className="text-ink-300">{j.paymentMode === "prepaid" ? "Pago online" : `Cobrar en efectivo: ${j.amountMinor !== null ? formatMoney(j.amountMinor, j.currency!, "es-AR") : "—"}`}</div>
+        <div className={cx("rounded-lg px-3 py-2 font-semibold", j.paymentMode === "prepaid" ? "bg-ink-800 text-ink-200" : "bg-amber-500/15 text-amber-200")}>
+          {j.paymentMode === "prepaid" ? "✅ Ya pagó online" : <>💵 Cobrar en efectivo: <span className="text-lg font-extrabold text-white">{j.amountMinor !== null ? formatMoney(j.amountMinor, j.currency!, "es-AR").replace(/,00$/, "") : "—"}</span></>}</div>
       </dl>
       {primary && (
         <div className="mt-4 grid grid-cols-2 gap-2">
@@ -460,14 +503,14 @@ function JobCard({ job: j, now, busy, act, arrival, primary = false }: {
         </div>
       )}
       {primary && j.state === "confirmed" && next && (
-        <Button className="mt-3 w-full py-4 text-base" disabled={busy} data-testid="next-stage"
+        <Button className="mt-3 w-full py-5 text-lg font-extrabold" disabled={busy} data-testid="next-stage"
           onClick={() => act(() => backend.progress(j.assignmentId, next.stage, j.version), next.stage === "complete" ? "Viaje terminado. ¡Gracias!" : next.stage === "en_route" ? "Avisamos al pasajero que vas en camino." : undefined)}>
           {next.label}
         </Button>
       )}
       {primary && j.state === "confirmed" && j.direction === "from_airport" && ["scheduled", "en_route", "at_pickup"].includes(j.tripStage) && (
         <div className="mt-3" data-testid="driver-spot">
-          <div className="text-xs text-ink-400">¿Dónde esperás? Le llega al pasajero por WhatsApp.{arrival?.spot ? <> Ahora: <b className="text-white">{arrival.spot}</b></> : null}</div>
+          <div className="text-xs text-ink-300">¿Dónde esperás? Le llega al pasajero por WhatsApp.{arrival?.spot ? <> Ahora: <b className="text-white">{arrival.spot}</b></> : null}</div>
           <div className="mt-1 flex gap-2">
             <input value={spot} onChange={(e) => setSpot(e.target.value)} maxLength={80} placeholder="ej. Puerta 5, cartel con tu nombre"
               className="min-w-0 flex-1 rounded-xl border border-ink-600 bg-ink-900 px-3 py-2 text-sm" data-testid="driver-spot-input" />
@@ -477,7 +520,7 @@ function JobCard({ job: j, now, busy, act, arrival, primary = false }: {
         </div>
       )}
       {primary && j.state === "confirmed" && next?.stage === "en_route" && (
-        <p className="mt-1.5 text-center text-[11px] text-ink-400">El pasajero recibe por WhatsApp un link para seguirte en el mapa. Dejá el turno activo para que vea tu ubicación.</p>
+        <p className="mt-1.5 text-center text-xs text-ink-300">El pasajero recibe por WhatsApp un link para seguirte en el mapa. Dejá el turno activo para que vea tu ubicación.</p>
       )}
       {j.canDrop && (
         confirmDrop ? (
@@ -487,7 +530,7 @@ function JobCard({ job: j, now, busy, act, arrival, primary = false }: {
               onClick={() => act(() => backend.giveBack(j.assignmentId), "Viaje devuelto a la bolsa.")}>Sí, devolver</Button>
           </div>
         ) : (
-          <button className="mt-2 w-full text-center text-xs text-ink-400 hover:text-white" onClick={() => setConfirmDrop(true)}>Devolver a la bolsa</button>
+          <button className="mt-2 w-full text-center text-xs text-ink-300 hover:text-white" onClick={() => setConfirmDrop(true)}>Devolver a la bolsa</button>
         )
       )}
       {primary && j.state === "confirmed" && j.tripStage === "at_pickup" && (
@@ -610,9 +653,9 @@ function InviteClaim({ token, onDone, onCancel }: { token: string; onDone: (s: S
       {bad ? <>
         <p className="mt-6 text-ink-200">{bad}</p>
         <Button variant="ghost" className="mt-4" onClick={onCancel}>Ir al inicio</Button>
-      </> : !name ? <p className="mt-6 text-ink-400">Cargando…</p> : <>
+      </> : !name ? <p className="mt-6 text-ink-300">Cargando…</p> : <>
         <h1 className="mt-6 text-2xl font-semibold">¡Hola {name.split(" ")[0]}!</h1>
-        <p className="mt-2 text-sm text-ink-300">Creá tu acceso a la app de choferes de SoyTuTaxi. Vas a entrar siempre con este email y contraseña.</p>
+        <p className="mt-2 text-sm text-ink-200">Creá tu acceso a la app de choferes de SoyTuTaxi. Vas a entrar siempre con este email y contraseña.</p>
         <form onSubmit={submit} className="mt-6 grid gap-4">
           <Field label="Email"><Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" required /></Field>
           <Field label="Contraseña (8 o más caracteres)"><Input type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="new-password" minLength={8} required /></Field>
@@ -641,7 +684,7 @@ function Signup({ onDone, onCancel }: { onDone: (s: StaffSession) => void; onCan
     <div className="mx-auto max-w-sm px-5 py-12" data-testid="driver-signup">
       <div className="flex items-center justify-between"><Logo /><StaffLangSwitch /></div>
       <h1 className="mt-6 text-2xl font-semibold">Quiero ser chofer</h1>
-      <p className="mt-2 text-sm text-ink-300">Completá tus datos y los de tu vehículo. La central revisa la solicitud y te avisa por WhatsApp.</p>
+      <p className="mt-2 text-sm text-ink-200">Completá tus datos y los de tu vehículo. La central revisa la solicitud y te avisa por WhatsApp.</p>
       <form onSubmit={submit} className="mt-6 grid gap-4">
         <Field label="Nombre y apellido"><Input value={f.name} onChange={set("name")} autoComplete="name" required /></Field>
         <Field label="WhatsApp (con código de país)"><Input type="tel" value={f.whatsapp} onChange={set("whatsapp")} autoComplete="tel" required /></Field>
@@ -672,7 +715,7 @@ function Application({ a, onRefresh, onSignOut }: { a: NonNullable<Awaited<Retur
     <div className="mx-auto max-w-sm px-5 py-16" data-testid="driver-application">
       <div className="flex items-center justify-between"><Logo /><StaffLangSwitch /></div>
       <h1 className="mt-6 text-2xl font-semibold">{msg.t}</h1>
-      <p className="mt-2 text-sm text-ink-300">Hola {a.fullName.split(" ")[0]}. {msg.d}</p>
+      <p className="mt-2 text-sm text-ink-200">Hola {a.fullName.split(" ")[0]}. {msg.d}</p>
       {a.note && a.status !== "pending" && <p className="mt-3 rounded-xl bg-ink-900 p-3 text-sm text-ink-200">Motivo: {a.note}</p>}
       <div className="mt-6 flex gap-2">
         <Button variant="outline" onClick={onRefresh}>Actualizar</Button>
