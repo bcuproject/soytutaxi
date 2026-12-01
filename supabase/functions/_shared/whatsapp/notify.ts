@@ -147,7 +147,7 @@ export async function composeNotification(
       const who = ctx.passenger.name.split(" ")[0] || "El pasajero";
       const news = say("es-AR", `nArr_${st}` as "nArr_immigration", { name: who, door: ctx.arrival?.door ?? "" })
         + (st === "outside" && ctx.arrival?.door ? say("es-AR", "nArrDoor", { door: ctx.arrival.door }) : "");
-      message = { type: "text", text: say("es-AR", "nDriverArrival", { ref: ctx.reference, news, app: `${app}/chofer` }) };
+      message = { type: "cta", text: say("es-AR", "nDriverArrival", { ref: ctx.reference, news }), button: "Abrir la app", url: `${app}/chofer` };
       params = [ctx.reference, news];
       break;
     }
@@ -210,9 +210,10 @@ export async function composeNotification(
       if (!d) return { send: false, reason: "no_driver", final: true };
       if (!d.verified) return { send: false, reason: "driver_whatsapp_unverified", final: true };
       to = digits(d.phone); lastInbound = d.lastInboundAt;
-      message = { type: "text", text: kind.endsWith("assigned")
-        ? say(locale, "nAssigned", { ref: ctx.reference, route: route(locale), when: when(ctx.pickupAt, locale), url: `${app}/chofer` })
-        : say(locale, "nReleased", { ref: ctx.reference }) };
+      message = kind.endsWith("assigned")
+        ? { type: "cta", text: say(locale, "nAssigned", { ref: ctx.reference, route: route(locale), when: when(ctx.pickupAt, locale) }),
+            button: "Abrir la app", url: `${app}/chofer` }
+        : { type: "text", text: say(locale, "nReleased", { ref: ctx.reference }) };
       params = [ctx.reference, when(ctx.pickupAt, locale)];
       break;
     }

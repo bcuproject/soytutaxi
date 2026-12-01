@@ -507,7 +507,7 @@ describe("Reminder and rating notifications", () => {
 
     const d = await composeNotification("notify.driver.arrival", { ...ctx, arrival: { ...ctx.arrival, status: "outside", door: "Puerta 5" } }, opts);
     expect(d.send && d.to).toBe("5491155550101");
-    expect(d.send && d.message.type === "text" && d.message.text).toMatch(/STT-AB12CD.*Emma ya salió · 🚪 Puerta 5/s);
+    expect(d.send && d.message.type === "cta" && d.message.text).toMatch(/STT-AB12CD.*Emma ya salió · 🚪 Puerta 5/s);
     const sp = await composeNotification("notify.passenger.driver_spot", { ...ctx, arrival: { ...ctx.arrival, driverSpot: "Door 5, blue sign" } }, opts);
     expect(sp.send && sp.message.type === "text" && sp.message.text).toMatch(/Carlos is waiting for you at: Door 5, blue sign/);
   });

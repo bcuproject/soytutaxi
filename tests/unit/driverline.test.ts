@@ -3,7 +3,7 @@ import { handleDriverLine, isEnd, type DriverLineState } from "@shared/whatsapp/
 import type { InboundMessage, Outbound } from "@shared/whatsapp/meta.ts";
 
 const msg = (m: Partial<InboundMessage>): InboundMessage => ({ id: "w1", from: "5491124892915", timestamp: 0, rawType: m.type ?? "text", type: "text", ...m });
-const textOf = (r: Outbound[]) => r.map((x) => (x.type === "text" ? x.text : "")).join("\n");
+const textOf = (r: Outbound[]) => r.map((x) => (x.type === "text" || x.type === "cta" ? x.text : "")).join("\n");
 function deps(state: DriverLineState) {
   const calls: unknown[] = [];
   return { calls, d: { appUrl: "https://x.test/soytutaxi", event: async (...a: unknown[]) => { calls.push(a); return state; },
@@ -26,8 +26,11 @@ describe("driver line replies", () => {
   });
   it("offer buttons are answered on the line", async () => {
     const { d } = deps({ known: true, allowed: true, driverId: "d1", name: "Ana", onShift: true });
-    const r = textOf(await handleDriverLine(msg({ type: "reply", replyId: "offer:6f1c2d3e-0000-4000-8000-000000000001:a" }), d));
-    expect(r).toContain("STT-AB12CD");
+    const out = await handleDriverLine(msg({ type: "reply", replyId: "offer:6f1c2d3e-0000-4000-8000-000000000001:a" }), d);
+    expect(textOf(out)).toContain("STT-AB12CD");
+    expect(textOf(out)).not.toContain("http");
+    expect(out[0]).toMatchObject({ type: "cta", button: "Abrir la app" });
+    expect((out[0] as { url: string }).url).toMatch(/\/chofer$/);
   });
   it("unknown number → how to sign up; anything else → how to start", async () => {
     expect(textOf(await handleDriverLine(msg({ text: "hola" }), deps({ known: false }).d))).toContain("/soytutaxi/chofer");
