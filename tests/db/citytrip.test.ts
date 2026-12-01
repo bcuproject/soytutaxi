@@ -38,4 +38,30 @@ describe("city trips", () => {
     expect(row).toMatchObject({ direction: "city", iata: "CIU" });
     expect(row.d).toContain("Puerto Madero");
   });
+
+  it("a completed trip teaches the place names; numbered addresses and unverified places are not learned", async () => {
+    const q = await call("POST", "/quotes", {
+      direction: "city", airport: "", zoneCode: "",
+      place: { text: "Av. Corrientes 1659", lat: -34.6045, lng: -58.3915 }, dropoff: { text: "Plaza Serrano", lat: -34.58848, lng: -58.43053 },
+      date: addDaysLocal(utcToLocalDate(new Date()), 3), time: "11:00", passengers: 1, largeBags: 0, carryOn: 0, locale: "es-AR",
+    });
+    const b = await call("POST", "/bookings", { quoteId: q.body.quoteId, contact: { name: "Leo", phone: "+5491100002222", locale: "es-AR" }, paymentMode: "pay_on_pickup_cash" },
+      { "idempotency-key": "city-trip-learn-0001" });
+    const [row] = (await pool.query("select id, operator_id, agreed_pickup_at, est_duration_min from bookings where reference = $1", [b.body.reference])).rows;
+    const [drv] = (await pool.query("select d.id as driver_id, v.id as vehicle_id from drivers d join vehicles v on v.operator_id = d.operator_id where d.approval_status = 'approved' limit 1")).rows;
+    const [a] = (await pool.query(`insert into assignments (operator_id, booking_id, driver_id, vehicle_id, state, occupied)
+      values ($1, $2, $3, $4, 'confirmed', tstzrange($5::timestamptz, $5::timestamptz + interval '1 hour', '[)')) returning id`,
+      [row.operator_id, row.id, drv.driver_id, drv.vehicle_id, row.agreed_pickup_at])).rows;
+    expect((await pool.query("select count(*)::int as n from known_places")).rows[0].n).toBe(0);
+    await pool.query("update assignments set trip_stage = 'onboard' where id = $1", [a.id]);
+    expect((await pool.query("select count(*)::int as n from known_places")).rows[0].n).toBe(0);   // only when complete
+    await pool.query("update assignments set trip_stage = 'complete' where id = $1", [a.id]);
+    const learned = (await pool.query("select key, lat, lng, uses from known_places order by key")).rows;
+    expect(learned).toEqual([{ key: "plaza serrano", lat: -34.58848, lng: -58.43053, uses: 1 }]);   // not "Av. Corrientes 1659"
+    // Found again whatever the spelling, and never for something with a number.
+    for (const t of ["Plaza Serrano", "la plaza serrano", "PLAZA SERRANO, Ciudad Autónoma de Buenos Aires"]) {
+      expect((await pool.query("select * from known_place_find(null, $1)", [t])).rows).toHaveLength(1);
+    }
+    expect((await pool.query("select * from known_place_find(null, 'Plaza Serrano 123')")).rows).toHaveLength(0);
+  });
 });

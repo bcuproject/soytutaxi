@@ -32,6 +32,7 @@ import { sha256Hex } from "../_shared/domain/crypto.ts";
 import { startWebCall } from "../_shared/whatsapp/webCall.ts";
 import { secretSource } from "../_shared/secrets.ts";
 import { googleGeocoder, type Geocoder } from "../_shared/geo/google.ts";
+import { withKnownPlaces } from "../_shared/geo/known.ts";
 import { aeroDataBox, type FlightProvider } from "../_shared/flights/aerodatabox.ts";
 import { aviationStack } from "../_shared/flights/aviationstack.ts";
 import { callAction, fishAttrs, processOutbox, processWebhook, sendAndRecord, type CallRow, type ConversationRow, type ServiceDeps, type WaDb } from "../_shared/whatsapp/service.ts";
@@ -216,7 +217,11 @@ function aiNow() {
 let geoKey = "", geoImpl: Geocoder | null = null;
 function geocoderNow(): Geocoder | null {
   const k = sec("GOOGLE_MAPS_API_KEY");
-  if (k !== geoKey) { geoKey = k; geoImpl = k ? googleGeocoder(k) : null; }
+  if (k !== geoKey) {
+    geoKey = k;
+    // Names learned from completed trips first (known_places), then Google.
+    geoImpl = k ? withKnownPlaces(googleGeocoder(k), async (t) => (await rpc<{ label: string; lat: number; lng: number }[]>("known_place_find", { p_operator: null, p_text: t }).catch(() => []))?.[0] ?? null) : null;
+  }
   return geoImpl;
 }
 

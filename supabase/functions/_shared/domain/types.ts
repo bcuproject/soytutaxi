@@ -143,6 +143,9 @@ export interface JourneyInput {
   /** Local time HH:mm. from_airport: scheduled arrival; to_airport: pickup time. */
   time: string;
   flightDesignator?: string | null;
+  /** Arrivals: the pickup time the passenger asked for ("pasanos a buscar a las 8:15"), HH:MM local; used when it
+   *  is after the landing time, instead of landing + the airport's usual wait. */
+  pickupTime?: string | null;
   /** City trips: the drop-off address, and the road distance / time between the two (from the map). */
   dropoff?: PlaceInput | null;
   distanceKm?: number | null;

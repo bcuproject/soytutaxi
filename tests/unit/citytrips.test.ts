@@ -371,3 +371,138 @@ describe("the same route sent again is priced again (1 Dec 10:20)", () => {
     expect(conv.draft.quoteId).not.toBe(first);
   });
 });
+
+describe("Ezeiza arrival after an unfinished city trip (1 Dec 10:37)", () => {
+  it("starts fresh: Hotel Madero is the destination, no old carry-on, pickup at the 8:15 asked for", async () => {
+    const g = { async find(q: string) {
+      const t = strip(q);
+      if (t.startsWith("santa fe 3200")) return { label: "Av. Sta. Fe 3200, C1425BGT CABA", lat: -34.5880, lng: -58.4110 };
+      if (t.startsWith("hotel madero")) return { label: "Hotel Madero, Rosario Vera Peñaloza 360, C1107 CABA", lat: -34.6145, lng: -58.3640 };
+      return null;
+    } };
+    const NOW = new Date("2026-12-01T13:00:00Z"); const cfg = demoOperatorConfig(); cfg.policy.config.lead_time_minutes = 0;
+    const deps: EngineDeps = { cfg, now: NOW, store: new MemoryStore(() => NOW), ai: null, statusTokenSecret: "s", publicAppUrl: "https://x.test", bookingsForPhone: async () => [], geocoder: g as never };
+    let conv: ConversationState = { id: "c10", operatorId: cfg.operatorId, waId: "549120", profileName: "Max", kind: "passenger", locale: "es-AR", step: "menu", draft: {} };
+    const say = async (text: string) => { const r = await handleMessage(conv, { id: `w${Math.random()}`, from: conv.waId, timestamp: 0, rawType: "text", type: "text", text } as never, deps); conv = { ...conv, step: r.step, draft: r.draft, locale: r.locale }; return r.replies.map(previewOf).join("\n"); };
+    // The unfinished city trip: destination not on the map, the bot is asking "¿A dónde vas?".
+    await say("Buenas, nesesito un taxi para mañana a las 18:30. Buscame en Santa Fe al 3200, en Capital, y llebame a Plazita Inexistente. Voy sola con una mochila, sin valijas.");
+    expect(conv.step).toBe("dropoff");
+    const out = await say("Llego a Ezeiza el 12 de diciembre con AR1303 a las 7:10. Quiero ir al Hotel Madero. Somos dos con dos valijas grandes. Pasanos a buscar a las 8:15.");
+    expect(conv.draft).toMatchObject({ direction: "from_airport", airport: "EZE", placeText: "Hotel Madero", date: "2026-12-12", time: "07:10", flight: "AR1303",
+      passengers: 2, largeBags: 2, pickupTime: "08:15" });
+    expect(conv.draft.dropoffText).toBeUndefined();
+    expect(out).not.toContain("Santa Fe");
+    if (conv.step === "carry") await say("0");
+    if (conv.step !== "review") await say("ninguno");
+    expect(conv.step).toBe("review");
+    expect((conv.draft as any).pickupAt).toBe("2026-12-12T11:15:00.000Z");   // 08:15 Buenos Aires
+  });
+  it("without a pickup time the usual wait after landing still applies; an asked time before landing is ignored", () => {
+    const cfg = demoOperatorConfig();
+    const base = { direction: "from_airport", airport: "EZE", zoneCode: "palermo", place: { text: "Honduras 5600", lat: null, lng: null },
+      date: "2026-12-12", time: "07:10", flightDesignator: "AR1303", passengers: 2, largeBags: 2, carryOn: 0, vehicleClass: null, locale: "es-AR" };
+    const at = (x: object) => (computeQuote({ ...base, ...x } as never, cfg, { now: new Date("2026-12-01T13:00:00Z") }) as any).journey.pickupAt;
+    const usual = at({});
+    expect(at({ pickupTime: "06:30" })).toBe(usual);
+    expect(at({ pickupTime: "08:15" })).toBe("2026-12-12T11:15:00.000Z");
+  });
+});
+
+describe("'¿Es alguno de estos?': Google's options when it can't confirm an address", () => {
+  const setup = () => {
+    const g = {
+      async find(q: string) {
+        const t = strip(q);
+        if (t.startsWith("santa fe 3200")) return { label: "Av. Sta. Fe 3200, C1425BGT CABA", lat: -34.5880, lng: -58.4110 };
+        if (t.startsWith("honduras 4800")) return { label: "Honduras 4800, C1414 CABA", lat: -34.5890, lng: -58.4290 };
+        return null;   // "la plaza de los bares" isn't a place Google confirms
+      },
+      async candidates(q: string) {
+        return strip(q).includes("plaza de los bares") ? [
+          { label: "Plaza Serrano, Honduras & Jorge Luis Borges, C1414 CABA", lat: -34.58848, lng: -58.43053 },
+          { label: "Plaza Armenia, Armenia 1500, C1414 CABA", lat: -34.5878, lng: -58.4270 },
+        ] : [];
+      },
+    };
+    const NOW = new Date("2026-12-01T13:00:00Z"); const cfg = demoOperatorConfig(); cfg.policy.config.lead_time_minutes = 0;
+    const deps: EngineDeps = { cfg, now: NOW, store: new MemoryStore(() => NOW), ai: null, statusTokenSecret: "s", publicAppUrl: "https://x.test", bookingsForPhone: async () => [], geocoder: g as never };
+    let conv: ConversationState = { id: "c11", operatorId: cfg.operatorId, waId: "549121", profileName: "Max", kind: "passenger", locale: "es-AR", step: "menu", draft: {} };
+    const send = async (m: Record<string, unknown>) => { const r = await handleMessage(conv, { id: `w${Math.random()}`, from: conv.waId, timestamp: 0, ...m } as never, deps); conv = { ...conv, step: r.step, draft: r.draft, locale: r.locale }; return r.replies.map(previewOf).join("\n"); };
+    return { say: (text: string) => send({ rawType: "text", type: "text", text }), tap: (id: string) => send({ rawType: "interactive", type: "reply", replyId: id, replyTitle: id }), get conv() { return conv; } };
+  };
+  const msg = "mañana a las 18:30 desde Santa Fe 3200 hasta la plaza de los bares, voy sola sin valijas ni bolsos";
+
+  it("lists the options; picking one prices the trip to that exact point", async () => {
+    const t = setup();
+    const out = await t.say(msg);
+    expect(t.conv.step).toBe("pick");
+    expect(out).toContain("¿Es alguno de estos?");
+    expect(out).toContain("Plaza Serrano");
+    expect(out).toContain("Otra dirección");
+    const review = await t.tap("pick:0");
+    expect(t.conv.step).toBe("review");
+    expect(review).toContain("Plaza Serrano, Honduras & Jorge Luis Borges");
+    expect(t.conv.draft).toMatchObject({ dropLat: -34.58848, dropLng: -58.43053 });
+  });
+
+  it("✏️ Otra dirección asks for the destination again", async () => {
+    const t = setup();
+    await t.say(msg);
+    expect(await t.tap("pick:other")).toContain("¿A dónde vas?");
+    await t.say("Honduras 4800");
+    expect(t.conv.step).toBe("review");
+    expect(t.conv.draft.dropoffText).toBe("Honduras 4800");
+  });
+
+  it("typing an address instead of choosing works too", async () => {
+    const t = setup();
+    await t.say(msg);
+    await t.say("Honduras 4800");
+    expect(t.conv.step).toBe("review");
+    expect(t.conv.draft).toMatchObject({ dropoffText: "Honduras 4800" });
+  });
+});
+
+describe("Google's answer must be about the place named", () => {
+  it("another street or a town not named is only offered, never used silently", async () => {
+    const { matchesTyped } = await import("@shared/geo/google.ts");
+    expect(matchesTyped("Santa Fe 3200", "Av. Sta. Fe 3200, C1425BGT CABA")).toBe(true);
+    expect(matchesTyped("corrientez 1659", "Av. Corrientes 1659, CABA")).toBe(true);
+    expect(matchesTyped("Gral. Paz 5000", "Av. General Paz 5000")).toBe(true);
+    expect(matchesTyped("Mitre 500, Avellaneda", "Av. Mitre 500, Ramos Mejía")).toBe(false);
+    expect(matchesTyped("rechtsstraat 81", "Recht Boomssloot 81")).toBe(false);
+    expect(matchesTyped("Hotel Madero", "Hotel Faena, Martha Salotti 445")).toBe(false);
+  });
+});
+
+import { typedName, withKnownPlaces } from "@shared/geo/known.ts";
+describe("places learned from completed trips", () => {
+  it("are used before Google for names; addresses with numbers always go to Google", async () => {
+    const google: string[] = [];
+    const geo = withKnownPlaces({ async find(q: string) { google.push(q); return { label: "from Google", lat: 1, lng: 1 }; } },
+      async (t) => (strip(t) === "plaza serrano" ? { label: "Plaza Serrano (aprendido)", lat: -34.58848, lng: -58.43053 } : null));
+    expect((await geo.find("Plaza Serrano, Ciudad Autónoma de Buenos Aires"))?.label).toBe("Plaza Serrano (aprendido)");
+    expect((await geo.find("Avenida Plaza Serrano, Ciudad Autónoma de Buenos Aires"))?.label).toBe("Plaza Serrano (aprendido)");
+    expect(google).toEqual([]);
+    expect((await geo.find("Serrano 1500"))?.label).toBe("from Google");
+    expect((await geo.find("Teatro Colón"))?.label).toBe("from Google");
+    expect(typedName("Córdoba 1280, Buenos Aires")).toBe("Córdoba 1280");
+  });
+
+  it("a place picked from the list keeps the passenger's own words on the booking", async () => {
+    const g = {
+      async find(q: string) { return strip(q).startsWith("santa fe 3200") ? { label: "Av. Sta. Fe 3200, C1425BGT CABA", lat: -34.5880, lng: -58.4110 } : null; },
+      async candidates() { return [{ label: "Plaza Serrano, Honduras & Jorge Luis Borges, C1414 CABA", lat: -34.58848, lng: -58.43053 }]; },
+    };
+    const NOW = new Date("2026-12-01T13:00:00Z"); const cfg = demoOperatorConfig(); cfg.policy.config.lead_time_minutes = 0;
+    const store = new MemoryStore(() => NOW);
+    const deps: EngineDeps = { cfg, now: NOW, store, ai: null, statusTokenSecret: "s", publicAppUrl: "https://x.test", bookingsForPhone: async () => [], geocoder: g as never };
+    let conv: ConversationState = { id: "c12", operatorId: cfg.operatorId, waId: "549122", profileName: "Max", kind: "passenger", locale: "es-AR", step: "menu", draft: {} };
+    const send = async (m: Record<string, unknown>) => { const r = await handleMessage(conv, { id: `w${Math.random()}`, from: conv.waId, timestamp: 0, ...m } as never, deps); conv = { ...conv, step: r.step, draft: r.draft, locale: r.locale }; };
+    await send({ rawType: "text", type: "text", text: "mañana a las 18:30 desde Santa Fe 3200 hasta la plaza de los bares, voy sola sin valijas ni bolsos" });
+    await send({ rawType: "interactive", type: "reply", replyId: "pick:0", replyTitle: "x" });
+    const quote = [...(store as any).quotes.values()].at(-1);
+    expect(quote.journey.dropoff.originalText).toBe("Plaza de los Bares");
+    expect(quote.journey.dropoff.label).toContain("Plaza Serrano");
+  });
+});

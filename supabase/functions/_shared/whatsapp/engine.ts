@@ -20,7 +20,7 @@ import {
 } from "./parse.ts";
 
 export type Step =
-  | "menu" | "direction" | "airport" | "zone" | "address" | "dropoff" | "date" | "date_pick" | "time" | "flight"
+  | "menu" | "direction" | "airport" | "zone" | "address" | "dropoff" | "pick" | "date" | "date_pick" | "time" | "flight"
   | "passengers" | "bags" | "carry" | "review" | "change" | "vehicle" | "name" | "payment" | "done" | "handoff" | "rate_comment" | "arrival_door";
 
 export interface Draft {
@@ -43,6 +43,14 @@ export interface Draft {
   /** More than one car (and how people split between them): a person arranges it. */
   vehicles?: number;
   split?: number[];
+  /** Places Google offered for an address it couldn't confirm, waiting for the passenger to pick one. */
+  choices?: { label: string; lat: number; lng: number }[];
+  choiceSide?: "pickup" | "dropoff";
+  /** What the passenger typed before choosing from the list: saved on the booking so the place can be learned. */
+  placeTyped?: string;
+  dropTyped?: string;
+  /** Arrivals: the pickup time asked for ("pasanos a buscar a las 8:15"); the quote uses it if after the landing. */
+  pickupTime?: string;
   /** A whole new route said while another trip was open, waiting for "¿viaje nuevo o cambiar el anterior?". */
   pendingRoute?: Extracted;
   /** Google confirmed the address (label shown in the review); geoAsked = we already asked again once. */
@@ -330,6 +338,14 @@ class Turn {
     // "en vez de…"), ask. After tapping ✏️ Cambiar → route the old route was already cleared, so this doesn't apply.
     if (!["name", "payment"].includes(this.step)) {
       const now = routeKeyOf(extracted), before = routeKeyOf(this.draft);
+      // An unfinished trip (only part of its route known) that the new whole trip contradicts — another kind of trip,
+      // or another address — is replaced too (1 Dec 10:37: an Ezeiza arrival to Hotel Madero kept Santa Fe 3200 and a
+      // carry-on from an unfinished city trip whose destination wasn't found).
+      const d0 = this.draft;
+      const clashes = !!now && !before && (
+        (!!d0.direction && d0.direction !== extracted.direction)
+        || (!!d0.placeText && !!extracted.placeText && strip(d0.placeText) !== strip(extracted.placeText)));
+      if (clashes) { this.resetDraft(); this.step = "direction"; }
       // The same whole route sent again ("…otra vez desde Córdoba 1280 hasta el Teatro Colón"): look the addresses
       // up and price it again, instead of showing the saved quote (1 Dec 10:20: a Sarandí quote kept coming back
       // after the address fix was live). A shared 📍 location is kept: it isn't a typed address.
@@ -630,6 +646,15 @@ class Turn {
         if (hasTripDetails(e) && !e.placeText) return false;
         if (t.length >= 3) { this.draft.placeText = t.slice(0, 200); this.clearQuote(); return true; }
         return false;
+      case "pick": {
+        // Typed instead of choosing: that's the address for the side being asked (checked on the map again).
+        if (t.length < 3 || hasTripDetails({ ...e, placeText: undefined, dropoffText: undefined, zoneCode: undefined })) return false;
+        const side = this.draft.choiceSide;
+        delete this.draft.choices; delete this.draft.choiceSide; this.clearQuote();
+        if (side === "dropoff") { this.draft.dropoffText = t.slice(0, 200); this.draft.dropGeoAsked = true; delete this.draft.dropLat; delete this.draft.dropLng; delete this.draft.dropGeoLabel; }
+        else { this.draft.placeText = t.slice(0, 200); this.draft.geoAsked = true; delete this.draft.lat; delete this.draft.lng; delete this.draft.geoLabel; }
+        return true;
+      }
       case "dropoff":
         // Where to on a city trip: a sentence gives the place it names, a short answer is taken as written.
         if (e.dropoffText) { this.draft.dropoffText = e.dropoffText; delete this.draft.dropGeoLabel; delete this.draft.dropLat; delete this.draft.dropLng; this.clearQuote(); return true; }
@@ -696,7 +721,10 @@ class Turn {
     if (e.direction === "city") { delete this.draft.airport; delete this.draft.flight; delete this.draft.zoneCode; }
     if (e.dateOptions) { this.draft.dateOptions = e.dateOptions; changed = true; }
     set("date", e.date);
-    set("time", e.time);
+    // Arrivals: "pasanos a buscar a las 8:15" is the pickup, not the landing time.
+    const arriving = (e.direction ?? this.draft.direction) === "from_airport";
+    if (e.pickupTime && arriving) { if (this.draft.pickupTime !== e.pickupTime) { this.draft.pickupTime = e.pickupTime; changed = true; this.clearQuote(); } }
+    if (!(arriving && e.pickupTime && e.time === e.pickupTime)) set("time", e.time);
     if (e.flightDeparts) { this.draft.flightDeparts = e.flightDeparts; changed = true; }
     set("flight", e.flight);
     set("passengers", e.passengers);
@@ -764,6 +792,17 @@ class Turn {
       case "ret":
         if (val.startsWith("add:")) return this.startReturn(val.slice(4));
         break;
+      case "pick": {
+        const d = this.draft, side = d.choiceSide;
+        const c = val === "other" ? undefined : d.choices?.[Number(val)];
+        if (c) { this.takeChoice(c); break; }
+        // ✏️ Otra dirección: asked once more; that answer is taken as typed if Google still can't place it.
+        delete d.choices; delete d.choiceSide; this.clearQuote();
+        if (side === "dropoff") { d.dropGeoAsked = true; delete d.dropoffText; delete d.dropLat; delete d.dropLng; this.step = "dropoff"; this.textOut(this.t("askDropoff")); return; }
+        d.geoAsked = true; delete d.placeText; delete d.lat; delete d.lng; this.step = "address";
+        this.textOut(d.direction === "city" ? this.t("askPickupCity") : this.t("addrNotFound"));
+        return;
+      }
       case "trip": {
         // Answer to "¿Es un viaje nuevo o querés cambiar el anterior?".
         const pending = this.draft.pendingRoute;
@@ -782,7 +821,7 @@ class Turn {
         break;
       case "change":
         if (val === "route") { for (const k of ["direction", "airport", "zoneCode", "placeText", "lat", "lng", "flight", "dropoffText", "dropGeoLabel", "dropGeoAsked", "geoAsked", "dropLat", "dropLng"] as const) delete this.draft[k]; }
-        if (val === "when") { delete this.draft.date; delete this.draft.time; this.draft.previewed = this.routeKey(); }   // 📅 → straight to the picker
+        if (val === "when") { delete this.draft.date; delete this.draft.time; delete this.draft.pickupTime; this.draft.previewed = this.routeKey(); }   // 📅 → straight to the picker
         if (val === "flight") delete this.draft.flight;
         if (val === "people") { delete this.draft.passengers; delete this.draft.largeBags; delete this.draft.carryOn; delete this.draft.vehicleClass; }
         if (val === "vehicle") return this.askVehicle();
@@ -988,6 +1027,7 @@ class Turn {
     const input = {
       direction: d.direction!, airport: d.airport!, zoneCode: d.zoneCode!, place: { text: d.placeText!, lat: d.lat ?? null, lng: d.lng ?? null },
       date: d.date!, time: d.time!, flightDesignator: d.direction === "from_airport" ? d.flight : null,
+      pickupTime: d.direction === "from_airport" ? d.pickupTime ?? null : null,
       passengers: d.passengers!, largeBags: d.largeBags!, carryOn: d.carryOn!, vehicleClass: d.vehicleClass ?? null, locale: this.locale,
     };
     // A shared location already has its point; a typed address is checked on Google Maps (when configured).
@@ -995,7 +1035,9 @@ class Turn {
     const geo = d.lat != null ? null : this.deps.geocoder ?? null;
     const placed = await quoteWithPlace(input, cfg, { now: this.deps.now }, geo, cfg.zones.find((z) => z.code === d.zoneCode)?.name);
     if (geo && !placed.found && !d.geoAsked) {
-      // Not on the map: ask once for street and number (or the hotel's name); the second answer is taken as typed.
+      // Not on the map, or Google means another place: offer its options; else ask once for street and number (or
+      // the hotel's name); the second answer is taken as typed.
+      if (await this.offerChoices("pickup", d.placeText!)) return;
       d.geoAsked = true; delete d.placeText;
       this.textOut(this.t("addrNotFound"));
       return this.next();
@@ -1027,6 +1069,7 @@ class Turn {
       return r.reasons.includes("no_vehicle_fits") ? this.handoff("noVehicle", { pax: d.passengers! }) : this.handoff("manual");
     }
 
+    this.stampTyped(r.journey);
     const expiresAt = addMinutes(this.deps.now, cfg.policy.config.quote_expiry_minutes).toISOString();
     const { id } = await this.deps.store.insertQuote({
       operatorId: cfg.operatorId, sessionHash: await sessionHash(`wa:${this.conv.waId}`), source: "whatsapp", kind: "priced",
@@ -1040,6 +1083,47 @@ class Turn {
     return this.showReview();
   }
 
+  /** A place chosen from the list keeps the passenger's own words on the booking (learned when the trip completes). */
+  private stampTyped(journey: { direction: string; pickup: { originalText?: string; label?: string }; dropoff: { originalText?: string; label?: string } }) {
+    const d = this.draft;
+    const placeSide = journey.direction === "from_airport" ? journey.dropoff : journey.pickup;
+    if (d.placeTyped && d.geoLabel && d.geoLabel === d.placeText) placeSide.originalText = d.placeTyped;
+    if (d.dropTyped && d.dropGeoLabel && d.dropGeoLabel === d.dropoffText && journey.direction === "city") journey.dropoff.originalText = d.dropTyped;
+  }
+
+  /** "¿Es alguno de estos?": up to 3 places Google offers for an address it couldn't confirm, plus "Otra dirección". */
+  private async offerChoices(side: "pickup" | "dropoff", typed: string): Promise<boolean> {
+    const geo = this.deps.geocoder;
+    if (!geo?.candidates || !typed) return false;
+    const cands = (await geo.candidates(typed).catch(() => [])).filter((c) => c.label && Number.isFinite(c.lat));
+    if (!cands.length) return false;
+    this.draft.choices = cands.map((c) => ({ label: c.label.slice(0, 200), lat: c.lat, lng: c.lng }));
+    this.draft.choiceSide = side;
+    this.step = "pick";
+    const cut = (x: string, n: number) => (x.length > n ? x.slice(0, n - 1) + "…" : x);
+    this.replies.push({
+      type: "list", text: this.t("pickWhich", { typed: cut(typed, 60) }), button: this.t("pickButton"),
+      rows: [...this.draft.choices.map((c, i) => {
+        const [name, ...rest] = c.label.split(", ");
+        return { id: `pick:${i}`, title: cut(name, 24), description: cut(rest.join(", "), 72) };
+      }), { id: "pick:other", title: this.t("pickOther") }],
+    });
+    return true;
+  }
+
+  /** The passenger chose one of Google's places (or typed another address) for the side being asked. */
+  private takeChoice(c: { label: string; lat: number; lng: number }) {
+    const d = this.draft;
+    if (d.choiceSide === "dropoff") { d.dropTyped = d.dropoffText; d.dropoffText = c.label; d.dropLat = c.lat; d.dropLng = c.lng; d.dropGeoLabel = c.label; }
+    else {
+      d.placeTyped = d.placeText;
+      d.placeText = c.label; d.lat = c.lat; d.lng = c.lng; d.geoLabel = c.label;
+      if (d.direction !== "city") { const z = zoneFor(c.lng, c.lat, this.deps.cfg.zones); if (z) d.zoneCode = z.code; }
+    }
+    delete d.choices; delete d.choiceSide;
+    this.clearQuote();
+  }
+
   /** City trip: both addresses on the map (each asked again once if not found), priced by road distance. */
   private async quoteCityTrip(repriced: boolean) {
     const d = this.draft, cfg = this.deps.cfg;
@@ -1051,9 +1135,11 @@ class Turn {
       carryOn: d.carryOn!, vehicleClass: d.vehicleClass ?? null, locale: this.locale,
     }, cfg, { now: this.deps.now }, geo, !!d.geoAsked && !!d.dropGeoAsked);
     if (geo && !placed.found && !d.geoAsked) {
+      if (await this.offerChoices("pickup", d.placeText!)) return;
       d.geoAsked = true; delete d.placeText; this.textOut(this.t("addrNotFound")); return this.next();
     }
     if (geo && !placed.dropoffFound && !d.dropGeoAsked) {
+      if (await this.offerChoices("dropoff", d.dropoffText!)) return;
       d.dropGeoAsked = true; delete d.dropoffText; this.textOut(this.t("addrNotFoundDrop")); return this.next();
     }
     if (placed.found) d.geoLabel = placed.found.label;
@@ -1073,6 +1159,7 @@ class Turn {
       return this.next();
     }
     if (r.kind === "manual") return r.reasons.includes("no_vehicle_fits") ? this.handoff("noVehicle", { pax: d.passengers! }) : this.handoff("manual");
+    this.stampTyped(r.journey);
     const expiresAt = addMinutes(this.deps.now, cfg.policy.config.quote_expiry_minutes).toISOString();
     const { id } = await this.deps.store.insertQuote({
       operatorId: cfg.operatorId, sessionHash: await sessionHash(`wa:${this.conv.waId}`), source: "whatsapp", kind: "priced",
