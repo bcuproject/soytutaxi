@@ -460,6 +460,9 @@ function namedPlace(seg: string): string | null {
  * asta plaza serrano"). Corrections win: the part after "perdón, me equivoqué…" is read first. Null if it isn't
  * a two-place trip or an airport is mentioned.
  */
+import { areaOnly } from "../geo/areas.ts";
+export { areaOnly };
+
 export function parseCityTrip(text: string): { from: string; to: string } | null {
   if (parseAirport(text) || /\baeropuerto\b/i.test(strip(text))) return null;
   // "Vamos de Gorriti 4300 a Recoleta", "de Plaza Italia al Obelisco": the last such pair in the message wins.
@@ -468,7 +471,7 @@ export function parseCityTrip(text: string): { from: string; to: string } | null
   // "desde …" or a going verb ("vamos de", "salgo de") is enough on its own. The first such pair is the trip.
   for (const m of plain.matchAll(/(?:^|[\s,.;:¿¡])((?:vamos|voy|ir|salgo|salimos|quiero ir|vengo|venimos) )?(de|desde|del)\s+([^.,;!?¿]+?)\s+(?:a|al|hasta|hacia)\s+(?!las?\b|eso\b|ese\b|esa\b|partir\b|que\b)([^.;!?¿]+)/gi)) {
     const fromSeg = m[3].trim(), toSeg = m[4];
-    if (!m[1] && m[2].toLowerCase() !== "desde" && !/\d/.test(fromSeg)) continue;
+    if (!m[1] && m[2].toLowerCase() !== "desde" && !/\d/.test(fromSeg) && !areaOnly(fromSeg)) continue;
     const from = parsePlaceOnce(` en ${fromSeg}`) ?? (/\d/.test(fromSeg) ? null : namedPlace(fromSeg));
     const to = parsePlaceOnce(` a ${toSeg}`) ?? namedPlace(toSeg);
     if (from && to && strip(from) !== strip(to) && !/^(manana|hoy|las?|lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b/.test(strip(from))) return { from, to };

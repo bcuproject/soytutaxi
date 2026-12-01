@@ -648,6 +648,111 @@ function routeLabel(r) {
   return r.direction === "from_airport" ? `${r.airport ?? ""} \u2192 ${r.zone ?? ""}` : `${r.zone ?? ""} \u2192 ${r.airport ?? ""}`;
 }
 
+// supabase/functions/_shared/domain/capacity.ts
+var LARGE_BAG_UNITS = 2;
+var CARRY_ON_UNITS = 1;
+function eligibilityReasons(vc, load) {
+  const reasons = [];
+  if (!vc.active) reasons.push("class_inactive");
+  if (load.passengers > vc.maxPassengers) reasons.push("too_many_passengers");
+  if (load.largeBags > vc.maxLargeBags) reasons.push("too_many_large_bags");
+  if (load.carryOn > vc.maxCarryOn) reasons.push("too_many_carry_on");
+  if (vc.maxBagUnits !== null) {
+    const units = load.largeBags * LARGE_BAG_UNITS + load.carryOn * CARRY_ON_UNITS;
+    if (units > vc.maxBagUnits) reasons.push("combined_baggage_exceeded");
+  }
+  return reasons;
+}
+function orderedClasses(classes) {
+  return [...classes].filter((c) => c.active).sort((a, b) => a.sortOrder - b.sortOrder || a.code.localeCompare(b.code));
+}
+
+// supabase/functions/_shared/domain/fare.ts
+function effectiveOn(rule, date) {
+  return rule.effectiveFrom <= date && (rule.effectiveTo === null || date < rule.effectiveTo);
+}
+function matchFare(rules, q) {
+  const candidates = rules.filter(
+    (r) => r.active && r.direction === q.direction && r.airportId === q.airportId && r.vehicleClass === q.vehicleClass && (r.zoneId === null || r.zoneId === q.zoneId) && effectiveOn(r, q.pickupLocalDate)
+  );
+  if (candidates.length === 0) return { ok: false, reason: "no_fare_rule", candidates: [] };
+  const specificity = (r) => r.zoneId === null ? 1 : 0;
+  candidates.sort((a, b) => a.rank - b.rank || specificity(a) - specificity(b) || a.id.localeCompare(b.id));
+  const [best, second] = candidates;
+  if (second && second.rank === best.rank && specificity(second) === specificity(best)) {
+    return { ok: false, reason: "ambiguous_fare_rules", candidates: candidates.map((c) => c.id) };
+  }
+  return {
+    ok: true,
+    rule: best,
+    fare: {
+      baseMinor: best.amountMinor,
+      taxesMinor: best.taxesMinor,
+      totalMinor: best.amountMinor + best.taxesMinor,
+      currency: best.currency,
+      fareRuleId: best.id,
+      fareRuleVersion: best.version,
+      estDurationMin: best.estDurationMin,
+      isDemo: best.isDemo
+    }
+  };
+}
+function formatMoney(amountMinor, currency, locale) {
+  return new Intl.NumberFormat(locale === "en" ? "en-US" : "es-AR", {
+    style: "currency",
+    currency,
+    currencyDisplay: "code"
+  }).format(amountMinor / 100);
+}
+
+// supabase/functions/_shared/domain/geo.ts
+function pointInRing(lng, lat, ring) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i];
+    const [xj, yj] = ring[j];
+    const intersects = yi > lat !== yj > lat && lng < (xj - xi) * (lat - yi) / (yj - yi) + xi;
+    if (intersects) inside = !inside;
+  }
+  return inside;
+}
+function pointInZone(lng, lat, zone) {
+  return zone.polygon.length > 0 && pointInRing(lng, lat, zone.polygon[0]);
+}
+function zonesContaining(lng, lat, zones) {
+  return zones.filter((z) => z.active && pointInZone(lng, lat, z));
+}
+function kmToZone(lng, lat, zone) {
+  if (pointInZone(lng, lat, zone)) return 0;
+  const ring = zone.polygon[0] ?? [];
+  const kx = 111.32 * Math.cos(lat * Math.PI / 180), ky = 110.57;
+  let best = Infinity;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const ax = (ring[j][0] - lng) * kx, ay = (ring[j][1] - lat) * ky, bx = (ring[i][0] - lng) * kx, by = (ring[i][1] - lat) * ky;
+    const dx = bx - ax, dy = by - ay, len = dx * dx + dy * dy;
+    const t = len ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len)) : 0;
+    best = Math.min(best, Math.hypot(ax + t * dx, ay + t * dy));
+  }
+  return best;
+}
+function zoneFor(lng, lat, zones, maxKm = 1.5) {
+  const inside = zonesContaining(lng, lat, zones)[0];
+  if (inside) return inside;
+  let best, bestKm = Infinity;
+  for (const z of zones) {
+    if (!z.active || !z.polygon.length) continue;
+    const km = kmToZone(lng, lat, z);
+    if (km < bestKm) {
+      bestKm = km;
+      best = z;
+    }
+  }
+  return bestKm <= maxKm ? best : void 0;
+}
+function isValidLatLng(lat, lng) {
+  return typeof lat === "number" && typeof lng === "number" && Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
+}
+
 // supabase/functions/_shared/domain/time.ts
 var OPERATOR_TZ = "America/Argentina/Buenos_Aires";
 var DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -724,223 +829,6 @@ function addDaysLocal(date, days) {
   const [y, m, d] = date.split("-").map(Number);
   const dt = new Date(Date.UTC(y, m - 1, d + days));
   return dt.toISOString().slice(0, 10);
-}
-
-// supabase/functions/_shared/domain/special.ts
-function needsText(n, lang = "es") {
-  const out = [], en2 = lang === "en";
-  if (n?.wheelchair) {
-    const w = n.wheelchair;
-    out.push([
-      en2 ? "\u267F Wheelchair" : "\u267F Silla de ruedas",
-      w.folding === true ? en2 ? "folding" : "plegable" : w.folding === false ? en2 ? "NOT folding" : "NO plegable" : "",
-      w.transfer === true ? en2 ? "can move to the seat" : "puede pasar al asiento" : w.transfer === false ? en2 ? "can't move to the seat" : "no puede pasar al asiento" : ""
-    ].filter(Boolean).join(", "));
-  }
-  if (n?.childSeat) out.push(en2 ? "\u{1F476} Child seat" : "\u{1F476} Sillita para beb\xE9");
-  return out.join(" \xB7 ");
-}
-var needsAdaptedVehicle = (n) => n?.wheelchair?.folding === false || n?.wheelchair?.transfer === false;
-function earliestPickup(now, leadMinutes, tz) {
-  const at = new Date(Math.ceil(addMinutes(now, Math.max(leadMinutes, 20)).getTime() / 3e5) * 3e5);
-  return { date: utcToLocalDate(at, tz), time: utcToLocalTime(at, tz) };
-}
-
-// supabase/functions/_shared/domain/fare.ts
-function effectiveOn(rule, date) {
-  return rule.effectiveFrom <= date && (rule.effectiveTo === null || date < rule.effectiveTo);
-}
-function matchFare(rules, q) {
-  const candidates = rules.filter(
-    (r) => r.active && r.direction === q.direction && r.airportId === q.airportId && r.vehicleClass === q.vehicleClass && (r.zoneId === null || r.zoneId === q.zoneId) && effectiveOn(r, q.pickupLocalDate)
-  );
-  if (candidates.length === 0) return { ok: false, reason: "no_fare_rule", candidates: [] };
-  const specificity = (r) => r.zoneId === null ? 1 : 0;
-  candidates.sort((a, b) => a.rank - b.rank || specificity(a) - specificity(b) || a.id.localeCompare(b.id));
-  const [best, second] = candidates;
-  if (second && second.rank === best.rank && specificity(second) === specificity(best)) {
-    return { ok: false, reason: "ambiguous_fare_rules", candidates: candidates.map((c) => c.id) };
-  }
-  return {
-    ok: true,
-    rule: best,
-    fare: {
-      baseMinor: best.amountMinor,
-      taxesMinor: best.taxesMinor,
-      totalMinor: best.amountMinor + best.taxesMinor,
-      currency: best.currency,
-      fareRuleId: best.id,
-      fareRuleVersion: best.version,
-      estDurationMin: best.estDurationMin,
-      isDemo: best.isDemo
-    }
-  };
-}
-function formatMoney(amountMinor, currency, locale) {
-  return new Intl.NumberFormat(locale === "en" ? "en-US" : "es-AR", {
-    style: "currency",
-    currency,
-    currencyDisplay: "code"
-  }).format(amountMinor / 100);
-}
-
-// supabase/functions/_shared/whatsapp/facts.ts
-function localWhen(iso2, tz, lc) {
-  const l = lc === "en" ? "en-GB" : "es-AR";
-  const d = new Date(iso2);
-  return `${new Intl.DateTimeFormat(l, { timeZone: tz, weekday: "long", day: "numeric", month: "long" }).format(d)}, ${new Intl.DateTimeFormat(l, { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(d)}`;
-}
-var STATE = {
-  requested: ["recibida", "received"],
-  needs_driver: ["buscando chofer", "looking for a driver"],
-  held: ["chofer reservado, falta el pago", "driver reserved, waiting for payment"],
-  confirmed: ["confirmada", "confirmed"],
-  closed: ["viaje realizado", "trip completed"],
-  cancelled: ["cancelada", "cancelled"]
-};
-var STAGE = {
-  scheduled: ["todav\xEDa no sali\xF3", "not on the way yet"],
-  en_route: ["en camino", "on the way"],
-  at_pickup: ["ya lleg\xF3 al punto de encuentro", "has arrived at the pickup point"],
-  onboard: ["viaje en curso", "trip in progress"],
-  complete: ["viaje terminado", "trip finished"],
-  no_show: ["marcado como pasajero no presentado", "marked as no-show"]
-};
-var PAY = {
-  prepaid: ["prepago online", "prepaid online"],
-  pay_on_pickup_cash: ["efectivo al chofer", "cash to the driver"],
-  pay_on_pickup_card: ["tarjeta al chofer", "card to the driver"],
-  account: ["a cuenta de su hotel/agencia", "billed to their hotel/agency"]
-};
-function operatorFacts(cfg, now) {
-  const pc = cfg.policy.config;
-  return {
-    demo: cfg.demoMode || cfg.policy.isDemo,
-    now: localWhen(now.toISOString(), cfg.timezone, "es-AR"),
-    today: utcToLocalDate(now, cfg.timezone),
-    airports: cfg.airports.filter((a) => a.active).map((a) => ({ code: a.iata, name: a.name, meetingPointEs: a.meetingPointEs, meetingPointEn: a.meetingPointEn })),
-    zones: cfg.zones.filter((z) => z.active).map((z) => ({ code: z.code, name: z.name })),
-    vehicles: cfg.vehicleClasses.filter((v) => v.active).map((v) => ({
-      code: v.code,
-      es: v.labelEs,
-      en: v.labelEn,
-      maxPassengers: v.maxPassengers,
-      maxLargeBags: v.maxLargeBags,
-      maxCarryOn: v.maxCarryOn
-    })),
-    rules: {
-      leadTimeHours: Math.round(pc.lead_time_minutes / 60),
-      maxAdvanceDays: pc.max_advance_days,
-      freeCancellationHoursBefore: pc.cancellation.free_until_hours_before,
-      refundPercentAfter: pc.cancellation.refund_percent_after,
-      freeWaitAirportMinutes: pc.waiting.free_wait_minutes_airport,
-      freeWaitCityMinutes: pc.waiting.free_wait_minutes_city,
-      arrivalPickupBufferMinutes: pc.arrival_buffer_minutes,
-      paymentModes: pc.allowed_payment_modes,
-      flightTracked: true
-    }
-  };
-}
-function customerFacts(c, cfg, lc) {
-  if (!c) return null;
-  const en2 = lc === "en" ? 1 : 0;
-  const w = (iso2) => iso2 ? localWhen(iso2, cfg.timezone, lc) : null;
-  return {
-    name: c.name,
-    bookings: c.bookings.map((b) => ({
-      reference: b.reference,
-      status: (STATE[b.state] ?? [b.state, b.state])[en2],
-      route: b.direction === "from_airport" ? `${b.airport} \u2192 ${b.dropoffPlace ?? b.zone ?? ""}` : `${b.pickupPlace ?? b.zone ?? ""} \u2192 ${b.airport}`,
-      pickup: w(b.pickupAt),
-      proposedNewPickup: w(b.proposedPickupAt),
-      flight: b.flight ? { number: b.flight, status: b.flightStatus, estimatedArrival: w(b.flightEstimatedArrivalAt) } : null,
-      party: `${b.passengers} pax, ${b.largeBags} large bags, ${b.carryOn} carry-on`,
-      vehicle: b.vehicleClass,
-      price: b.amountMinor != null && b.currency ? formatMoney(b.amountMinor, b.currency, lc) : null,
-      payment: (PAY[b.paymentMode] ?? [b.paymentMode, b.paymentMode])[en2] + (b.paid ? en2 ? " (paid)" : " (pagado)" : ""),
-      driver: b.driver ? { name: b.driver.firstName, car: b.driver.vehicle, plate: b.driver.plate, status: (STAGE[b.driver.stage] ?? [b.driver.stage, b.driver.stage])[en2] } : null,
-      cancelledReason: b.cancelledReason,
-      rating: b.rating
-    })),
-    recentWhatsApp: c.messages.map((m) => `${w(m.at)} \xB7 ${m.from}: ${m.text}`),
-    previousCalls: c.calls.map((k) => ({
-      when: w(k.at),
-      answeredBy: k.handledBy,
-      transferredToStaff: k.transferred,
-      minutes: k.durationS ? Math.round(k.durationS / 60) : null,
-      note: k.note,
-      callbackPending: k.callbackPending,
-      booking: k.booking,
-      transcriptEnd: k.transcript
-    }))
-  };
-}
-
-// supabase/functions/_shared/domain/capacity.ts
-var LARGE_BAG_UNITS = 2;
-var CARRY_ON_UNITS = 1;
-function eligibilityReasons(vc, load) {
-  const reasons = [];
-  if (!vc.active) reasons.push("class_inactive");
-  if (load.passengers > vc.maxPassengers) reasons.push("too_many_passengers");
-  if (load.largeBags > vc.maxLargeBags) reasons.push("too_many_large_bags");
-  if (load.carryOn > vc.maxCarryOn) reasons.push("too_many_carry_on");
-  if (vc.maxBagUnits !== null) {
-    const units = load.largeBags * LARGE_BAG_UNITS + load.carryOn * CARRY_ON_UNITS;
-    if (units > vc.maxBagUnits) reasons.push("combined_baggage_exceeded");
-  }
-  return reasons;
-}
-function orderedClasses(classes) {
-  return [...classes].filter((c) => c.active).sort((a, b) => a.sortOrder - b.sortOrder || a.code.localeCompare(b.code));
-}
-
-// supabase/functions/_shared/domain/geo.ts
-function pointInRing(lng, lat, ring) {
-  let inside = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const [xi, yi] = ring[i];
-    const [xj, yj] = ring[j];
-    const intersects = yi > lat !== yj > lat && lng < (xj - xi) * (lat - yi) / (yj - yi) + xi;
-    if (intersects) inside = !inside;
-  }
-  return inside;
-}
-function pointInZone(lng, lat, zone) {
-  return zone.polygon.length > 0 && pointInRing(lng, lat, zone.polygon[0]);
-}
-function zonesContaining(lng, lat, zones) {
-  return zones.filter((z) => z.active && pointInZone(lng, lat, z));
-}
-function kmToZone(lng, lat, zone) {
-  if (pointInZone(lng, lat, zone)) return 0;
-  const ring = zone.polygon[0] ?? [];
-  const kx = 111.32 * Math.cos(lat * Math.PI / 180), ky = 110.57;
-  let best = Infinity;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const ax = (ring[j][0] - lng) * kx, ay = (ring[j][1] - lat) * ky, bx = (ring[i][0] - lng) * kx, by = (ring[i][1] - lat) * ky;
-    const dx = bx - ax, dy = by - ay, len = dx * dx + dy * dy;
-    const t = len ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len)) : 0;
-    best = Math.min(best, Math.hypot(ax + t * dx, ay + t * dy));
-  }
-  return best;
-}
-function zoneFor(lng, lat, zones, maxKm = 1.5) {
-  const inside = zonesContaining(lng, lat, zones)[0];
-  if (inside) return inside;
-  let best, bestKm = Infinity;
-  for (const z of zones) {
-    if (!z.active || !z.polygon.length) continue;
-    const km = kmToZone(lng, lat, z);
-    if (km < bestKm) {
-      bestKm = km;
-      best = z;
-    }
-  }
-  return bestKm <= maxKm ? best : void 0;
-}
-function isValidLatLng(lat, lng) {
-  return typeof lat === "number" && typeof lng === "number" && Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
 }
 
 // supabase/functions/_shared/domain/quote.ts
@@ -1212,6 +1100,879 @@ function computeCityQuote(input, cfg, opts) {
   } };
 }
 
+// supabase/functions/_shared/geo/areas.ts
+var fold = (x) => x.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
+var BARRIOS = [
+  "agronomia",
+  "almagro",
+  "balvanera",
+  "barracas",
+  "belgrano",
+  "boedo",
+  "caballito",
+  "chacarita",
+  "coghlan",
+  "colegiales",
+  "constitucion",
+  "flores",
+  "floresta",
+  "la boca",
+  "boca",
+  "la paternal",
+  "paternal",
+  "liniers",
+  "mataderos",
+  "monte castro",
+  "montserrat",
+  "monserrat",
+  "nueva pompeya",
+  "pompeya",
+  "nunez",
+  "palermo",
+  "palermo soho",
+  "palermo hollywood",
+  "palermo chico",
+  "parque avellaneda",
+  "parque chacabuco",
+  "parque chas",
+  "parque patricios",
+  "puerto madero",
+  "recoleta",
+  "retiro",
+  "saavedra",
+  "san cristobal",
+  "san nicolas",
+  "san telmo",
+  "velez sarsfield",
+  "versalles",
+  "villa crespo",
+  "villa del parque",
+  "villa devoto",
+  "devoto",
+  "villa general mitre",
+  "villa lugano",
+  "lugano",
+  "villa luro",
+  "villa ortuzar",
+  "villa pueyrredon",
+  "villa real",
+  "villa riachuelo",
+  "villa santa rita",
+  "villa soldati",
+  "villa urquiza",
+  "microcentro",
+  "centro",
+  "once",
+  "abasto",
+  "las canitas",
+  "barrio norte",
+  "congreso",
+  "tribunales",
+  "capital",
+  "capital federal",
+  "caba"
+];
+function areaOnly(text, zoneNames = []) {
+  const t = fold(text).replace(/^(a |al |en |por |el |la |barrio (de )?)+/, "").replace(/[.,!?]+$/, "").trim();
+  const zone = zoneNames.find((z) => fold(z) === t);
+  if (zone) return zone;
+  return BARRIOS.includes(t) ? text.trim().replace(/^(a |al |en |por |el |la )/i, "").replace(/^\p{L}/u, (c) => c.toUpperCase()) : null;
+}
+
+// supabase/functions/_shared/whatsapp/parse.ts
+function parsePickupTime(text) {
+  const t = strip(text);
+  const m = /\b(?:pasa(?:me|nos)? a buscar|pasen a buscar(?:me|nos)?|busca(?:me|nos)|me busques|nos busques|me buscas|nos buscas|retira(?:me|nos)|pick (?:me|us) up)\b/.exec(t);
+  if (!m) return null;
+  const rest = t.slice(m.index + m[0].length).split(/[.?!;]/)[0];
+  if (!/\d|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce/.test(rest)) return null;
+  return parseTime(rest.startsWith(" a l") || rest.startsWith(" at") ? rest : ` a las ${rest.replace(/^\s*(?:a |at )?/, "")}`) ?? null;
+}
+var ASAP = /\b(?:(?:para|tazi|taxi|auto|remis|uno|un auto)\s+(?:ahora|aora|ahorita)\b|(?:ahora|aora) mismo|ya mismo|lo antes posible|lo mas pronto posible|cuanto antes|lo antes que se pueda|asap|as soon as possible|right now|right away)/;
+var SMALL_NUM = {
+  un: 1,
+  uno: 1,
+  una: 1,
+  dos: 2,
+  tres: 3,
+  cuatro: 4,
+  cinco: 5,
+  seis: 6,
+  siete: 7,
+  ocho: 8,
+  nueve: 9,
+  diez: 10,
+  one: 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8
+};
+var numWord = (w) => /^\d{1,2}$/.test(w) ? +w : SMALL_NUM[w] ?? null;
+function parseSpecial(text) {
+  const t = strip(text), out = {};
+  if (ASAP.test(t)) out.asap = true;
+  if (/silla de ruedas|sillas de ruedas|wheel ?chair/.test(t)) {
+    const w = {};
+    if (/no (?:es )?plegable|not fold|doesn'?t fold|no se pliega/.test(t)) w.folding = false;
+    else if (/plegable|se pliega|folding|folds/.test(t)) w.folding = true;
+    if (/no puede (?:pasar(?:se)?|subir(?:se)?) al asiento|can'?t (?:transfer|move) to|cannot (?:transfer|move) to/.test(t)) w.transfer = false;
+    else if (/(?:puede|pueden) (?:pasar(?:se)?|subir(?:se)?) al asiento|transfer to (?:a |the )?seat|move to (?:a |the )?seat/.test(t)) w.transfer = true;
+    out.wheelchair = w;
+  }
+  if (/\bsillita|silla (?:de |para )?(?:bebe|nene|nena|chico|auto|infantil|nino)|butaca|booster|huevito|child ?seat|baby ?seat|car ?seat/.test(t)) out.childSeat = true;
+  const v = /\b(\d|dos|tres|cuatro|two|three|four)\s+(?:taxis|tazis|autos|coches|remises|remis|vehiculos|cars|cabs|camionetas|vans)\b/.exec(t);
+  if (v && (numWord(v[1]) ?? 0) >= 2) out.vehicles = numWord(v[1]);
+  const sp = /\b(\w+)\s+(?:en|in)\s+(?:un|uno|one|el primer|the first)\s*(?:auto|taxi|car|coche)?\b[^.?!]*?\b(?:y|and)\s+(\w+)\s+(?:en|in)\s+(?:el otro|otro|the other|another)/.exec(t);
+  if (sp && numWord(sp[1]) && numWord(sp[2])) {
+    out.split = [numWord(sp[1]), numWord(sp[2])];
+    out.vehicles ??= 2;
+  }
+  return out;
+}
+var strip = (s) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/\s+/g, " ").trim();
+var MONTHS = {
+  ene: 1,
+  enero: 1,
+  jan: 1,
+  january: 1,
+  feb: 2,
+  febrero: 2,
+  february: 2,
+  mar: 3,
+  marzo: 3,
+  march: 3,
+  abr: 4,
+  abril: 4,
+  apr: 4,
+  april: 4,
+  may: 5,
+  mayo: 5,
+  jun: 6,
+  junio: 6,
+  june: 6,
+  jul: 7,
+  julio: 7,
+  july: 7,
+  ago: 8,
+  agosto: 8,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  septiembre: 9,
+  setiembre: 9,
+  september: 9,
+  oct: 10,
+  octubre: 10,
+  october: 10,
+  nov: 11,
+  noviembre: 11,
+  november: 11,
+  dic: 12,
+  diciembre: 12,
+  dec: 12,
+  december: 12
+};
+var WEEKDAYS = {
+  domingo: 0,
+  sunday: 0,
+  lunes: 1,
+  monday: 1,
+  martes: 2,
+  tuesday: 2,
+  miercoles: 3,
+  wednesday: 3,
+  jueves: 4,
+  jueve: 4,
+  thursday: 4,
+  viernes: 5,
+  vierne: 5,
+  friday: 5,
+  sabado: 6,
+  saturday: 6
+};
+var iso = (y, m, d) => `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+function withYear(today, m, d) {
+  const y = Number(today.slice(0, 4));
+  const a = iso(y, m, d);
+  if (!isValidLocalDate(a)) return null;
+  return a >= today ? a : isValidLocalDate(iso(y + 1, m, d)) ? iso(y + 1, m, d) : null;
+}
+function parseDate(text, today, locale) {
+  const t = strip(text);
+  if (/\bpasado manana\b|\bday after tomorrow\b/.test(t)) return { date: addDaysLocal(today, 2) };
+  if (/\bmanana\b|\btomorrow\b|\btmrw\b/.test(t)) return { date: addDaysLocal(today, 1) };
+  if (/\b(hoy|oy|ahora|aora|ya mismo|today|tonight|now|asap)\b|\besta noche\b/.test(t)) return { date: today };
+  const wd = /\b(lunes|martes|miercoles|jueves?|viernes?|sabado|domingo|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/.exec(t);
+  if (wd) {
+    const n = WEEKDAYS[wd[1]];
+    const now = (/* @__PURE__ */ new Date(`${today}T12:00:00Z`)).getUTCDay();
+    return { date: addDaysLocal(today, (n - now + 7) % 7 || 7) };
+  }
+  let m = /\b(20\d{2})-(\d{1,2})-(\d{1,2})\b/.exec(t);
+  if (m) {
+    const d = iso(+m[1], +m[2], +m[3]);
+    return isValidLocalDate(d) ? { date: d } : null;
+  }
+  for (const x of t.matchAll(/\b(\d{1,2})(?:st|nd|rd|th)?\s*(?:de\s+)?([a-z]{3,10})\b/g)) {
+    if (MONTHS[x[2]]) {
+      const d = withYear(today, MONTHS[x[2]], +x[1]);
+      return d ? { date: d } : null;
+    }
+  }
+  for (const x of t.matchAll(/\b([a-z]{3,10})\s+(\d{1,2})(?:st|nd|rd|th)?\b/g)) {
+    if (MONTHS[x[1]]) {
+      const d = withYear(today, MONTHS[x[1]], +x[2]);
+      return d ? { date: d } : null;
+    }
+  }
+  m = /\b(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2,4}))?\b/.exec(t);
+  if (m) {
+    const a = +m[1], b = +m[2];
+    const year = m[3] ? m[3].length === 2 ? 2e3 + +m[3] : +m[3] : null;
+    const mk = (mo, d) => year ? isValidLocalDate(iso(year, mo, d)) ? iso(year, mo, d) : null : withYear(today, mo, d);
+    const dayFirst = mk(b, a), monthFirst = mk(a, b);
+    if (locale === "en" && dayFirst && monthFirst && dayFirst !== monthFirst) return { options: [dayFirst, monthFirst] };
+    const pick = locale === "en" ? monthFirst ?? dayFirst : dayFirst ?? monthFirst;
+    return pick ? { date: pick } : null;
+  }
+  return null;
+}
+function parseTime(text) {
+  const t = clockWords(strip(text));
+  let m = /\b([01]?\d|2[0-3])[:.h]([0-5]\d)\s*(am|pm|a\.?m\.?|p\.?m\.?)?\b/.exec(t);
+  if (m) return fmt2(+m[1], +m[2], m[3]);
+  m = /\b(1[0-2]|0?[1-9])\s*(am|pm|a\.m\.|p\.m\.)\b/.exec(t);
+  if (m) return fmt2(+m[1], 0, m[2]);
+  m = /\b([01]?\d|2[0-3])\s*(?:hs|hrs|h|horas)\b/.exec(t);
+  if (m) return fmt2(+m[1], 0);
+  m = /\ba las\s+([01]?\d|2[0-3])\b/.exec(t);
+  if (m) return fmt2(+m[1], 0);
+  m = /^\s*([01]?\d|2[0-3])\s*$/.exec(t);
+  if (m) return fmt2(+m[1], 0);
+  return null;
+}
+var HOURS = {
+  una: 1,
+  uno: 1,
+  dos: 2,
+  tres: 3,
+  cuatro: 4,
+  cinco: 5,
+  seis: 6,
+  siete: 7,
+  ocho: 8,
+  nueve: 9,
+  diez: 10,
+  once: 11,
+  doce: 12,
+  trece: 13,
+  catorce: 14,
+  quince: 15,
+  dieciseis: 16,
+  diecisiete: 17,
+  dieciocho: 18,
+  diecinueve: 19,
+  veinte: 20,
+  veintiuna: 21,
+  veintiuno: 21,
+  veintidos: 22,
+  veintitres: 23
+};
+var MINUTES = {
+  "y media": 30,
+  "y cuarto": 15,
+  "menos cuarto": -15,
+  "y diez": 10,
+  "y veinte": 20,
+  "y cinco": 5,
+  "y quince": 15,
+  "y cuarenta": 40,
+  "y cuarenta y cinco": 45,
+  "menos diez": -10,
+  "menos cinco": -5
+};
+function clockWords(t) {
+  const hourWord = Object.keys(HOURS).sort((x, y) => y.length - x.length).join("|");
+  const minWord = Object.keys(MINUTES).sort((x, y) => y.length - x.length).join("|");
+  const re = new RegExp(`\\ba (?:las|la)\\s+(${hourWord}|\\d{1,2})(?:\\s+(${minWord}))?(?:\\s+(?:hs|horas))?(?:\\s+(?:de la|a la|por la)\\s+(manana|madrugada|tarde|noche))?\\b(?![:.]\\d)`, "g");
+  return t.replace(re, (m, h, mins, part) => {
+    let hh = HOURS[h] ?? Number(h);
+    if (!(hh >= 0 && hh <= 23)) return m;
+    if (!mins && !part && /^\d+$/.test(h)) return m;
+    let mm = mins ? MINUTES[mins] : 0;
+    if (part === "tarde" && hh < 12) hh += 12;
+    if (part === "noche" && hh < 12 && hh >= 6) hh += 12;
+    if (part === "noche" && hh === 12) hh = 0;
+    if (mm < 0) {
+      hh = (hh + 23) % 24;
+      mm += 60;
+    }
+    return `a las ${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+  });
+}
+var CORRECTION = /\b(?:perd[oó]n|me equivoqu[eé]|en realidad|corrijo|correcci[oó]n|bah|mejor dicho)\b/i;
+function parsePlace(text) {
+  const parts = text.split(CORRECTION);
+  for (let i = parts.length - 1; i > 0; i--) {
+    const p = parsePlaceOnce(parts.slice(i).join(" "));
+    if (p) return p;
+  }
+  return parsePlaceOnce(text);
+}
+function parsePlaceOnce(text) {
+  const stop = String.raw`(?=\s*(?:[.,;!?]|$|\s(?:en|de|del|para|por|somos|y|con|a las|que|mañana|manana|hoy|el|la|hasta|hacia|desde|al|a)\b))`;
+  let m = new RegExp(String.raw`\b((?:hotel|hostel|apart(?:\s*hotel)?|edificio)\s+[\p{L}\d'&-]+(?:\s+[\p{L}\d'&-]+){0,4}?)` + stop, "iu").exec(text);
+  if (m) return m[1].replace(/\s+/g, " ").trim().replace(/(?<![\p{L}\p{N}'])\p{L}/gu, (c) => c.toUpperCase()).slice(0, 120);
+  m = /\b(?:[Hh]asta|[Hh]acia|[Aa]|[Ee]n|[Pp]ara|[Dd]esde|[Pp]or)\s+(?:la\s+|el\s+)?(?:([Aa]v\.?|[Aa]venida|[Cc]alle|[Pp]asaje)\s+([\p{L}.']+(?:\s+[\p{L}.']+){0,3}?)|((?:\p{Lu}[\p{L}.']+)(?:\s+\p{Lu}[\p{L}.']+){0,3}))\s+(?:al\s+|n(?:ro|°|º|umero)?\.?\s*)?(\d{2,5})\b(?![:.]\d|\s*(?:hs|h|horas|am|pm|a\.m|p\.m)\b)/u.exec(text);
+  if (m) {
+    const kind = (m[1] ?? "").toLowerCase();
+    const name = (m[2] ?? m[3]).replace(/(?<![\p{L}\p{N}'])\p{L}/gu, (c) => c.toUpperCase());
+    if (!/^(EZE|AEP|AR|LA|Las|La|El|Ezeiza|Aeroparque)$/i.test(name) && !/^(aeropuerto|vuelo)\b/i.test(name)) {
+      return `${kind.startsWith("av") ? "Av. " : ""}${name} ${m[4]}`.trim().slice(0, 120);
+    }
+  }
+  m = /\b(?:de|del|en|desde|hasta|hacia|por|a)\s+((?:[a-záéíóúñü.']{2,}\s+){0,3}?[a-záéíóúñü.']{3,})\s+(?:al\s+)?(\d{3,5})\b(?![:.]\d|\s*(?:hs|h|horas|am|pm)\b)/iu.exec(text);
+  if (m && !/^(las|los|el|la|un|una|vuelo|buelo|aeropuerto|ezeiza|aeroparque|terminal)\b/i.test(m[1])) {
+    return `${m[1].replace(/(?<![\p{L}\p{N}'])\p{L}/gu, (c) => c.toUpperCase())} ${m[2]}`.slice(0, 120);
+  }
+  return null;
+}
+function fmt2(h, min, ampm) {
+  const ap = ampm?.replace(/\./g, "");
+  if (ap === "pm" && h < 12) h += 12;
+  if (ap === "am" && h === 12) h = 0;
+  if (h > 23 || min > 59) return null;
+  return `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
+}
+var NOT_AIRLINES = /* @__PURE__ */ new Set(["AT", "TO", "ON", "IN", "BY", "ME", "MY", "US", "WE", "AL", "EL", "DE", "EN", "UN", "SI", "NO", "OR", "AS", "IS", "IT", "OF", "UP", "SO", "AM", "PM", "HS", "YO", "MI", "SE", "LO", "TE", "ES", "ID"]);
+var KNOWN_AIRLINES = /* @__PURE__ */ new Set([
+  "AR",
+  "LA",
+  "JJ",
+  "FO",
+  "WJ",
+  "JA",
+  "H2",
+  "G3",
+  "AD",
+  "O6",
+  "2Z",
+  "4M",
+  "XL",
+  "LP",
+  "AA",
+  "UA",
+  "DL",
+  "IB",
+  "UX",
+  "AF",
+  "KL",
+  "LH",
+  "BA",
+  "AZ",
+  "EK",
+  "QR",
+  "TK",
+  "AM",
+  "AV",
+  "CM",
+  "ZP",
+  "OB",
+  "ET",
+  "LX",
+  "TP",
+  "EY",
+  "DT",
+  "PZ",
+  "Z8",
+  "JR",
+  "5U"
+]);
+function parseFlight(text, asked = false) {
+  const up = spokenFlight(text, asked).toUpperCase();
+  const said = asked || /\b(vuelo|buelo|flight|vuelos|flights)\b/.test(strip(text));
+  const ok = (code) => !NOT_AIRLINES.has(code) && (said || KNOWN_AIRLINES.has(code));
+  for (const x of up.matchAll(/\b([A-Z][A-Z0-9]|[0-9][A-Z])([A-Z]?)(\d{1,4})([A-Z]?)\b/g)) {
+    const f = normalizeFlight(x[0]);
+    if (FLIGHT_RE.test(f) && ok(x[1])) return f;
+  }
+  for (const x of up.matchAll(/\b([A-Z][A-Z0-9]|[0-9][A-Z])[\s-]+(\d{1,4})((?:[\s-]+\d{1,4})*)([A-Z]?)\b/g)) {
+    if (!ok(x[1])) continue;
+    const digits = x[2] + x[3].replace(/[\s-]/g, "");
+    if (digits.length < 2) continue;
+    if (digits.length > 4) return null;
+    const f = normalizeFlight(x[1] + digits + x[4]);
+    if (FLIGHT_RE.test(f)) return f;
+  }
+  return null;
+}
+var AIRLINE_NAMES = [
+  [/\baerolineas? argentinas?\b|\baerolineas?\b|\baustral\b/g, "AR"],
+  [/\blatam( airlines)?\b|\blan( airlines)?\b/g, "LA"],
+  [/\bamerican( airlines)?\b/g, "AA"],
+  [/\bunited( airlines)?\b/g, "UA"],
+  [/\bdelta( air lines| airlines)?\b/g, "DL"],
+  [/\biberia\b/g, "IB"],
+  [/\bair europa\b/g, "UX"],
+  [/\bair france\b/g, "AF"],
+  [/\bklm\b/g, "KL"],
+  [/\blufthansa\b/g, "LH"],
+  [/\bbritish airways\b/g, "BA"],
+  [/\bita airways\b/g, "AZ"],
+  [/\bemirates\b/g, "EK"],
+  [/\bqatar( airways)?\b/g, "QR"],
+  [/\bturkish( airlines)?\b/g, "TK"],
+  [/\baeromexico\b/g, "AM"],
+  [/\bavianca\b/g, "AV"],
+  [/\bcopa( airlines)?\b/g, "CM"],
+  [/\bgol( linhas aereas)?\b/g, "G3"],
+  [/\bfly ?bondi\b/g, "FO"],
+  [/\bjet ?smart\b/g, "WJ"],
+  [/\bparanair\b/g, "ZP"],
+  [/\bboliviana de aviacion\b/g, "OB"]
+];
+var NUM = {
+  cero: 0,
+  uno: 1,
+  un: 1,
+  una: 1,
+  dos: 2,
+  tres: 3,
+  cuatro: 4,
+  cinco: 5,
+  seis: 6,
+  siete: 7,
+  ocho: 8,
+  nueve: 9,
+  diez: 10,
+  once: 11,
+  doce: 12,
+  trece: 13,
+  catorce: 14,
+  quince: 15,
+  dieciseis: 16,
+  diecisiete: 17,
+  dieciocho: 18,
+  diecinueve: 19,
+  veinte: 20,
+  veintiuno: 21,
+  veintiun: 21,
+  veintidos: 22,
+  veintitres: 23,
+  veinticuatro: 24,
+  veinticinco: 25,
+  veintiseis: 26,
+  veintisiete: 27,
+  veintiocho: 28,
+  veintinueve: 29,
+  treinta: 30,
+  cuarenta: 40,
+  cincuenta: 50,
+  sesenta: 60,
+  setenta: 70,
+  ochenta: 80,
+  noventa: 90,
+  cien: 100,
+  ciento: 100,
+  doscientos: 200,
+  trescientos: 300,
+  cuatrocientos: 400,
+  quinientos: 500,
+  seiscientos: 600,
+  setecientos: 700,
+  ochocientos: 800,
+  novecientos: 900,
+  zero: 0,
+  oh: 0,
+  one: 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8,
+  nine: 9,
+  ten: 10,
+  eleven: 11,
+  twelve: 12,
+  thirteen: 13,
+  fourteen: 14,
+  fifteen: 15,
+  sixteen: 16,
+  seventeen: 17,
+  eighteen: 18,
+  nineteen: 19,
+  twenty: 20,
+  thirty: 30,
+  forty: 40,
+  fifty: 50,
+  sixty: 60,
+  seventy: 70,
+  eighty: 80,
+  ninety: 90
+};
+var NUM_WORD = `(?:y|and|mil|thousand|hundred|${Object.keys(NUM).sort((x, y) => y.length - x.length).join("|")})`;
+var NUM_RUN = new RegExp(`\\b([a-z][a-z0-9]|[0-9][a-z]|vuelo|flight|numero|number)((?:\\s+${NUM_WORD}\\b)+)`, "g");
+function wordsToDigits(words) {
+  const groups = [];
+  let cur = null, afterY = false;
+  const close = () => {
+    if (cur !== null) groups.push(cur);
+    cur = null;
+    afterY = false;
+  };
+  for (const w of words) {
+    if (w === "y" || w === "and") {
+      afterY = cur !== null && cur % 10 === 0 && cur % 100 >= 20;
+      continue;
+    }
+    if (w === "mil" || w === "thousand") {
+      cur = (cur ?? 1) * 1e3;
+      continue;
+    }
+    if (w === "hundred") {
+      cur = (cur ?? 1) * 100;
+      continue;
+    }
+    const v = NUM[w];
+    if (v === void 0) continue;
+    const roundHundreds = cur !== null && cur > 0 && cur % 100 === 0;
+    if (v >= 100) {
+      if (cur !== null && cur >= 1e3 && cur % 1e3 === 0) cur += v;
+      else {
+        close();
+        cur = v;
+      }
+    } else if (v >= 20 && v % 10 === 0) {
+      if (roundHundreds) cur += v;
+      else {
+        close();
+        cur = v;
+      }
+    } else if (v < 10) {
+      if (afterY || cur !== null && cur % 10 === 0 && cur % 100 >= 20 && words.includes("-")) {
+        cur += v;
+        afterY = false;
+      } else if (roundHundreds) cur += v;
+      else {
+        close();
+        cur = v;
+      }
+    } else {
+      if (roundHundreds) cur += v;
+      else {
+        close();
+        cur = v;
+      }
+    }
+  }
+  close();
+  return groups.map(String).join("");
+}
+function spokenFlight(text, asked = false) {
+  let t = strip(text).replace(/(\d)-(\d)/g, "$1 $2");
+  for (const [re, code] of AIRLINE_NAMES) t = t.replace(re, ` ${code.toLowerCase()} `);
+  t = t.replace(/\b([a-z])\.?\s+(erre|[a-z])\.?\s+(?=(\d|[a-z]+))/g, (m, a, b, _n, off, all) => {
+    const rest = all.slice(off + m.length);
+    const first2 = rest.split(/\s+/)[0];
+    if (!/^\d/.test(first2) && NUM[first2] === void 0 && first2 !== "mil" && first2 !== "thousand") return m;
+    if (!asked && b !== "erre" && !/\b(vuelo|flight|numero|number)\b/.test(all) && !/^\d/.test(first2)) return m;
+    return `${a}${b === "erre" ? "r" : b} `;
+  });
+  t = t.replace(NUM_RUN, (m, head, run) => {
+    const words = run.trim().split(/\s+/);
+    let n = 0;
+    while (n < words.length && (NUM[words[n]] !== void 0 || ["y", "and", "mil", "thousand", "hundred"].includes(words[n]))) n++;
+    while (n > 0 && ["y", "and"].includes(words[n - 1])) n--;
+    if (!words.slice(0, n).some((w) => NUM[w] !== void 0)) return m;
+    const digits = wordsToDigits(words.slice(0, n));
+    return `${head} ${digits}${n < words.length ? " " + words.slice(n).join(" ") : ""}`;
+  });
+  return t;
+}
+function parseAirport(text) {
+  const t = strip(text);
+  if (/\b(eze|ezeiza|ezeisa|ezeyza|esesa|eseiza|ministro pistarini)\b/.test(t)) return "EZE";
+  if (/\b(aep|aeroparque|aeroparqe|aeroparke|jorge newbery|newbery)\b/.test(t)) return "AEP";
+  return null;
+}
+function parseDirection(text) {
+  const t = strip(text);
+  if (/\b(llego|llegamos|llega|aterrizo|aterrizamos|aterriza|arrive|arriving|arrival|landing|land at|i land|we land)\b/.test(t)) return "from_airport";
+  if (/\b(al aeropuerto|hacia el aeropuerto|hasta el aeropuerto|a ezeiza|a aeroparque|al aeroparque|para ezeiza|para aeroparque|hasta ezeiza|hasta aeroparque|hacia ezeiza|hacia aeroparque|to the airport|to eze|to aep|to ezeiza|to aeroparque|mi vuelo sale|el vuelo sale|vuelo sale|el buelo sale|sale mi vuelo|sale el vuelo|tomo el vuelo|tengo que tomar un vuelo|my flight leaves|flight leaves|catch (a|my) flight|departure|departing)\b/.test(t)) return "to_airport";
+  if (/\b(a|al|para|para el|hasta|hasta el|hacia|hacia el)\s+(ezeiza|ezeisa|ezeyza|eseiza|esesa|aeroparque|aeroparqe|aeroparke|aep|eze)\b/.test(t) && !/\b(desde|de)\s+(el\s+)?(ezeiza|ezeisa|aeroparque|aeropuerto)\b/.test(t)) return "to_airport";
+  if (/\b(salgo|me voy|voy al|voy a)\b/.test(t) && parseAirport(text) && !/\b(desde|de) (ezeiza|aeroparque|el aeropuerto)\b/.test(t)) return "to_airport";
+  if (/\b(desde el aeropuerto|del aeropuerto|desde ezeiza|desde aeroparque|de ezeiza|de aeroparque|from the airport|from eze|from aep|from ezeiza|from aeroparque|llego|aterrizo|aterriza|arrive|arriving|arrival|landing|land at|pick me up at (the )?airport|recoger en)\b/.test(t)) return "from_airport";
+  return null;
+}
+var ZONE_ALIASES = {
+  palermo: ["palermo", "palermo soho", "palermo hollywood", "las canitas"],
+  recoleta: ["recoleta", "barrio norte"],
+  microcentro: ["microcentro", "retiro", "centro", "downtown", "san nicolas", "city centre", "city center", "obelisco"],
+  puerto_madero: ["puerto madero"],
+  belgrano: ["belgrano", "nunez", "colegiales"],
+  tigre: ["tigre", "nordelta"]
+};
+function parseZone(text, zones) {
+  const t = strip(text);
+  const active = zones.filter((z) => z.active);
+  const pairs = active.flatMap((z) => [...ZONE_ALIASES[z.code] ?? [], strip(z.name)].map((a) => [a, z.code])).sort((a, b) => b[0].length - a[0].length);
+  const text2 = t.replace(/\b(retiro|retiramos|retirame|retirenme)\s+(en|de|del|por|a)\b/g, " ");
+  for (const [alias, code] of pairs) if (new RegExp(`\\b${alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(text2)) return code;
+  return null;
+}
+function parseCount(text, kind) {
+  const t = strip(text);
+  const words = { un: 1, una: 1, uno: 1, one: 1, dos: 2, two: 2, tres: 3, three: 3, cuatro: 4, four: 4, cinco: 5, five: 5, seis: 6, six: 6, siete: 7, seven: 7, ocho: 8, eight: 8, nueve: 9, nine: 9, diez: 10, ten: 10 };
+  const num = "(\\d{1,2}|" + Object.keys(words).join("|") + ")";
+  const nouns = kind === "passengers" ? "(?:pasajeros?|personas?|people|persons?|pax|adults?|adultos?|passengers?)" : kind === "large" ? "(?:valijas?|maletas?|suitcases?|bags?|luggage|equipajes? grandes?)" : "(?:(?:equipajes? |bolsos? )?de mano|carry[- ]?ons?|hand luggage|mochilas?|backpacks?)";
+  let m = new RegExp(`\\b${num}\\s+${nouns}\\b`).exec(t);
+  if (!m && kind === "passengers") m = new RegExp(`\\b(?:somos|seremos|vamos|viajamos|we are|we're|were|party of|group of)\\s+${num}\\b`).exec(t);
+  if (!m && kind === "passengers" && /\b(?:(?:voy|viajo|vengo|estoy|ando|llego|salgo) (?:solo|sola)|solo yo|sola yo|soy (?:uno|una) sol[oa]|just me|only me|travell?ing alone|i'?m alone|on my own)\b/.test(t)) return 1;
+  if (!m) return null;
+  const v = /^\d+$/.test(m[1]) ? +m[1] : words[m[1]];
+  return v >= 0 && v <= 60 ? v : null;
+}
+function mentionsDay(text) {
+  const t = strip(text);
+  return /\b(hoy|manana|pasado manana|lunes|martes|miercoles|jueves|viernes|sabado|domingo|today|tonight|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|esta noche|este finde|fin de semana|next week|semana que viene|proxima semana)\b/.test(t) || /\b\d{1,2}\s*[/.-]\s*\d{1,2}\b/.test(t) || new RegExp(`\\b\\d{1,2}\\s*(de\\s+)?(${Object.keys(MONTHS).join("|")})\\b|\\b(${Object.keys(MONTHS).join("|")})\\s+\\d{1,2}\\b`).test(t);
+}
+function detectLanguage(text) {
+  const t = strip(text);
+  const en2 = (t.match(/\b(hi|hello|hey|please|airport|tomorrow|today|from|to the|flight|pick|need|want|book|taxi to|people|bags|thanks|thank you|english)\b/g) ?? []).length;
+  const es2 = (t.match(/\b(hola|buen[oa]s|aeropuerto|manana|hoy|desde|hacia|vuelo|quiero|necesito|reservar|personas|valijas|gracias|por favor|espanol)\b/g) ?? []).length;
+  if (en2 > es2) return "en";
+  if (es2 > en2) return "es-AR";
+  return null;
+}
+var wantsStaff = (text) => /\b(humano|persona real|hablar con (una )?persona|operador|operadora|agente|hablar con alguien|atencion humana|staff|human|agent|real person|a person|speak to someone|talk to someone)\b/.test(strip(text));
+var wantsMenu = (text) => /^(menu|menú|hola|hi|hello|hey|buenas|buen dia|buenos dias|buenas tardes|buenas noches|inicio|start|empezar)[!. ]*$/.test(strip(text));
+var wantsCancel = (text) => /^(cancelar|cancel|salir|exit|reset|empezar de nuevo|start over)[!. ]*$/.test(strip(text));
+var wantsBooking = (text) => {
+  const p = strip(text);
+  if (/\b(mi reserva|mis reservas|my booking|cancel)/.test(p)) return false;
+  return /\b(reserv\w*|book\w*|taxi|remis\w*|traslado\w*|transfer\w*|viaje|un auto|un coche|ride|cab)\b/.test(p);
+};
+var wantsStatus = (text) => /\b(mi reserva|estado|status|my booking|check booking|consultar)\b/.test(strip(text));
+var TO_WORDS = String.raw`(?:hasta|asta|hacia|llevame|llebame|llevarme|me llevas|me llebas|me llevás|llevanos|vamos|voy|vamos al|voy al|destino)`;
+var FROM_WORDS = String.raw`(?:desde|dsd|de|del|buscame|buscanos|pasame a buscar|retirame|me buscas|me buscás|salgo|salimos|retiro)`;
+function namedPlace(seg) {
+  const m = /^\s*(?:a|al|en|por|de|del|el|la|los|las|a la|al restaurante|en el|en la|por el|por la)?\s*([^.,;!?¿]+)/iu.exec(seg);
+  if (!m) return null;
+  let p = m[1].replace(/\s+(?:y|para|somos|con|a las|el (?:lunes|martes|miercoles|miércoles|jueves|viernes|sabado|sábado|domingo)|mañana|manana|hoy|que|porque)\b.*$/iu, "").trim();
+  p = p.replace(/^(?:el|la|los|las)\s+/i, "").trim();
+  if (p.length < 3 || p.length > 80 || /^(aeropuerto|ezeiza|aeroparque|vuelo|hotel)$/i.test(p)) return null;
+  return p.replace(/(?<![\p{L}\p{N}'])\p{L}/gu, (c) => c.toUpperCase()).replace(/ (En|De|Del|La|Las|Los|El|Y)(?= )/g, (w) => w.toLowerCase());
+}
+function parseCityTrip(text) {
+  if (parseAirport(text) || /\baeropuerto\b/i.test(strip(text))) return null;
+  const plain = text.split(CORRECTION).at(-1);
+  for (const m of plain.matchAll(/(?:^|[\s,.;:¿¡])((?:vamos|voy|ir|salgo|salimos|quiero ir|vengo|venimos) )?(de|desde|del)\s+([^.,;!?¿]+?)\s+(?:a|al|hasta|hacia)\s+(?!las?\b|eso\b|ese\b|esa\b|partir\b|que\b)([^.;!?¿]+)/gi)) {
+    const fromSeg = m[3].trim(), toSeg = m[4];
+    if (!m[1] && m[2].toLowerCase() !== "desde" && !/\d/.test(fromSeg) && !areaOnly(fromSeg)) continue;
+    const from = parsePlaceOnce(` en ${fromSeg}`) ?? (/\d/.test(fromSeg) ? null : namedPlace(fromSeg));
+    const to = parsePlaceOnce(` a ${toSeg}`) ?? namedPlace(toSeg);
+    if (from && to && strip(from) !== strip(to) && !/^(manana|hoy|las?|lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b/.test(strip(from))) return { from, to };
+  }
+  const parts = text.split(CORRECTION);
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const seg = parts[i];
+    const m = new RegExp(String.raw`\b${TO_WORDS}\s+(?:a\s+|al\s+|hasta\s+)?`, "iu").exec(seg);
+    if (!m) continue;
+    const before = seg.slice(0, m.index), after = seg.slice(m.index + m[0].length);
+    const to = parsePlaceOnce(` a ${after}`) ?? namedPlace(after);
+    let from = parsePlaceOnce(before);
+    if (!from) {
+      const f = new RegExp(String.raw`\b${FROM_WORDS}\s+(?:en\s+|por\s+)?`, "iu").exec(before);
+      if (f) from = parsePlaceOnce(before.slice(f.index)) ?? namedPlace(before.slice(f.index + f[0].length));
+    }
+    for (let j = parts.length - 1; j > i && to; j--) {
+      const p = parsePlaceOnce(parts[j]);
+      if (p && strip(p) !== strip(to)) {
+        from = p;
+        break;
+      }
+    }
+    if (to && from && strip(to) !== strip(from)) return { from, to };
+    if (to && i > 0) {
+      const earlier = parseCityTrip(parts.slice(0, i).join(" "));
+      if (earlier) return { from: from ?? earlier.from, to };
+    }
+  }
+  return null;
+}
+function extractAll(text, zones, today, locale) {
+  const e = {};
+  const dir = parseDirection(text);
+  if (dir) e.direction = dir;
+  const ap = parseAirport(text);
+  if (ap) e.airport = ap;
+  const z = parseZone(text, zones);
+  if (z) e.zoneCode = z;
+  const d = parseDate(text, today, locale);
+  if (d?.date) e.date = d.date;
+  else if (d?.options) e.dateOptions = d.options;
+  const noDates = text.replace(/\b\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b/g, " ");
+  const dep = /\b(?:(?:mi|el|my|the)\s+)?(?:vuelo|buelo|flight)\s+(?:sale|despega|parte|leaves|departs|takes off)\b[^.;!?]*|\b(?:sale|despega)\s+(?:mi|el)\s+(?:vuelo|buelo)\b[^.;!?]*/i.exec(noDates);
+  if (dep) {
+    const d2 = parseTime(dep[0]);
+    if (d2) e.flightDeparts = d2;
+  }
+  const tm = parseTime(dep ? noDates.replace(dep[0], " ") : noDates);
+  if (tm && !/^\s*\d{1,2}\s*$/.test(text)) e.time = tm;
+  const f = parseFlight(text);
+  if (f) e.flight = f;
+  const place = parsePlace(text);
+  if (place) e.placeText = place;
+  if (!e.direction && !e.airport) {
+    const trip = parseCityTrip(text);
+    if (trip) {
+      e.direction = "city";
+      e.placeText = trip.from;
+      e.dropoffText = trip.to;
+      delete e.zoneCode;
+    }
+  }
+  const p = parseCount(text, "passengers");
+  if (p !== null) e.passengers = p;
+  const l = parseCount(text, "large");
+  if (l !== null) e.largeBags = l;
+  const c = parseCount(text, "carry");
+  if (c !== null) e.carryOn = c;
+  const st = strip(text);
+  const NEG = "(?:sin|no (?:llevo|llevamos|tengo|tenemos|traigo|traemos|hay|vamos con|voy con))";
+  const noLuggage = new RegExp(`\\b(?:${NEG} (?:nada de )?equipajes?|no (?:luggage|bags)|without (?:luggage|bags)|no (?:llevamos|llevo|tenemos|tengo) nada)\\b`).test(st);
+  if (e.largeBags === void 0 && (noLuggage || new RegExp(`\\b${NEG} (?:valijas?|maletas?|valija grande)\\b`).test(st))) e.largeBags = 0;
+  if (e.carryOn === void 0 && (noLuggage || new RegExp(`\\b(?:${NEG}|ni) (?:bolsos?|bolsitos?|mochilas?|equipaje de mano)\\b`).test(st))) e.carryOn = 0;
+  if (e.carryOn !== void 0 && e.largeBags === void 0 && e.carryOn > 0) e.largeBags = 0;
+  if (e.largeBags !== void 0 && e.carryOn === void 0 && e.largeBags > 0) e.carryOn = 0;
+  const lang = detectLanguage(text);
+  if (lang) e.language = lang;
+  if (wantsStaff(text)) e.wantsStaff = true;
+  Object.assign(e, parseSpecial(text));
+  const pt = parsePickupTime(text);
+  if (pt) e.pickupTime = pt;
+  return e;
+}
+
+// supabase/functions/_shared/domain/special.ts
+function needsText(n, lang = "es") {
+  const out = [], en2 = lang === "en";
+  if (n?.wheelchair) {
+    const w = n.wheelchair;
+    out.push([
+      en2 ? "\u267F Wheelchair" : "\u267F Silla de ruedas",
+      w.folding === true ? en2 ? "folding" : "plegable" : w.folding === false ? en2 ? "NOT folding" : "NO plegable" : "",
+      w.transfer === true ? en2 ? "can move to the seat" : "puede pasar al asiento" : w.transfer === false ? en2 ? "can't move to the seat" : "no puede pasar al asiento" : ""
+    ].filter(Boolean).join(", "));
+  }
+  if (n?.childSeat) out.push(en2 ? "\u{1F476} Child seat" : "\u{1F476} Sillita para beb\xE9");
+  return out.join(" \xB7 ");
+}
+var needsAdaptedVehicle = (n) => n?.wheelchair?.folding === false || n?.wheelchair?.transfer === false;
+function earliestPickup(now, leadMinutes, tz) {
+  const at = new Date(Math.ceil(addMinutes(now, Math.max(leadMinutes, 20)).getTime() / 3e5) * 3e5);
+  return { date: utcToLocalDate(at, tz), time: utcToLocalTime(at, tz) };
+}
+
+// supabase/functions/_shared/whatsapp/facts.ts
+function localWhen(iso2, tz, lc) {
+  const l = lc === "en" ? "en-GB" : "es-AR";
+  const d = new Date(iso2);
+  return `${new Intl.DateTimeFormat(l, { timeZone: tz, weekday: "long", day: "numeric", month: "long" }).format(d)}, ${new Intl.DateTimeFormat(l, { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(d)}`;
+}
+var STATE = {
+  requested: ["recibida", "received"],
+  needs_driver: ["buscando chofer", "looking for a driver"],
+  held: ["chofer reservado, falta el pago", "driver reserved, waiting for payment"],
+  confirmed: ["confirmada", "confirmed"],
+  closed: ["viaje realizado", "trip completed"],
+  cancelled: ["cancelada", "cancelled"]
+};
+var STAGE = {
+  scheduled: ["todav\xEDa no sali\xF3", "not on the way yet"],
+  en_route: ["en camino", "on the way"],
+  at_pickup: ["ya lleg\xF3 al punto de encuentro", "has arrived at the pickup point"],
+  onboard: ["viaje en curso", "trip in progress"],
+  complete: ["viaje terminado", "trip finished"],
+  no_show: ["marcado como pasajero no presentado", "marked as no-show"]
+};
+var PAY = {
+  prepaid: ["prepago online", "prepaid online"],
+  pay_on_pickup_cash: ["efectivo al chofer", "cash to the driver"],
+  pay_on_pickup_card: ["tarjeta al chofer", "card to the driver"],
+  account: ["a cuenta de su hotel/agencia", "billed to their hotel/agency"]
+};
+function operatorFacts(cfg, now) {
+  const pc = cfg.policy.config;
+  return {
+    demo: cfg.demoMode || cfg.policy.isDemo,
+    now: localWhen(now.toISOString(), cfg.timezone, "es-AR"),
+    today: utcToLocalDate(now, cfg.timezone),
+    airports: cfg.airports.filter((a) => a.active).map((a) => ({ code: a.iata, name: a.name, meetingPointEs: a.meetingPointEs, meetingPointEn: a.meetingPointEn })),
+    zones: cfg.zones.filter((z) => z.active).map((z) => ({ code: z.code, name: z.name })),
+    vehicles: cfg.vehicleClasses.filter((v) => v.active).map((v) => ({
+      code: v.code,
+      es: v.labelEs,
+      en: v.labelEn,
+      maxPassengers: v.maxPassengers,
+      maxLargeBags: v.maxLargeBags,
+      maxCarryOn: v.maxCarryOn
+    })),
+    rules: {
+      leadTimeHours: Math.round(pc.lead_time_minutes / 60),
+      maxAdvanceDays: pc.max_advance_days,
+      freeCancellationHoursBefore: pc.cancellation.free_until_hours_before,
+      refundPercentAfter: pc.cancellation.refund_percent_after,
+      freeWaitAirportMinutes: pc.waiting.free_wait_minutes_airport,
+      freeWaitCityMinutes: pc.waiting.free_wait_minutes_city,
+      arrivalPickupBufferMinutes: pc.arrival_buffer_minutes,
+      paymentModes: pc.allowed_payment_modes,
+      flightTracked: true
+    }
+  };
+}
+function customerFacts(c, cfg, lc) {
+  if (!c) return null;
+  const en2 = lc === "en" ? 1 : 0;
+  const w = (iso2) => iso2 ? localWhen(iso2, cfg.timezone, lc) : null;
+  return {
+    name: c.name,
+    bookings: c.bookings.map((b) => ({
+      reference: b.reference,
+      status: (STATE[b.state] ?? [b.state, b.state])[en2],
+      route: b.direction === "from_airport" ? `${b.airport} \u2192 ${b.dropoffPlace ?? b.zone ?? ""}` : `${b.pickupPlace ?? b.zone ?? ""} \u2192 ${b.airport}`,
+      pickup: w(b.pickupAt),
+      proposedNewPickup: w(b.proposedPickupAt),
+      flight: b.flight ? { number: b.flight, status: b.flightStatus, estimatedArrival: w(b.flightEstimatedArrivalAt) } : null,
+      party: `${b.passengers} pax, ${b.largeBags} large bags, ${b.carryOn} carry-on`,
+      vehicle: b.vehicleClass,
+      price: b.amountMinor != null && b.currency ? formatMoney(b.amountMinor, b.currency, lc) : null,
+      payment: (PAY[b.paymentMode] ?? [b.paymentMode, b.paymentMode])[en2] + (b.paid ? en2 ? " (paid)" : " (pagado)" : ""),
+      driver: b.driver ? { name: b.driver.firstName, car: b.driver.vehicle, plate: b.driver.plate, status: (STAGE[b.driver.stage] ?? [b.driver.stage, b.driver.stage])[en2] } : null,
+      cancelledReason: b.cancelledReason,
+      rating: b.rating
+    })),
+    recentWhatsApp: c.messages.map((m) => `${w(m.at)} \xB7 ${m.from}: ${m.text}`),
+    previousCalls: c.calls.map((k) => ({
+      when: w(k.at),
+      answeredBy: k.handledBy,
+      transferredToStaff: k.transferred,
+      minutes: k.durationS ? Math.round(k.durationS / 60) : null,
+      note: k.note,
+      callbackPending: k.callbackPending,
+      booking: k.booking,
+      transcriptEnd: k.transcript
+    }))
+  };
+}
+
 // supabase/functions/_shared/geo/google.ts
 var BA = { latitude: -34.6037, longitude: -58.3816 };
 var POI_TYPES = ["establishment", "point_of_interest", "airport", "premise", "subpremise", "transit_station", "train_station", "intersection", "lodging"];
@@ -1334,15 +2095,15 @@ var ABBR = {
   alte: "almirante",
   bme: "bartolome"
 };
-var fold = (x) => x.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\b([a-z]{2,5})\./g, (m, w) => ABBR[w] ? ABBR[w] + " " : m).replace(/\b(av|sta|gral|pte|dr|tte|cnel)\b/g, (w) => ABBR[w] ?? w);
+var fold2 = (x) => x.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\b([a-z]{2,5})\./g, (m, w) => ABBR[w] ? ABBR[w] + " " : m).replace(/\b(av|sta|gral|pte|dr|tte|cnel)\b/g, (w) => ABBR[w] ?? w);
 var GENERIC = new Set("avenida av avda calle pasaje pje boulevard bulevar diagonal plaza plazoleta hotel hostel restaurante restaurant bar cafe ciudad autonoma buenos aires capital federal provincia argentina caba barrio entre esquina altura numero frente cerca del las los para desde hasta casa depto departamento piso local edificio torre terminal estacion hospital sanatorio clinica teatro museo iglesia shopping centro street road".split(" "));
 var SAID_TOWNS = /\b(tigre|olivos|vicente lopez|san isidro|martinez|acassuso|beccar|florida|munro|sarandi|avellaneda|lanus|quilmes|banfield|lomas de zamora|adrogue|moron|haedo|ramos mejia|san justo|castelar|ituzaingo|hurlingham|caseros|san martin|villa ballester|pilar|nordelta|escobar|la plata|bernal|wilde|temperley|burzaco|canning|monte grande)\b/;
 function nameWords(typed) {
-  return fold(typed).replace(/,\s*(ciudad autonoma de buenos aires|buenos aires|caba|capital federal|argentina)\b.*$/, "").split(/[^a-z0-9ñ]+/).filter((w) => w.length >= 4 && !/\d/.test(w) && !GENERIC.has(w));
+  return fold2(typed).replace(/,\s*(ciudad autonoma de buenos aires|buenos aires|caba|capital federal|argentina)\b.*$/, "").split(/[^a-z0-9ñ]+/).filter((w) => w.length >= 4 && !/\d/.test(w) && !GENERIC.has(w));
 }
 function matchesTyped(typed, label) {
-  const l = fold(label), words = nameWords(typed);
-  const town = SAID_TOWNS.exec(fold(typed))?.[1];
+  const l = fold2(label), words = nameWords(typed);
+  const town = SAID_TOWNS.exec(fold2(typed))?.[1];
   if (town && !l.includes(town)) return false;
   if (!words.length) return true;
   const lw = l.split(/[^a-z0-9ñ]+/).filter(Boolean);
@@ -1461,6 +2222,17 @@ function googleGeocoder(key, fetchImpl = fetch) {
       }
       return hit;
     },
+    async area(name) {
+      const u = new URL("https://maps.googleapis.com/maps/api/geocode/json");
+      u.searchParams.set("address", `${name}, Ciudad Aut\xF3noma de Buenos Aires, Argentina`);
+      u.searchParams.set("components", "country:AR");
+      u.searchParams.set("language", "es");
+      u.searchParams.set("key", key);
+      const r = await fetchImpl(u, { signal: AbortSignal.timeout(6e3) }).catch(() => null);
+      const top = (r?.ok ? await r.json().catch(() => null) : null)?.results?.[0];
+      if (!top?.geometry?.location) return null;
+      return { label: `${name} (barrio)`, lat: top.geometry.location.lat, lng: top.geometry.location.lng };
+    },
     async candidates(text) {
       const q = String(text ?? "").trim().slice(0, 200);
       if (q.length < 3) return [];
@@ -1522,6 +2294,15 @@ async function quoteWithPlace(input, cfg, opts, geo, zoneName, keepZone = false)
   keepTyped(result, input.direction === "from_airport" ? "dropoff" : "pickup", input.place.text);
   return { result, found, zoneChangedTo, outsideZones };
 }
+async function areaCentre(name, cfg, geo) {
+  const fromGoogle = await geo.area?.(name).catch(() => null);
+  if (fromGoogle) return fromGoogle;
+  const zone = cfg.zones.find((z) => z.name.toLowerCase() === name.toLowerCase());
+  const ring = zone?.polygon?.[0];
+  if (!ring?.length) return null;
+  const lng = ring.reduce((a, p) => a + p[0], 0) / ring.length, lat = ring.reduce((a, p) => a + p[1], 0) / ring.length;
+  return { label: `${name} (barrio)`, lat, lng };
+}
 var inCaba = (g) => !!g && /\bC\d{4}[A-Z]{0,3}\b|aut[oó]noma de buenos aires|\bCABA\b/i.test(g.label) && !/provincia de buenos aires/i.test(g.label);
 var NAMES_A_PLACE = /\b(buenos aires|caba|capital federal|ciudad autonoma|provincia|argentina|tigre|olivos|vicente lopez|san isidro|martinez|acassuso|beccar|florida|munro|sarandi|avellaneda|lanus|quilmes|banfield|lomas de zamora|adrogue|ezeiza|moron|haedo|ramos mejia|san justo|castelar|ituzaingo|hurlingham|caseros|san martin|villa ballester|pilar|nordelta|escobar|la plata|bernal|wilde|temperley|burzaco|canning|monte grande)\b/;
 async function quoteCity(input, cfg, opts, geo, confirmed = false) {
@@ -1541,7 +2322,9 @@ async function quoteCity(input, cfg, opts, geo, confirmed = false) {
     return first2 ?? find(`${q}, Buenos Aires`);
   };
   const given = (p) => p && typeof p.lat === "number" && typeof p.lng === "number" ? { label: String(p.text ?? ""), lat: p.lat, lng: p.lng } : null;
-  const ga = given(input.place), gb = given(input.dropoff);
+  const ga = given(input.place);
+  const dropArea = !given(input.dropoff) && input.dropoff?.text ? areaOnly(String(input.dropoff.text), cfg.zones.map((z) => z.name)) : null;
+  const gb = given(input.dropoff) ?? (dropArea ? await areaCentre(dropArea, cfg, geo) : null);
   const [a, b] = await Promise.all([ga ?? look(String(input.place?.text ?? "")), gb ?? look(String(input.dropoff?.text ?? ""))]);
   const sure = (g) => g && !g.differs ? g : null;
   const pa = sure(a), pb = sure(b);
@@ -1767,6 +2550,17 @@ async function voiceTool(deps2, input) {
       const zone = cfg.zones.find((z) => z.active && (z.code === str(args.zone) || z.name.toLowerCase() === str(args.zone).toLowerCase()));
       if (!direction) return { status: 200, body: { ok: false, problems: [L("falta saber si es desde o hacia el aeropuerto, o un viaje dentro de la ciudad", "need to know if it's from or to the airport, or a trip within the city")] } };
       const geo = deps2.geocoder ?? null;
+      if (city) {
+        for (const [which, text] of [["pickup", str(args.address)]]) {
+          const area = text ? areaOnly(text, cfg.zones.map((z) => z.name)) : null;
+          if (area) {
+            return { status: 200, body: { ok: false, askExactAddress: { which, area }, say: L(
+              `${which === "pickup" ? "La partida" : "El destino"} es solo un barrio (${area}). Pregunt\xE1 en qu\xE9 calle y altura, o qu\xE9 lugar de ${area} (un hotel, un restaurante\u2026), y llam\xE1 a get_quote de nuevo con esa direcci\xF3n.`,
+              `The ${which} is only a neighbourhood (${area}). Ask for the street and number, or which place in ${area} (a hotel, a restaurant\u2026), and call get_quote again with that address.`
+            ) } };
+          }
+        }
+      }
       const journey = {
         direction,
         airport: city ? "" : str(args.airport, 3).toUpperCase(),
@@ -1776,6 +2570,8 @@ async function voiceTool(deps2, input) {
         time: str(args.time, 5),
         ...city ? { dropoff: { text: str(args.dropoffAddress) } } : {},
         flightDesignator: direction === "from_airport" ? str(args.flight, 10) || null : null,
+        // Arrivals: a pickup time the caller asked for ("pasanos a buscar a las 8:15"); used when after the landing.
+        pickupTime: direction === "from_airport" && /^\d{1,2}:\d{2}$/.test(str(args.pickupTime, 5)) ? str(args.pickupTime, 5).padStart(5, "0") : null,
         passengers: int2(args.passengers),
         largeBags: int2(args.largeBags),
         carryOn: int2(args.carryOn ?? 0),
@@ -2161,6 +2957,7 @@ var TOOLS = [
       vehicle: S("Optional vehicle code from otherVehicles of a previous quote; empty otherwise."),
       address_confirmed: S('"true" only if the caller insisted on an address the map did not find; else "false".', ["true", "false"]),
       asap: S('"true" if they want it now / as soon as possible: the earliest time is used and returned; else "false".', ["true", "false"]),
+      pickup_time: S('Arrivals only: the pickup time the caller asked for, HH:MM 24h ("pasanos a buscar a las 8:15" = "08:15"), if different from the usual wait after landing; else empty.'),
       vehicles: S('How many cars they want, digits ("1" normally).'),
       wheelchair: S('"folding" or "not_folding" if someone uses a wheelchair ("yes" if not said); empty if none.', ["", "folding", "not_folding", "yes"]),
       wheelchair_transfer: S('"yes" / "no": can the wheelchair user move to the car seat; empty if not said.', ["", "yes", "no"]),
@@ -2280,6 +3077,7 @@ function fishArgs(action, raw) {
         dropoffAddress: s("dropoff_address"),
         addressConfirmed: b("address_confirmed"),
         asap: b("asap"),
+        pickupTime: s("pickup_time"),
         vehicles: n("vehicles") || 1,
         wheelchair: s("wheelchair"),
         wheelchairTransfer: s("wheelchair_transfer"),
@@ -3000,7 +3798,7 @@ function parseBoard(body, dir) {
   const list = (dir === "arr" ? body?.arrivals : body?.departures) ?? [];
   return list.filter((f) => !f?.isCargo && f?.codeshareStatus !== "IsCodeshared").map((f) => dir === "arr" ? normalise(f, f.arrival ?? f.movement, f.departure ?? { airport: f.movement?.airport }) : normalise(f, f.departure ?? f.movement, f.arrival ?? { airport: f.movement?.airport })).filter((x) => !!x).sort((a, b) => a.scheduled.localeCompare(b.scheduled));
 }
-function parseFlight(body) {
+function parseFlight2(body) {
   return (Array.isArray(body) ? body : []).map((f) => {
     const n = normalise(f, f.arrival, f.departure);
     if (!n) return null;
@@ -3034,7 +3832,7 @@ function aeroDataBox(cfg, fetchImpl = fetch) {
     },
     async flight(number, localDate2) {
       const q = new URLSearchParams({ dateLocalRole: "Arrival", withAircraftImage: "false", withLocation: "false" });
-      return parseFlight(await get(`/flights/number/${encodeURIComponent(number)}/${localDate2}?${q}`));
+      return parseFlight2(await get(`/flights/number/${encodeURIComponent(number)}/${localDate2}?${q}`));
     }
   };
 }
@@ -3687,688 +4485,6 @@ function say(locale, key, vars = {}) {
   return s;
 }
 
-// supabase/functions/_shared/whatsapp/parse.ts
-function parsePickupTime(text) {
-  const t = strip(text);
-  const m = /\b(?:pasa(?:me|nos)? a buscar|pasen a buscar(?:me|nos)?|busca(?:me|nos)|me busques|nos busques|me buscas|nos buscas|retira(?:me|nos)|pick (?:me|us) up)\b/.exec(t);
-  if (!m) return null;
-  const rest = t.slice(m.index + m[0].length).split(/[.?!;]/)[0];
-  if (!/\d|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce/.test(rest)) return null;
-  return parseTime(rest.startsWith(" a l") || rest.startsWith(" at") ? rest : ` a las ${rest.replace(/^\s*(?:a |at )?/, "")}`) ?? null;
-}
-var ASAP = /\b(?:(?:para|tazi|taxi|auto|remis|uno|un auto)\s+(?:ahora|aora|ahorita)\b|(?:ahora|aora) mismo|ya mismo|lo antes posible|lo mas pronto posible|cuanto antes|lo antes que se pueda|asap|as soon as possible|right now|right away)/;
-var SMALL_NUM = {
-  un: 1,
-  uno: 1,
-  una: 1,
-  dos: 2,
-  tres: 3,
-  cuatro: 4,
-  cinco: 5,
-  seis: 6,
-  siete: 7,
-  ocho: 8,
-  nueve: 9,
-  diez: 10,
-  one: 1,
-  two: 2,
-  three: 3,
-  four: 4,
-  five: 5,
-  six: 6,
-  seven: 7,
-  eight: 8
-};
-var numWord = (w) => /^\d{1,2}$/.test(w) ? +w : SMALL_NUM[w] ?? null;
-function parseSpecial(text) {
-  const t = strip(text), out = {};
-  if (ASAP.test(t)) out.asap = true;
-  if (/silla de ruedas|sillas de ruedas|wheel ?chair/.test(t)) {
-    const w = {};
-    if (/no (?:es )?plegable|not fold|doesn'?t fold|no se pliega/.test(t)) w.folding = false;
-    else if (/plegable|se pliega|folding|folds/.test(t)) w.folding = true;
-    if (/no puede (?:pasar(?:se)?|subir(?:se)?) al asiento|can'?t (?:transfer|move) to|cannot (?:transfer|move) to/.test(t)) w.transfer = false;
-    else if (/(?:puede|pueden) (?:pasar(?:se)?|subir(?:se)?) al asiento|transfer to (?:a |the )?seat|move to (?:a |the )?seat/.test(t)) w.transfer = true;
-    out.wheelchair = w;
-  }
-  if (/\bsillita|silla (?:de |para )?(?:bebe|nene|nena|chico|auto|infantil|nino)|butaca|booster|huevito|child ?seat|baby ?seat|car ?seat/.test(t)) out.childSeat = true;
-  const v = /\b(\d|dos|tres|cuatro|two|three|four)\s+(?:taxis|tazis|autos|coches|remises|remis|vehiculos|cars|cabs|camionetas|vans)\b/.exec(t);
-  if (v && (numWord(v[1]) ?? 0) >= 2) out.vehicles = numWord(v[1]);
-  const sp = /\b(\w+)\s+(?:en|in)\s+(?:un|uno|one|el primer|the first)\s*(?:auto|taxi|car|coche)?\b[^.?!]*?\b(?:y|and)\s+(\w+)\s+(?:en|in)\s+(?:el otro|otro|the other|another)/.exec(t);
-  if (sp && numWord(sp[1]) && numWord(sp[2])) {
-    out.split = [numWord(sp[1]), numWord(sp[2])];
-    out.vehicles ??= 2;
-  }
-  return out;
-}
-var strip = (s) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/\s+/g, " ").trim();
-var MONTHS = {
-  ene: 1,
-  enero: 1,
-  jan: 1,
-  january: 1,
-  feb: 2,
-  febrero: 2,
-  february: 2,
-  mar: 3,
-  marzo: 3,
-  march: 3,
-  abr: 4,
-  abril: 4,
-  apr: 4,
-  april: 4,
-  may: 5,
-  mayo: 5,
-  jun: 6,
-  junio: 6,
-  june: 6,
-  jul: 7,
-  julio: 7,
-  july: 7,
-  ago: 8,
-  agosto: 8,
-  aug: 8,
-  august: 8,
-  sep: 9,
-  sept: 9,
-  septiembre: 9,
-  setiembre: 9,
-  september: 9,
-  oct: 10,
-  octubre: 10,
-  october: 10,
-  nov: 11,
-  noviembre: 11,
-  november: 11,
-  dic: 12,
-  diciembre: 12,
-  dec: 12,
-  december: 12
-};
-var WEEKDAYS = {
-  domingo: 0,
-  sunday: 0,
-  lunes: 1,
-  monday: 1,
-  martes: 2,
-  tuesday: 2,
-  miercoles: 3,
-  wednesday: 3,
-  jueves: 4,
-  jueve: 4,
-  thursday: 4,
-  viernes: 5,
-  vierne: 5,
-  friday: 5,
-  sabado: 6,
-  saturday: 6
-};
-var iso = (y, m, d) => `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
-function withYear(today, m, d) {
-  const y = Number(today.slice(0, 4));
-  const a = iso(y, m, d);
-  if (!isValidLocalDate(a)) return null;
-  return a >= today ? a : isValidLocalDate(iso(y + 1, m, d)) ? iso(y + 1, m, d) : null;
-}
-function parseDate(text, today, locale) {
-  const t = strip(text);
-  if (/\bpasado manana\b|\bday after tomorrow\b/.test(t)) return { date: addDaysLocal(today, 2) };
-  if (/\bmanana\b|\btomorrow\b|\btmrw\b/.test(t)) return { date: addDaysLocal(today, 1) };
-  if (/\b(hoy|oy|ahora|aora|ya mismo|today|tonight|now|asap)\b|\besta noche\b/.test(t)) return { date: today };
-  const wd = /\b(lunes|martes|miercoles|jueves?|viernes?|sabado|domingo|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/.exec(t);
-  if (wd) {
-    const n = WEEKDAYS[wd[1]];
-    const now = (/* @__PURE__ */ new Date(`${today}T12:00:00Z`)).getUTCDay();
-    return { date: addDaysLocal(today, (n - now + 7) % 7 || 7) };
-  }
-  let m = /\b(20\d{2})-(\d{1,2})-(\d{1,2})\b/.exec(t);
-  if (m) {
-    const d = iso(+m[1], +m[2], +m[3]);
-    return isValidLocalDate(d) ? { date: d } : null;
-  }
-  for (const x of t.matchAll(/\b(\d{1,2})(?:st|nd|rd|th)?\s*(?:de\s+)?([a-z]{3,10})\b/g)) {
-    if (MONTHS[x[2]]) {
-      const d = withYear(today, MONTHS[x[2]], +x[1]);
-      return d ? { date: d } : null;
-    }
-  }
-  for (const x of t.matchAll(/\b([a-z]{3,10})\s+(\d{1,2})(?:st|nd|rd|th)?\b/g)) {
-    if (MONTHS[x[1]]) {
-      const d = withYear(today, MONTHS[x[1]], +x[2]);
-      return d ? { date: d } : null;
-    }
-  }
-  m = /\b(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2,4}))?\b/.exec(t);
-  if (m) {
-    const a = +m[1], b = +m[2];
-    const year = m[3] ? m[3].length === 2 ? 2e3 + +m[3] : +m[3] : null;
-    const mk = (mo, d) => year ? isValidLocalDate(iso(year, mo, d)) ? iso(year, mo, d) : null : withYear(today, mo, d);
-    const dayFirst = mk(b, a), monthFirst = mk(a, b);
-    if (locale === "en" && dayFirst && monthFirst && dayFirst !== monthFirst) return { options: [dayFirst, monthFirst] };
-    const pick = locale === "en" ? monthFirst ?? dayFirst : dayFirst ?? monthFirst;
-    return pick ? { date: pick } : null;
-  }
-  return null;
-}
-function parseTime(text) {
-  const t = clockWords(strip(text));
-  let m = /\b([01]?\d|2[0-3])[:.h]([0-5]\d)\s*(am|pm|a\.?m\.?|p\.?m\.?)?\b/.exec(t);
-  if (m) return fmt2(+m[1], +m[2], m[3]);
-  m = /\b(1[0-2]|0?[1-9])\s*(am|pm|a\.m\.|p\.m\.)\b/.exec(t);
-  if (m) return fmt2(+m[1], 0, m[2]);
-  m = /\b([01]?\d|2[0-3])\s*(?:hs|hrs|h|horas)\b/.exec(t);
-  if (m) return fmt2(+m[1], 0);
-  m = /\ba las\s+([01]?\d|2[0-3])\b/.exec(t);
-  if (m) return fmt2(+m[1], 0);
-  m = /^\s*([01]?\d|2[0-3])\s*$/.exec(t);
-  if (m) return fmt2(+m[1], 0);
-  return null;
-}
-var HOURS = {
-  una: 1,
-  uno: 1,
-  dos: 2,
-  tres: 3,
-  cuatro: 4,
-  cinco: 5,
-  seis: 6,
-  siete: 7,
-  ocho: 8,
-  nueve: 9,
-  diez: 10,
-  once: 11,
-  doce: 12,
-  trece: 13,
-  catorce: 14,
-  quince: 15,
-  dieciseis: 16,
-  diecisiete: 17,
-  dieciocho: 18,
-  diecinueve: 19,
-  veinte: 20,
-  veintiuna: 21,
-  veintiuno: 21,
-  veintidos: 22,
-  veintitres: 23
-};
-var MINUTES = {
-  "y media": 30,
-  "y cuarto": 15,
-  "menos cuarto": -15,
-  "y diez": 10,
-  "y veinte": 20,
-  "y cinco": 5,
-  "y quince": 15,
-  "y cuarenta": 40,
-  "y cuarenta y cinco": 45,
-  "menos diez": -10,
-  "menos cinco": -5
-};
-function clockWords(t) {
-  const hourWord = Object.keys(HOURS).sort((x, y) => y.length - x.length).join("|");
-  const minWord = Object.keys(MINUTES).sort((x, y) => y.length - x.length).join("|");
-  const re = new RegExp(`\\ba (?:las|la)\\s+(${hourWord}|\\d{1,2})(?:\\s+(${minWord}))?(?:\\s+(?:hs|horas))?(?:\\s+(?:de la|a la|por la)\\s+(manana|madrugada|tarde|noche))?\\b(?![:.]\\d)`, "g");
-  return t.replace(re, (m, h, mins, part) => {
-    let hh = HOURS[h] ?? Number(h);
-    if (!(hh >= 0 && hh <= 23)) return m;
-    if (!mins && !part && /^\d+$/.test(h)) return m;
-    let mm = mins ? MINUTES[mins] : 0;
-    if (part === "tarde" && hh < 12) hh += 12;
-    if (part === "noche" && hh < 12 && hh >= 6) hh += 12;
-    if (part === "noche" && hh === 12) hh = 0;
-    if (mm < 0) {
-      hh = (hh + 23) % 24;
-      mm += 60;
-    }
-    return `a las ${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
-  });
-}
-var CORRECTION = /\b(?:perd[oó]n|me equivoqu[eé]|en realidad|corrijo|correcci[oó]n|bah|mejor dicho)\b/i;
-function parsePlace(text) {
-  const parts = text.split(CORRECTION);
-  for (let i = parts.length - 1; i > 0; i--) {
-    const p = parsePlaceOnce(parts.slice(i).join(" "));
-    if (p) return p;
-  }
-  return parsePlaceOnce(text);
-}
-function parsePlaceOnce(text) {
-  const stop = String.raw`(?=\s*(?:[.,;!?]|$|\s(?:en|de|del|para|por|somos|y|con|a las|que|mañana|manana|hoy|el|la|hasta|hacia|desde|al|a)\b))`;
-  let m = new RegExp(String.raw`\b((?:hotel|hostel|apart(?:\s*hotel)?|edificio)\s+[\p{L}\d'&-]+(?:\s+[\p{L}\d'&-]+){0,4}?)` + stop, "iu").exec(text);
-  if (m) return m[1].replace(/\s+/g, " ").trim().replace(/(?<![\p{L}\p{N}'])\p{L}/gu, (c) => c.toUpperCase()).slice(0, 120);
-  m = /\b(?:[Hh]asta|[Hh]acia|[Aa]|[Ee]n|[Pp]ara|[Dd]esde|[Pp]or)\s+(?:la\s+|el\s+)?(?:([Aa]v\.?|[Aa]venida|[Cc]alle|[Pp]asaje)\s+([\p{L}.']+(?:\s+[\p{L}.']+){0,3}?)|((?:\p{Lu}[\p{L}.']+)(?:\s+\p{Lu}[\p{L}.']+){0,3}))\s+(?:al\s+|n(?:ro|°|º|umero)?\.?\s*)?(\d{2,5})\b(?![:.]\d|\s*(?:hs|h|horas|am|pm|a\.m|p\.m)\b)/u.exec(text);
-  if (m) {
-    const kind = (m[1] ?? "").toLowerCase();
-    const name = (m[2] ?? m[3]).replace(/(?<![\p{L}\p{N}'])\p{L}/gu, (c) => c.toUpperCase());
-    if (!/^(EZE|AEP|AR|LA|Las|La|El|Ezeiza|Aeroparque)$/i.test(name) && !/^(aeropuerto|vuelo)\b/i.test(name)) {
-      return `${kind.startsWith("av") ? "Av. " : ""}${name} ${m[4]}`.trim().slice(0, 120);
-    }
-  }
-  m = /\b(?:de|del|en|desde|hasta|hacia|por|a)\s+((?:[a-záéíóúñü.']{2,}\s+){0,3}?[a-záéíóúñü.']{3,})\s+(?:al\s+)?(\d{3,5})\b(?![:.]\d|\s*(?:hs|h|horas|am|pm)\b)/iu.exec(text);
-  if (m && !/^(las|los|el|la|un|una|vuelo|buelo|aeropuerto|ezeiza|aeroparque|terminal)\b/i.test(m[1])) {
-    return `${m[1].replace(/(?<![\p{L}\p{N}'])\p{L}/gu, (c) => c.toUpperCase())} ${m[2]}`.slice(0, 120);
-  }
-  return null;
-}
-function fmt2(h, min, ampm) {
-  const ap = ampm?.replace(/\./g, "");
-  if (ap === "pm" && h < 12) h += 12;
-  if (ap === "am" && h === 12) h = 0;
-  if (h > 23 || min > 59) return null;
-  return `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
-}
-var NOT_AIRLINES = /* @__PURE__ */ new Set(["AT", "TO", "ON", "IN", "BY", "ME", "MY", "US", "WE", "AL", "EL", "DE", "EN", "UN", "SI", "NO", "OR", "AS", "IS", "IT", "OF", "UP", "SO", "AM", "PM", "HS", "YO", "MI", "SE", "LO", "TE", "ES", "ID"]);
-var KNOWN_AIRLINES = /* @__PURE__ */ new Set([
-  "AR",
-  "LA",
-  "JJ",
-  "FO",
-  "WJ",
-  "JA",
-  "H2",
-  "G3",
-  "AD",
-  "O6",
-  "2Z",
-  "4M",
-  "XL",
-  "LP",
-  "AA",
-  "UA",
-  "DL",
-  "IB",
-  "UX",
-  "AF",
-  "KL",
-  "LH",
-  "BA",
-  "AZ",
-  "EK",
-  "QR",
-  "TK",
-  "AM",
-  "AV",
-  "CM",
-  "ZP",
-  "OB",
-  "ET",
-  "LX",
-  "TP",
-  "EY",
-  "DT",
-  "PZ",
-  "Z8",
-  "JR",
-  "5U"
-]);
-function parseFlight2(text, asked = false) {
-  const up = spokenFlight(text, asked).toUpperCase();
-  const said = asked || /\b(vuelo|buelo|flight|vuelos|flights)\b/.test(strip(text));
-  const ok = (code) => !NOT_AIRLINES.has(code) && (said || KNOWN_AIRLINES.has(code));
-  for (const x of up.matchAll(/\b([A-Z][A-Z0-9]|[0-9][A-Z])([A-Z]?)(\d{1,4})([A-Z]?)\b/g)) {
-    const f = normalizeFlight(x[0]);
-    if (FLIGHT_RE.test(f) && ok(x[1])) return f;
-  }
-  for (const x of up.matchAll(/\b([A-Z][A-Z0-9]|[0-9][A-Z])[\s-]+(\d{1,4})((?:[\s-]+\d{1,4})*)([A-Z]?)\b/g)) {
-    if (!ok(x[1])) continue;
-    const digits = x[2] + x[3].replace(/[\s-]/g, "");
-    if (digits.length < 2) continue;
-    if (digits.length > 4) return null;
-    const f = normalizeFlight(x[1] + digits + x[4]);
-    if (FLIGHT_RE.test(f)) return f;
-  }
-  return null;
-}
-var AIRLINE_NAMES = [
-  [/\baerolineas? argentinas?\b|\baerolineas?\b|\baustral\b/g, "AR"],
-  [/\blatam( airlines)?\b|\blan( airlines)?\b/g, "LA"],
-  [/\bamerican( airlines)?\b/g, "AA"],
-  [/\bunited( airlines)?\b/g, "UA"],
-  [/\bdelta( air lines| airlines)?\b/g, "DL"],
-  [/\biberia\b/g, "IB"],
-  [/\bair europa\b/g, "UX"],
-  [/\bair france\b/g, "AF"],
-  [/\bklm\b/g, "KL"],
-  [/\blufthansa\b/g, "LH"],
-  [/\bbritish airways\b/g, "BA"],
-  [/\bita airways\b/g, "AZ"],
-  [/\bemirates\b/g, "EK"],
-  [/\bqatar( airways)?\b/g, "QR"],
-  [/\bturkish( airlines)?\b/g, "TK"],
-  [/\baeromexico\b/g, "AM"],
-  [/\bavianca\b/g, "AV"],
-  [/\bcopa( airlines)?\b/g, "CM"],
-  [/\bgol( linhas aereas)?\b/g, "G3"],
-  [/\bfly ?bondi\b/g, "FO"],
-  [/\bjet ?smart\b/g, "WJ"],
-  [/\bparanair\b/g, "ZP"],
-  [/\bboliviana de aviacion\b/g, "OB"]
-];
-var NUM = {
-  cero: 0,
-  uno: 1,
-  un: 1,
-  una: 1,
-  dos: 2,
-  tres: 3,
-  cuatro: 4,
-  cinco: 5,
-  seis: 6,
-  siete: 7,
-  ocho: 8,
-  nueve: 9,
-  diez: 10,
-  once: 11,
-  doce: 12,
-  trece: 13,
-  catorce: 14,
-  quince: 15,
-  dieciseis: 16,
-  diecisiete: 17,
-  dieciocho: 18,
-  diecinueve: 19,
-  veinte: 20,
-  veintiuno: 21,
-  veintiun: 21,
-  veintidos: 22,
-  veintitres: 23,
-  veinticuatro: 24,
-  veinticinco: 25,
-  veintiseis: 26,
-  veintisiete: 27,
-  veintiocho: 28,
-  veintinueve: 29,
-  treinta: 30,
-  cuarenta: 40,
-  cincuenta: 50,
-  sesenta: 60,
-  setenta: 70,
-  ochenta: 80,
-  noventa: 90,
-  cien: 100,
-  ciento: 100,
-  doscientos: 200,
-  trescientos: 300,
-  cuatrocientos: 400,
-  quinientos: 500,
-  seiscientos: 600,
-  setecientos: 700,
-  ochocientos: 800,
-  novecientos: 900,
-  zero: 0,
-  oh: 0,
-  one: 1,
-  two: 2,
-  three: 3,
-  four: 4,
-  five: 5,
-  six: 6,
-  seven: 7,
-  eight: 8,
-  nine: 9,
-  ten: 10,
-  eleven: 11,
-  twelve: 12,
-  thirteen: 13,
-  fourteen: 14,
-  fifteen: 15,
-  sixteen: 16,
-  seventeen: 17,
-  eighteen: 18,
-  nineteen: 19,
-  twenty: 20,
-  thirty: 30,
-  forty: 40,
-  fifty: 50,
-  sixty: 60,
-  seventy: 70,
-  eighty: 80,
-  ninety: 90
-};
-var NUM_WORD = `(?:y|and|mil|thousand|hundred|${Object.keys(NUM).sort((x, y) => y.length - x.length).join("|")})`;
-var NUM_RUN = new RegExp(`\\b([a-z][a-z0-9]|[0-9][a-z]|vuelo|flight|numero|number)((?:\\s+${NUM_WORD}\\b)+)`, "g");
-function wordsToDigits(words) {
-  const groups = [];
-  let cur = null, afterY = false;
-  const close = () => {
-    if (cur !== null) groups.push(cur);
-    cur = null;
-    afterY = false;
-  };
-  for (const w of words) {
-    if (w === "y" || w === "and") {
-      afterY = cur !== null && cur % 10 === 0 && cur % 100 >= 20;
-      continue;
-    }
-    if (w === "mil" || w === "thousand") {
-      cur = (cur ?? 1) * 1e3;
-      continue;
-    }
-    if (w === "hundred") {
-      cur = (cur ?? 1) * 100;
-      continue;
-    }
-    const v = NUM[w];
-    if (v === void 0) continue;
-    const roundHundreds = cur !== null && cur > 0 && cur % 100 === 0;
-    if (v >= 100) {
-      if (cur !== null && cur >= 1e3 && cur % 1e3 === 0) cur += v;
-      else {
-        close();
-        cur = v;
-      }
-    } else if (v >= 20 && v % 10 === 0) {
-      if (roundHundreds) cur += v;
-      else {
-        close();
-        cur = v;
-      }
-    } else if (v < 10) {
-      if (afterY || cur !== null && cur % 10 === 0 && cur % 100 >= 20 && words.includes("-")) {
-        cur += v;
-        afterY = false;
-      } else if (roundHundreds) cur += v;
-      else {
-        close();
-        cur = v;
-      }
-    } else {
-      if (roundHundreds) cur += v;
-      else {
-        close();
-        cur = v;
-      }
-    }
-  }
-  close();
-  return groups.map(String).join("");
-}
-function spokenFlight(text, asked = false) {
-  let t = strip(text).replace(/(\d)-(\d)/g, "$1 $2");
-  for (const [re, code] of AIRLINE_NAMES) t = t.replace(re, ` ${code.toLowerCase()} `);
-  t = t.replace(/\b([a-z])\.?\s+(erre|[a-z])\.?\s+(?=(\d|[a-z]+))/g, (m, a, b, _n, off, all) => {
-    const rest = all.slice(off + m.length);
-    const first2 = rest.split(/\s+/)[0];
-    if (!/^\d/.test(first2) && NUM[first2] === void 0 && first2 !== "mil" && first2 !== "thousand") return m;
-    if (!asked && b !== "erre" && !/\b(vuelo|flight|numero|number)\b/.test(all) && !/^\d/.test(first2)) return m;
-    return `${a}${b === "erre" ? "r" : b} `;
-  });
-  t = t.replace(NUM_RUN, (m, head, run) => {
-    const words = run.trim().split(/\s+/);
-    let n = 0;
-    while (n < words.length && (NUM[words[n]] !== void 0 || ["y", "and", "mil", "thousand", "hundred"].includes(words[n]))) n++;
-    while (n > 0 && ["y", "and"].includes(words[n - 1])) n--;
-    if (!words.slice(0, n).some((w) => NUM[w] !== void 0)) return m;
-    const digits = wordsToDigits(words.slice(0, n));
-    return `${head} ${digits}${n < words.length ? " " + words.slice(n).join(" ") : ""}`;
-  });
-  return t;
-}
-function parseAirport(text) {
-  const t = strip(text);
-  if (/\b(eze|ezeiza|ezeisa|ezeyza|esesa|eseiza|ministro pistarini)\b/.test(t)) return "EZE";
-  if (/\b(aep|aeroparque|aeroparqe|aeroparke|jorge newbery|newbery)\b/.test(t)) return "AEP";
-  return null;
-}
-function parseDirection(text) {
-  const t = strip(text);
-  if (/\b(llego|llegamos|llega|aterrizo|aterrizamos|aterriza|arrive|arriving|arrival|landing|land at|i land|we land)\b/.test(t)) return "from_airport";
-  if (/\b(al aeropuerto|hacia el aeropuerto|hasta el aeropuerto|a ezeiza|a aeroparque|al aeroparque|para ezeiza|para aeroparque|hasta ezeiza|hasta aeroparque|hacia ezeiza|hacia aeroparque|to the airport|to eze|to aep|to ezeiza|to aeroparque|mi vuelo sale|el vuelo sale|vuelo sale|el buelo sale|sale mi vuelo|sale el vuelo|tomo el vuelo|tengo que tomar un vuelo|my flight leaves|flight leaves|catch (a|my) flight|departure|departing)\b/.test(t)) return "to_airport";
-  if (/\b(a|al|para|para el|hasta|hasta el|hacia|hacia el)\s+(ezeiza|ezeisa|ezeyza|eseiza|esesa|aeroparque|aeroparqe|aeroparke|aep|eze)\b/.test(t) && !/\b(desde|de)\s+(el\s+)?(ezeiza|ezeisa|aeroparque|aeropuerto)\b/.test(t)) return "to_airport";
-  if (/\b(salgo|me voy|voy al|voy a)\b/.test(t) && parseAirport(text) && !/\b(desde|de) (ezeiza|aeroparque|el aeropuerto)\b/.test(t)) return "to_airport";
-  if (/\b(desde el aeropuerto|del aeropuerto|desde ezeiza|desde aeroparque|de ezeiza|de aeroparque|from the airport|from eze|from aep|from ezeiza|from aeroparque|llego|aterrizo|aterriza|arrive|arriving|arrival|landing|land at|pick me up at (the )?airport|recoger en)\b/.test(t)) return "from_airport";
-  return null;
-}
-var ZONE_ALIASES = {
-  palermo: ["palermo", "palermo soho", "palermo hollywood", "las canitas"],
-  recoleta: ["recoleta", "barrio norte"],
-  microcentro: ["microcentro", "retiro", "centro", "downtown", "san nicolas", "city centre", "city center", "obelisco"],
-  puerto_madero: ["puerto madero"],
-  belgrano: ["belgrano", "nunez", "colegiales"],
-  tigre: ["tigre", "nordelta"]
-};
-function parseZone(text, zones) {
-  const t = strip(text);
-  const active = zones.filter((z) => z.active);
-  const pairs = active.flatMap((z) => [...ZONE_ALIASES[z.code] ?? [], strip(z.name)].map((a) => [a, z.code])).sort((a, b) => b[0].length - a[0].length);
-  const text2 = t.replace(/\b(retiro|retiramos|retirame|retirenme)\s+(en|de|del|por|a)\b/g, " ");
-  for (const [alias, code] of pairs) if (new RegExp(`\\b${alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(text2)) return code;
-  return null;
-}
-function parseCount(text, kind) {
-  const t = strip(text);
-  const words = { un: 1, una: 1, uno: 1, one: 1, dos: 2, two: 2, tres: 3, three: 3, cuatro: 4, four: 4, cinco: 5, five: 5, seis: 6, six: 6, siete: 7, seven: 7, ocho: 8, eight: 8, nueve: 9, nine: 9, diez: 10, ten: 10 };
-  const num = "(\\d{1,2}|" + Object.keys(words).join("|") + ")";
-  const nouns = kind === "passengers" ? "(?:pasajeros?|personas?|people|persons?|pax|adults?|adultos?|passengers?)" : kind === "large" ? "(?:valijas?|maletas?|suitcases?|bags?|luggage|equipajes? grandes?)" : "(?:(?:equipajes? |bolsos? )?de mano|carry[- ]?ons?|hand luggage|mochilas?|backpacks?)";
-  let m = new RegExp(`\\b${num}\\s+${nouns}\\b`).exec(t);
-  if (!m && kind === "passengers") m = new RegExp(`\\b(?:somos|seremos|vamos|viajamos|we are|we're|were|party of|group of)\\s+${num}\\b`).exec(t);
-  if (!m && kind === "passengers" && /\b(?:(?:voy|viajo|vengo|estoy|ando|llego|salgo) (?:solo|sola)|solo yo|sola yo|soy (?:uno|una) sol[oa]|just me|only me|travell?ing alone|i'?m alone|on my own)\b/.test(t)) return 1;
-  if (!m) return null;
-  const v = /^\d+$/.test(m[1]) ? +m[1] : words[m[1]];
-  return v >= 0 && v <= 60 ? v : null;
-}
-function mentionsDay(text) {
-  const t = strip(text);
-  return /\b(hoy|manana|pasado manana|lunes|martes|miercoles|jueves|viernes|sabado|domingo|today|tonight|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|esta noche|este finde|fin de semana|next week|semana que viene|proxima semana)\b/.test(t) || /\b\d{1,2}\s*[/.-]\s*\d{1,2}\b/.test(t) || new RegExp(`\\b\\d{1,2}\\s*(de\\s+)?(${Object.keys(MONTHS).join("|")})\\b|\\b(${Object.keys(MONTHS).join("|")})\\s+\\d{1,2}\\b`).test(t);
-}
-function detectLanguage(text) {
-  const t = strip(text);
-  const en2 = (t.match(/\b(hi|hello|hey|please|airport|tomorrow|today|from|to the|flight|pick|need|want|book|taxi to|people|bags|thanks|thank you|english)\b/g) ?? []).length;
-  const es2 = (t.match(/\b(hola|buen[oa]s|aeropuerto|manana|hoy|desde|hacia|vuelo|quiero|necesito|reservar|personas|valijas|gracias|por favor|espanol)\b/g) ?? []).length;
-  if (en2 > es2) return "en";
-  if (es2 > en2) return "es-AR";
-  return null;
-}
-var wantsStaff = (text) => /\b(humano|persona real|hablar con (una )?persona|operador|operadora|agente|hablar con alguien|atencion humana|staff|human|agent|real person|a person|speak to someone|talk to someone)\b/.test(strip(text));
-var wantsMenu = (text) => /^(menu|menú|hola|hi|hello|hey|buenas|buen dia|buenos dias|buenas tardes|buenas noches|inicio|start|empezar)[!. ]*$/.test(strip(text));
-var wantsCancel = (text) => /^(cancelar|cancel|salir|exit|reset|empezar de nuevo|start over)[!. ]*$/.test(strip(text));
-var wantsBooking = (text) => {
-  const p = strip(text);
-  if (/\b(mi reserva|mis reservas|my booking|cancel)/.test(p)) return false;
-  return /\b(reserv\w*|book\w*|taxi|remis\w*|traslado\w*|transfer\w*|viaje|un auto|un coche|ride|cab)\b/.test(p);
-};
-var wantsStatus = (text) => /\b(mi reserva|estado|status|my booking|check booking|consultar)\b/.test(strip(text));
-var TO_WORDS = String.raw`(?:hasta|asta|hacia|llevame|llebame|llevarme|me llevas|me llebas|me llevás|llevanos|vamos|voy|vamos al|voy al|destino)`;
-var FROM_WORDS = String.raw`(?:desde|dsd|de|del|buscame|buscanos|pasame a buscar|retirame|me buscas|me buscás|salgo|salimos|retiro)`;
-function namedPlace(seg) {
-  const m = /^\s*(?:a|al|en|por|de|del|el|la|los|las|a la|al restaurante|en el|en la|por el|por la)?\s*([^.,;!?¿]+)/iu.exec(seg);
-  if (!m) return null;
-  let p = m[1].replace(/\s+(?:y|para|somos|con|a las|el (?:lunes|martes|miercoles|miércoles|jueves|viernes|sabado|sábado|domingo)|mañana|manana|hoy|que|porque)\b.*$/iu, "").trim();
-  p = p.replace(/^(?:el|la|los|las)\s+/i, "").trim();
-  if (p.length < 3 || p.length > 80 || /^(aeropuerto|ezeiza|aeroparque|vuelo|hotel)$/i.test(p)) return null;
-  return p.replace(/(?<![\p{L}\p{N}'])\p{L}/gu, (c) => c.toUpperCase()).replace(/ (En|De|Del|La|Las|Los|El|Y)(?= )/g, (w) => w.toLowerCase());
-}
-function parseCityTrip(text) {
-  if (parseAirport(text) || /\baeropuerto\b/i.test(strip(text))) return null;
-  const plain = text.split(CORRECTION).at(-1);
-  for (const m of plain.matchAll(/(?:^|[\s,.;:¿¡])((?:vamos|voy|ir|salgo|salimos|quiero ir|vengo|venimos) )?(de|desde|del)\s+([^.,;!?¿]+?)\s+(?:a|al|hasta|hacia)\s+(?!las?\b|eso\b|ese\b|esa\b|partir\b|que\b)([^.;!?¿]+)/gi)) {
-    const fromSeg = m[3].trim(), toSeg = m[4];
-    if (!m[1] && m[2].toLowerCase() !== "desde" && !/\d/.test(fromSeg)) continue;
-    const from = parsePlaceOnce(` en ${fromSeg}`) ?? (/\d/.test(fromSeg) ? null : namedPlace(fromSeg));
-    const to = parsePlaceOnce(` a ${toSeg}`) ?? namedPlace(toSeg);
-    if (from && to && strip(from) !== strip(to) && !/^(manana|hoy|las?|lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b/.test(strip(from))) return { from, to };
-  }
-  const parts = text.split(CORRECTION);
-  for (let i = parts.length - 1; i >= 0; i--) {
-    const seg = parts[i];
-    const m = new RegExp(String.raw`\b${TO_WORDS}\s+(?:a\s+|al\s+|hasta\s+)?`, "iu").exec(seg);
-    if (!m) continue;
-    const before = seg.slice(0, m.index), after = seg.slice(m.index + m[0].length);
-    const to = parsePlaceOnce(` a ${after}`) ?? namedPlace(after);
-    let from = parsePlaceOnce(before);
-    if (!from) {
-      const f = new RegExp(String.raw`\b${FROM_WORDS}\s+(?:en\s+|por\s+)?`, "iu").exec(before);
-      if (f) from = parsePlaceOnce(before.slice(f.index)) ?? namedPlace(before.slice(f.index + f[0].length));
-    }
-    for (let j = parts.length - 1; j > i && to; j--) {
-      const p = parsePlaceOnce(parts[j]);
-      if (p && strip(p) !== strip(to)) {
-        from = p;
-        break;
-      }
-    }
-    if (to && from && strip(to) !== strip(from)) return { from, to };
-    if (to && i > 0) {
-      const earlier = parseCityTrip(parts.slice(0, i).join(" "));
-      if (earlier) return { from: from ?? earlier.from, to };
-    }
-  }
-  return null;
-}
-function extractAll(text, zones, today, locale) {
-  const e = {};
-  const dir = parseDirection(text);
-  if (dir) e.direction = dir;
-  const ap = parseAirport(text);
-  if (ap) e.airport = ap;
-  const z = parseZone(text, zones);
-  if (z) e.zoneCode = z;
-  const d = parseDate(text, today, locale);
-  if (d?.date) e.date = d.date;
-  else if (d?.options) e.dateOptions = d.options;
-  const noDates = text.replace(/\b\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b/g, " ");
-  const dep = /\b(?:(?:mi|el|my|the)\s+)?(?:vuelo|buelo|flight)\s+(?:sale|despega|parte|leaves|departs|takes off)\b[^.;!?]*|\b(?:sale|despega)\s+(?:mi|el)\s+(?:vuelo|buelo)\b[^.;!?]*/i.exec(noDates);
-  if (dep) {
-    const d2 = parseTime(dep[0]);
-    if (d2) e.flightDeparts = d2;
-  }
-  const tm = parseTime(dep ? noDates.replace(dep[0], " ") : noDates);
-  if (tm && !/^\s*\d{1,2}\s*$/.test(text)) e.time = tm;
-  const f = parseFlight2(text);
-  if (f) e.flight = f;
-  const place = parsePlace(text);
-  if (place) e.placeText = place;
-  if (!e.direction && !e.airport) {
-    const trip = parseCityTrip(text);
-    if (trip) {
-      e.direction = "city";
-      e.placeText = trip.from;
-      e.dropoffText = trip.to;
-      delete e.zoneCode;
-    }
-  }
-  const p = parseCount(text, "passengers");
-  if (p !== null) e.passengers = p;
-  const l = parseCount(text, "large");
-  if (l !== null) e.largeBags = l;
-  const c = parseCount(text, "carry");
-  if (c !== null) e.carryOn = c;
-  const st = strip(text);
-  const NEG = "(?:sin|no (?:llevo|llevamos|tengo|tenemos|traigo|traemos|hay|vamos con|voy con))";
-  const noLuggage = new RegExp(`\\b(?:${NEG} (?:nada de )?equipajes?|no (?:luggage|bags)|without (?:luggage|bags)|no (?:llevamos|llevo|tenemos|tengo) nada)\\b`).test(st);
-  if (e.largeBags === void 0 && (noLuggage || new RegExp(`\\b${NEG} (?:valijas?|maletas?|valija grande)\\b`).test(st))) e.largeBags = 0;
-  if (e.carryOn === void 0 && (noLuggage || new RegExp(`\\b(?:${NEG}|ni) (?:bolsos?|bolsitos?|mochilas?|equipaje de mano)\\b`).test(st))) e.carryOn = 0;
-  if (e.carryOn !== void 0 && e.largeBags === void 0 && e.carryOn > 0) e.largeBags = 0;
-  if (e.largeBags !== void 0 && e.carryOn === void 0 && e.largeBags > 0) e.carryOn = 0;
-  const lang = detectLanguage(text);
-  if (lang) e.language = lang;
-  if (wantsStaff(text)) e.wantsStaff = true;
-  Object.assign(e, parseSpecial(text));
-  const pt = parsePickupTime(text);
-  if (pt) e.pickupTime = pt;
-  return e;
-}
-
 // supabase/functions/_shared/whatsapp/engine.ts
 var LANDED_RE = /^(ya\s+)?(aterrice|aterrizamos|aterrizo el (vuelo|avion)|llegue|llegamos)\b|^((i|we)\s*(have|'ve|ve)?\s*)?(just\s+)?landed\b/;
 var POINT_RE = /\b(?:punto|point)\s+([a-z0-9]{6,24})\b/i;
@@ -4851,7 +4967,7 @@ ${lines.join("\n\n")}`);
     const cfg = this.deps.cfg;
     const e = extractAll(this.text, cfg.zones, this.today, this.locale);
     const words = this.text.split(/\s+/).filter(Boolean).length;
-    const useAi = this.deps.ai && words >= 4 && this.step !== "name" && (words >= 8 || !["address", "time"].includes(this.step)) && !(this.step === "flight" && parseFlight2(this.text, true));
+    const useAi = this.deps.ai && words >= 4 && this.step !== "name" && (words >= 8 || !["address", "time"].includes(this.step)) && !(this.step === "flight" && parseFlight(this.text, true));
     if (!useAi) return e;
     const weekday = new Intl.DateTimeFormat("en-US", { timeZone: cfg.timezone, weekday: "long" }).format(this.deps.now);
     const ai = await this.deps.ai.extract(this.text, {
@@ -4879,7 +4995,7 @@ ${lines.join("\n\n")}`);
       if (tm) e.time = tm;
     }
     if (!e.flight && ai.flight) {
-      const f = parseFlight2(String(ai.flight));
+      const f = parseFlight(String(ai.flight));
       if (f) e.flight = f;
     }
     const n = (v, max) => Number.isInteger(v) && v >= 0 && v <= max ? v : void 0;
@@ -5024,7 +5140,7 @@ ${lines.join("\n\n")}`);
         return false;
       }
       case "flight": {
-        const f = parseFlight2(t, true) ?? e.flight ?? null;
+        const f = parseFlight(t, true) ?? e.flight ?? null;
         if (f) {
           this.draft.flight = f;
           this.clearQuote();
@@ -5632,7 +5748,7 @@ ${this.t("flowHint")}`,
   /** City trip: both addresses on the map (each asked again once if not found), priced by road distance. */
   async quoteCityTrip(repriced) {
     const d = this.draft, cfg = this.deps.cfg;
-    for (const side of ["pickup", "dropoff"]) {
+    for (const side of ["pickup"]) {
       const text = side === "pickup" ? d.placeText : d.dropoffText;
       const hasPoint = side === "pickup" ? d.lat != null : d.dropLat != null;
       const area = !hasPoint && text ? areaOnly(text, cfg.zones.map((z) => z.name)) : null;
@@ -6004,82 +6120,6 @@ _${this.t("payNote")}_`,
   }
 };
 var SMALL_TALK = /[¿]?\s*(que tal|qué tal|como estas|cómo estás|como esta|cómo está|como va|cómo va|todo bien|como andas|cómo andás|cómo andas|how are you|how's it going)\s*[?]?/gi;
-var BARRIOS = [
-  "agronomia",
-  "almagro",
-  "balvanera",
-  "barracas",
-  "belgrano",
-  "boedo",
-  "caballito",
-  "chacarita",
-  "coghlan",
-  "colegiales",
-  "constitucion",
-  "flores",
-  "floresta",
-  "la boca",
-  "boca",
-  "la paternal",
-  "paternal",
-  "liniers",
-  "mataderos",
-  "monte castro",
-  "montserrat",
-  "monserrat",
-  "nueva pompeya",
-  "pompeya",
-  "nunez",
-  "palermo",
-  "palermo soho",
-  "palermo hollywood",
-  "palermo chico",
-  "parque avellaneda",
-  "parque chacabuco",
-  "parque chas",
-  "parque patricios",
-  "puerto madero",
-  "recoleta",
-  "retiro",
-  "saavedra",
-  "san cristobal",
-  "san nicolas",
-  "san telmo",
-  "velez sarsfield",
-  "versalles",
-  "villa crespo",
-  "villa del parque",
-  "villa devoto",
-  "devoto",
-  "villa general mitre",
-  "villa lugano",
-  "lugano",
-  "villa luro",
-  "villa ortuzar",
-  "villa pueyrredon",
-  "villa real",
-  "villa riachuelo",
-  "villa santa rita",
-  "villa soldati",
-  "villa urquiza",
-  "microcentro",
-  "centro",
-  "once",
-  "abasto",
-  "las canitas",
-  "barrio norte",
-  "congreso",
-  "tribunales",
-  "capital",
-  "capital federal",
-  "caba"
-];
-function areaOnly(text, zoneNames = []) {
-  const t = strip(text).replace(/^(a |al |en |por |el |la |barrio (de )?)+/, "").replace(/[.,!?]+$/, "").trim();
-  const zone = zoneNames.find((z) => strip(z) === t);
-  if (zone) return zone;
-  return BARRIOS.includes(t) ? text.trim().replace(/^(a |al |en |por |el |la )/i, "").replace(/^\p{L}/u, (c) => c.toUpperCase()) : null;
-}
 var EDIT_WORDS = /\b(cambi\w*|modific\w*|en vez de|en lugar de|corregi\w*|change|instead of|modify)\b/;
 function routeKeyOf(x) {
   if (x.direction === "city" && x.placeText && x.dropoffText) return `city|${strip(x.placeText)}|${strip(x.dropoffText)}`;

@@ -124,12 +124,12 @@ describe("Sofía quotes city trips", () => {
         handledBy: "bot", endedAt: null, conversationId: null, botRoom: "r" }),
       bookingsForPhone: async () => [], note: async () => {}, sendWhatsApp: async () => true } as never,
       { callId: "wacid.C9", token: await voiceToken("s", "wacid.C9"), action: "quote",
-        args: { direction: "city", address: "Corrientes 1659", dropoffAddress: "Puerto Madero", date: "2026-12-02", time: "10:00", passengers: 2, largeBags: 0, carryOn: 0, addressConfirmed: true } });
+        args: { direction: "city", address: "Corrientes 1659", dropoffAddress: "Hotel Madero", date: "2026-12-02", time: "10:00", passengers: 2, largeBags: 0, carryOn: 0, addressConfirmed: true } });
     const body = r.body as Record<string, unknown>;
     // Straight line Corrientes 1659 → Puerto Madero ≈ 2.8 km, x 1.35 ≈ 3.7 km.
     expect(body.ok).toBe(true);
     expect(body.distanceKm).toBeCloseTo(3.7, 1);
-    expect(String(body.dropoffAddress)).toContain("Puerto Madero");
+    expect(String(body.dropoffAddress)).toContain("Hotel Madero");
   });
 });
 
@@ -204,7 +204,7 @@ describe("Sofía (calls): now, special requests, two cars", () => {
       bookingsForPhone: async () => [], note: async () => {}, sendWhatsApp: async () => true } as never,
       { callId: "wacid.S1", token: await voiceToken("s", "wacid.S1"), action, args })).body as Record<string, any>;
   };
-  const trip = { direction: "city", address: "Corrientes 1659", dropoffAddress: "Puerto Madero", date: "2026-12-02", time: "10:00", passengers: 2, largeBags: 0, carryOn: 0 };
+  const trip = { direction: "city", address: "Corrientes 1659", dropoffAddress: "Hotel Madero", date: "2026-12-02", time: "10:00", passengers: 2, largeBags: 0, carryOn: 0 };
 
   it("asap uses the earliest time and says why", async () => {
     const r = await run("quote", { ...trip, date: "", time: "", asap: true });
@@ -532,13 +532,17 @@ describe("the owner's five WhatsApp tests (1 Dec 11:45), in one chat, each with 
     expect(out).toContain("Av. Sta. Fe 3200"); expect(out).toContain("Plaza Serrano");
     expect(d()).toMatchObject({ date: "2026-12-02", time: "18:30", passengers: 1, largeBags: 0, carryOn: 1 });
 
+    // A drop-off neighbourhood is enough (owner, 1 Dec 13:42): priced to Recoleta's centre, no question.
     out = await say("Vamos de Gorriti 4300 a Recoleta el viernes a las 20. Somos 3 y no llevamos equipaje.");
-    expect(out).toContain("¿A qué dirección en *Recoleta*?");
-    expect(out).not.toContain("Confirmar");
-    expect(d()).toMatchObject({ placeText: "Gorriti 4300", date: "2026-12-04", time: "20:00", passengers: 3, largeBags: 0, carryOn: 0 });
-    out = await say("Junín 1760");
     expect(conv.step).toBe("review");
-    expect(out).toContain("Junín 1760");
+    expect(out).toContain("Recoleta (barrio)");
+    expect(d()).toMatchObject({ placeText: "Gorriti 4300", date: "2026-12-04", time: "20:00", passengers: 3, largeBags: 0, carryOn: 0 });
+    // A pickup that is only a neighbourhood still asks for the door.
+    out = await say("Otro viaje: de Palermo a Junín 1760 el viernes a las 22, voy solo sin valijas ni bolsos.");
+    expect(out).toContain("¿En qué dirección de *Palermo* te buscamos?");
+    out = await say("Gorriti 4300");
+    expect(conv.step).toBe("review");
+    expect(out).toContain("Gorriti 4300");
 
     out = await say("Llego a Ezeiza el 12 de diciembre con AR1303 a las 7:10. Quiero ir al Hotel Madero. Somos dos con dos valijas grandes. Pasanos a buscar a las 8:15.");
     expect(conv.step).toBe("review");
@@ -553,5 +557,37 @@ describe("the owner's five WhatsApp tests (1 Dec 11:45), in one chat, each with 
     out = await say("Perdón, para ese mismo viaje mejor a las once y cuarto. Ah, al final somos tres.");
     expect(conv.step).toBe("review");
     expect(d()).toMatchObject({ placeText: "Plaza Italia", dropoffText: "Teatro Colón", date: "2026-12-02", time: "11:15", passengers: 3, largeBags: 0, carryOn: 0 });
+  });
+});
+
+describe("Sofía (calls): a neighbourhood alone, and a pickup time on arrivals", () => {
+  const call = async (args: Record<string, unknown>) => {
+    const { voiceTool, voiceToken } = await import("@shared/whatsapp/voice.ts");
+    const NOW = new Date("2026-12-01T13:00:00Z");
+    const hm = { async find(q: string) { return strip(q).startsWith("hotel madero") ? { label: "Hotel Madero, Rosario Vera Peñaloza 360, C1107 CABA", lat: -34.6145, lng: -58.3640 } : (PLACES[strip(q).replace(/, buenos aires$/, "")] ?? null); } };
+    return (await voiceTool({ cfg: demoOperatorConfig(), store: new MemoryStore(() => NOW), now: NOW, secret: "s", statusTokenSecret: "s", publicAppUrl: "x", geocoder: hm as never,
+      call: async () => ({ operatorId: "op", providerCallId: "wacid.N1", phone: "+5491100000009", waId: "5491100000009", name: null, status: "active", handledBy: "bot", endedAt: null, conversationId: null, botRoom: "r" }),
+      bookingsForPhone: async () => [], note: async () => {}, sendWhatsApp: async () => true } as never,
+      { callId: "wacid.N1", token: await voiceToken("s", "wacid.N1"), action: "quote", args })).body as Record<string, any>;
+  };
+  it("a drop-off of only 'Recoleta' is priced; a pickup of only 'Palermo' asks for the street and number", async () => {
+    const to = await call({ direction: "city", address: "Corrientes 1659", dropoffAddress: "Recoleta", date: "2026-12-04", time: "20:00", passengers: 3, largeBags: 0, carryOn: 0 });
+    expect(to.ok).toBe(true);
+    expect(String(to.dropoffAddress)).toContain("Recoleta (barrio)");
+    const from = await call({ direction: "city", address: "Palermo", dropoffAddress: "Hotel Madero", date: "2026-12-04", time: "20:00", passengers: 3, largeBags: 0, carryOn: 0 });
+    expect(from).toMatchObject({ ok: false, askExactAddress: { which: "pickup", area: "Palermo" } });
+    expect(String(from.say)).toContain("calle y altura");
+  });
+  it("an arrival with pickup_time 08:15 is picked up at 08:15, not landing + the usual wait", async () => {
+    const base = { direction: "from_airport", airport: "EZE", zone: "puerto_madero", address: "Hotel Madero", date: "2026-12-12", time: "07:10", flight: "AR1303", passengers: 2, largeBags: 2, carryOn: 0 };
+    const asked = await call({ ...base, pickupTime: "08:15" });
+    const usual = await call(base);
+    expect(asked.ok).toBe(true);
+    expect(String(asked.pickup)).toMatch(/8:15|08:15/);
+    expect(String(usual.pickup)).not.toMatch(/8:15|08:15/);
+  });
+  it("Fish's pickup_time text reaches the tool", async () => {
+    const { fishArgs } = await import("@shared/whatsapp/fishAgent.ts");
+    expect(fishArgs("quote", { direction: "from_airport", pickup_time: "08:15" })).toMatchObject({ pickupTime: "08:15" });
   });
 });

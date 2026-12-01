@@ -8,6 +8,7 @@ import { zoneFor } from "../domain/geo.ts";
 import { quoteCity, quoteWithPlace, type Geocoder } from "../geo/google.ts";
 import { addDaysLocal, addMinutes, utcToLocalDate } from "../domain/time.ts";
 import { earliestPickup, needsAdaptedVehicle, needsText } from "../domain/special.ts";
+import { areaOnly } from "./parse.ts";
 import type { Direction, Locale, OperatorConfig, PaymentMode, VehicleOption } from "../domain/types.ts";
 import { ApiError, type CancelTerms, type Store } from "../api/store.ts";
 import type { Assistant, Extractor } from "./ai.ts";
@@ -1142,8 +1143,9 @@ class Turn {
   /** City trip: both addresses on the map (each asked again once if not found), priced by road distance. */
   private async quoteCityTrip(repriced: boolean) {
     const d = this.draft, cfg = this.deps.cfg;
-    // Only a neighbourhood ("a Recoleta"): a car needs a door, so ask where in it before any price.
-    for (const side of ["pickup", "dropoff"] as const) {
+    // A pickup that is only a neighbourhood ("de Palermo"): the car needs a door, so ask where in it before any price.
+    // A drop-off neighbourhood is enough (owner, 1 Dec): priced to its centre.
+    for (const side of ["pickup"] as const) {
       const text = side === "pickup" ? d.placeText : d.dropoffText;
       const hasPoint = side === "pickup" ? d.lat != null : d.dropLat != null;
       const area = !hasPoint && text ? areaOnly(text, cfg.zones.map((z) => z.name)) : null;
@@ -1411,23 +1413,6 @@ class Turn {
 /** "¿Cuántas valijas entran?", "do you have child seats", "donde me espera el chofer" … */
 /** Small-talk questions that open a message ("Hola, ¿qué tal?", "how are you?") don't make it a question. */
 const SMALL_TALK = /[¿]?\s*(que tal|qué tal|como estas|cómo estás|como esta|cómo está|como va|cómo va|todo bien|como andas|cómo andás|cómo andas|how are you|how's it going)\s*[?]?/gi;
-
-/** Buenos Aires neighbourhoods: a name that is only one of these isn't a place a car can go to. */
-const BARRIOS = ["agronomia", "almagro", "balvanera", "barracas", "belgrano", "boedo", "caballito", "chacarita", "coghlan", "colegiales",
-  "constitucion", "flores", "floresta", "la boca", "boca", "la paternal", "paternal", "liniers", "mataderos", "monte castro", "montserrat", "monserrat",
-  "nueva pompeya", "pompeya", "nunez", "palermo", "palermo soho", "palermo hollywood", "palermo chico", "parque avellaneda", "parque chacabuco",
-  "parque chas", "parque patricios", "puerto madero", "recoleta", "retiro", "saavedra", "san cristobal", "san nicolas", "san telmo", "velez sarsfield",
-  "versalles", "villa crespo", "villa del parque", "villa devoto", "devoto", "villa general mitre", "villa lugano", "lugano", "villa luro",
-  "villa ortuzar", "villa pueyrredon", "villa real", "villa riachuelo", "villa santa rita", "villa soldati", "villa urquiza", "microcentro",
-  "centro", "once", "abasto", "las canitas", "barrio norte", "congreso", "tribunales", "capital", "capital federal", "caba"];
-
-/** The neighbourhood, if the text is nothing but its name ("Recoleta", "a Palermo", "el centro"). */
-export function areaOnly(text: string, zoneNames: string[] = []): string | null {
-  const t = strip(text).replace(/^(a |al |en |por |el |la |barrio (de )?)+/, "").replace(/[.,!?]+$/, "").trim();
-  const zone = zoneNames.find((z) => strip(z) === t);
-  if (zone) return zone;
-  return BARRIOS.includes(t) ? text.trim().replace(/^(a |al |en |por |el |la )/i, "").replace(/^\p{L}/u, (c) => c.toUpperCase()) : null;
-}
 
 /** "Cambiá el destino…", "en vez de…": the passenger is changing the open trip, not asking for another one. */
 const EDIT_WORDS = /\b(cambi\w*|modific\w*|en vez de|en lugar de|corregi\w*|change|instead of|modify)\b/;
