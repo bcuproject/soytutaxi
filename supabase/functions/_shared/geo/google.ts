@@ -23,7 +23,15 @@ type Any = any;
 const BA = { latitude: -34.6037, longitude: -58.3816 };
 const POI_TYPES = ["establishment", "point_of_interest", "airport", "premise", "subpremise", "transit_station", "train_station", "intersection", "lodging"];
 const PLACE_TYPES = ["airport", "train_station", "transit_station", "bus_station", "subway_station", "ferry_terminal", "establishment",
-  "point_of_interest", "hospital", "university", "stadium", "lodging", "shopping_mall", "tourist_attraction"];
+  "point_of_interest", "hospital", "university", "stadium", "lodging", "shopping_mall", "tourist_attraction",
+  // City trips go to squares, parks, theatres, restaurants… (1 Dec: "Plaza Serrano" wasn't accepted).
+  "park", "plaza", "square", "historical_landmark", "monument", "museum", "art_gallery", "church", "place_of_worship",
+  "performing_arts_theater", "movie_theater", "cultural_center", "restaurant", "bar", "cafe", "night_club", "food",
+  "store", "market", "library", "school", "embassy", "city_hall", "local_government_office", "casino", "zoo",
+  "amusement_park", "gym", "event_venue", "convention_center", "hotel"];
+/** Whole streets, neighbourhoods, towns: too broad to be where a car picks up or drops off. */
+const BROAD_TYPES = ["route", "locality", "sublocality", "sublocality_level_1", "neighborhood", "political", "administrative_area_level_1",
+  "administrative_area_level_2", "country", "postal_code", "colloquial_area"];
 
 /** Hotel, station or landmark name (no house number, not a street). */
 export function looksLikePlace(q: string): boolean {
@@ -103,7 +111,11 @@ export function googleGeocoder(key: string, fetchImpl: typeof fetch = fetch): Ge
       const other = list.find((x) => (x.types ?? []).some((t: string) => PLACE_TYPES.includes(t)));
       return other ? tidy(other, true) : null;
     }
-    const p = list.find((x: Any) => (x.types ?? []).some((t: string) => PLACE_TYPES.includes(t)));
+    // A name (no house number): the best match that is a place people go to; else Google's best match that isn't
+    // a whole street, neighbourhood or town. Misses are logged with what Google returned, to see why.
+    const p = list.find((x: Any) => (x.types ?? []).some((t: string) => PLACE_TYPES.includes(t)))
+      ?? list.find((x: Any) => (x.types ?? []).length > 0 && !(x.types ?? []).every((t: string) => BROAD_TYPES.includes(t)));
+    if (!p) console.log(JSON.stringify({ geo: "places_miss", q: q.slice(0, 80), got: list.slice(0, 3).map((x: Any) => ({ name: x.displayName?.text ?? "", types: (x.types ?? []).slice(0, 5) })) }));
     return p ? tidy(p) : null;
   }
   async function geocode(q: string): Promise<GeoPlace | null> {
@@ -118,6 +130,7 @@ export function googleGeocoder(key: string, fetchImpl: typeof fetch = fetch): Ge
     if (!r?.ok) warn("geocode", String(r?.status ?? "no answer"));
     else if (j?.status && j.status !== "OK" && j.status !== "ZERO_RESULTS") warn("geocode", j.status, j.error_message);
     const top = j?.results?.[0];
+    if (top && !isPrecise(q, top)) console.log(JSON.stringify({ geo: "geocode_imprecise", q: q.slice(0, 80), types: (top.types ?? []).slice(0, 5) }));
     if (!top || !isPrecise(q, top)) return null;
     return { label: placeLabel("", top.formatted_address), lat: top.geometry.location.lat, lng: top.geometry.location.lng };
   }

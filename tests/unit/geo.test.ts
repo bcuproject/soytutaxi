@@ -183,3 +183,20 @@ describe("zone gaps (30/11: Hotel Familiar Gorriti is 50 m south of the Palermo 
     expect(shared.journey.pickup).toMatchObject({ verified: true });
   });
 });
+
+describe("named places that are squares, parks, bars… (1 Dec: Plaza Serrano)", () => {
+  const placesOnly = (places: unknown[]) => (async (url: string | URL) => {
+    if (String(url).includes("places.googleapis.com")) return new Response(JSON.stringify({ places }));
+    return new Response(JSON.stringify({ status: "ZERO_RESULTS", results: [] }));
+  }) as typeof fetch;
+  it("a square typed only as park/plaza is found", async () => {
+    const g = googleGeocoder("K", placesOnly([{ displayName: { text: "Plaza Serrano" }, formattedAddress: "Serrano 1500, C1414 CABA, Argentina",
+      location: { latitude: -34.5886, longitude: -58.4302 }, types: ["park", "plaza"] }]));
+    expect((await g.find("Plaza Serrano, Ciudad Autónoma de Buenos Aires"))?.label).toContain("Plaza Serrano");
+  });
+  it("a whole street or neighbourhood isn't taken as the place", async () => {
+    const g = googleGeocoder("K", placesOnly([{ displayName: { text: "Palermo" }, formattedAddress: "Palermo, CABA, Argentina",
+      location: { latitude: -34.58, longitude: -58.42 }, types: ["neighborhood", "political"] }]));
+    expect(await g.find("Palermo")).toBeNull();
+  });
+});
