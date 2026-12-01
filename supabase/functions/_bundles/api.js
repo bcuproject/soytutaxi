@@ -226,7 +226,17 @@ function computeQuote(input, cfg, opts) {
   let flightInfo = null;
   if (input.direction === "from_airport") {
     const arrival = localToUtc(input.date, input.time, tz);
-    const buffer = pol.arrival_buffer_minutes[airport.iata] ?? 45;
+    let buffer = pol.arrival_buffer_minutes[airport.iata] ?? 45;
+    if (input.pickupTime && isValidLocalTime(input.pickupTime)) {
+      for (const day of [input.date, addDaysLocal(input.date, 1)]) {
+        const asked = localToUtc(day, input.pickupTime, tz);
+        const mins = Math.round((asked.getTime() - arrival.getTime()) / 6e4);
+        if (mins >= 0 && mins <= 360) {
+          buffer = mins;
+          break;
+        }
+      }
+    }
     pickupAt = addMinutes(arrival, buffer);
     if (flight) {
       flightInfo = {
@@ -533,6 +543,62 @@ function placeLabel(name, addr) {
   if (!a || a.toLowerCase().startsWith(n.toLowerCase())) return a || n;
   return `${n}, ${a}`;
 }
+var ABBR = {
+  av: "avenida",
+  avda: "avenida",
+  sta: "santa",
+  sto: "santo",
+  gral: "general",
+  pres: "presidente",
+  pte: "presidente",
+  dr: "doctor",
+  dra: "doctora",
+  tte: "teniente",
+  cnel: "coronel",
+  ing: "ingeniero",
+  cap: "capitan",
+  mtro: "maestro",
+  hno: "hermano",
+  fray: "fray",
+  sgto: "sargento",
+  cmte: "comandante",
+  alte: "almirante",
+  bme: "bartolome"
+};
+var fold = (x) => x.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\b([a-z]{2,5})\./g, (m, w) => ABBR[w] ? ABBR[w] + " " : m).replace(/\b(av|sta|gral|pte|dr|tte|cnel)\b/g, (w) => ABBR[w] ?? w);
+var GENERIC = new Set("avenida av avda calle pasaje pje boulevard bulevar diagonal plaza plazoleta hotel hostel restaurante restaurant bar cafe ciudad autonoma buenos aires capital federal provincia argentina caba barrio entre esquina altura numero frente cerca del las los para desde hasta casa depto departamento piso local edificio torre terminal estacion hospital sanatorio clinica teatro museo iglesia shopping centro street road".split(" "));
+var SAID_TOWNS = /\b(tigre|olivos|vicente lopez|san isidro|martinez|acassuso|beccar|florida|munro|sarandi|avellaneda|lanus|quilmes|banfield|lomas de zamora|adrogue|moron|haedo|ramos mejia|san justo|castelar|ituzaingo|hurlingham|caseros|san martin|villa ballester|pilar|nordelta|escobar|la plata|bernal|wilde|temperley|burzaco|canning|monte grande)\b/;
+function nameWords(typed) {
+  return fold(typed).replace(/,\s*(ciudad autonoma de buenos aires|buenos aires|caba|capital federal|argentina)\b.*$/, "").split(/[^a-z0-9ñ]+/).filter((w) => w.length >= 4 && !/\d/.test(w) && !GENERIC.has(w));
+}
+function matchesTyped(typed, label) {
+  const l = fold(label), words = nameWords(typed);
+  const town = SAID_TOWNS.exec(fold(typed))?.[1];
+  if (town && !l.includes(town)) return false;
+  if (!words.length) return true;
+  const lw = l.split(/[^a-z0-9ñ]+/).filter(Boolean);
+  return words.some((w) => lw.includes(w) || lw.some((x) => w.length >= 5 && Math.abs(x.length - w.length) <= 2 && editDistance(w, x) <= (w.length >= 8 ? 2 : 1)));
+}
+function editDistance(a, b) {
+  const d = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = d[0];
+    d[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const t = d[j];
+      d[j] = Math.min(d[j] + 1, d[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = t;
+    }
+  }
+  return d[b.length];
+}
+var LOCAL_PLACES = [
+  { names: /^(la )?(plaza serrano|plazoleta (julio )?cortazar|plaza cortazar)\b/, name: "Plaza Serrano", search: "Jorge Luis Borges y Honduras, Ciudad Aut\xF3noma de Buenos Aires" }
+];
+function localPlace(q) {
+  const t = q.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+  return LOCAL_PLACES.find((p) => p.names.test(t)) ?? null;
+}
 function googleGeocoder(key2, fetchImpl = fetch) {
   let warned = "";
   function warn(what, status2, msg) {
@@ -602,18 +668,48 @@ function googleGeocoder(key2, fetchImpl = fetch) {
     if (!rt?.distanceMeters) return null;
     return { km: rt.distanceMeters / 1e3, min: Math.round(parseFloat(String(rt.duration ?? "0")) / 60) };
   }
+  async function findRaw(q) {
+    const local = localPlace(q);
+    if (local) {
+      const hit = await geocode(local.search);
+      if (hit) return { ...hit, label: `${local.name}, ${hit.label}` };
+    }
+    if (looksLikePlace(q)) {
+      const p = await places(q);
+      if (p) return p;
+    }
+    return await geocode(q) ?? (looksLikePlace(q) ? null : await places(q));
+  }
   return {
     route,
     async find(text) {
       const q = String(text ?? "").trim().slice(0, 200);
       if (q.length < 3) return null;
-      if (looksLikePlace(q)) {
-        const p = await places(q);
-        if (p) return p;
+      const hit = await findRaw(q);
+      if (hit && !hit.differs && !matchesTyped(q, hit.label)) {
+        console.log(JSON.stringify({ geo: "name_mismatch", q: q.slice(0, 80), got: hit.label.slice(0, 80) }));
+        return { ...hit, differs: true };
       }
-      return await geocode(q) ?? (looksLikePlace(q) ? null : await places(q));
+      return hit;
+    },
+    async candidates(text) {
+      const q = String(text ?? "").trim().slice(0, 200);
+      if (q.length < 3) return [];
+      const r = await fetchImpl("https://places.googleapis.com/v1/places:searchText", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-goog-api-key": key2, "x-goog-fieldmask": "places.displayName,places.formattedAddress,places.location,places.types" },
+        body: JSON.stringify({ textQuery: q, regionCode: "ar", languageCode: "es", maxResultCount: 6, locationBias: { circle: { center: BA, radius: 5e4 } } }),
+        signal: AbortSignal.timeout(6e3)
+      }).catch(() => null);
+      const j = r?.ok ? await r.json().catch(() => null) : null;
+      const seen = /* @__PURE__ */ new Set();
+      return (j?.places ?? []).filter((x) => x.location && (x.types ?? []).length && !(x.types ?? []).every((t) => BROAD_TYPES.includes(t))).map((x) => ({ label: placeLabel(x.displayName?.text ?? "", x.formattedAddress ?? ""), lat: x.location.latitude, lng: x.location.longitude })).filter((c) => !seen.has(c.label) && seen.add(c.label)).slice(0, 3);
     }
   };
+}
+function keepTyped(result, side, typed) {
+  const j = result.journey;
+  if (j && typed.trim()) j[side].originalText = typed.trim().slice(0, 300);
 }
 async function quoteWithPlace(input, cfg, opts, geo2, zoneName, keepZone = false) {
   const plain = () => computeQuote(input, cfg, opts);
@@ -654,6 +750,7 @@ async function quoteWithPlace(input, cfg, opts, geo2, zoneName, keepZone = false
       }
     }
   }
+  keepTyped(result, input.direction === "from_airport" ? "dropoff" : "pickup", input.place.text);
   return { result, found, zoneChangedTo, outsideZones };
 }
 var inCaba = (g) => !!g && /\bC\d{4}[A-Z]{0,3}\b|aut[oó]noma de buenos aires|\bCABA\b/i.test(g.label) && !/provincia de buenos aires/i.test(g.label);
@@ -698,6 +795,8 @@ async function quoteCity(input, cfg, opts, geo2, confirmed = false) {
     distanceKm: km,
     durationMin: min
   }, cfg, opts);
+  keepTyped(result, "pickup", String(input.place?.text ?? ""));
+  if (input.dropoff) keepTyped(result, "dropoff", String(input.dropoff.text ?? ""));
   return { result, found: pa, dropoffFound: pb, zoneChangedTo: null, outsideZones: false };
 }
 
@@ -1384,7 +1483,7 @@ function mapPgError(e) {
 import { createClient as createClient2 } from "npm:@supabase/supabase-js@2";
 
 // supabase/functions/_shared/secrets.ts
-function secretSource(db, env, ttlMs = 3e4) {
+function secretSource(db2, env, ttlMs = 3e4) {
   let vault = {};
   let at = 0;
   return {
@@ -1392,13 +1491,31 @@ function secretSource(db, env, ttlMs = 3e4) {
       if (!force && Date.now() - at < ttlMs) return;
       at = Date.now();
       try {
-        const { data, error } = await db.rpc("secrets_for_functions");
+        const { data, error } = await db2.rpc("secrets_for_functions");
         if (!error && data && typeof data === "object") vault = data;
       } catch {
       }
     },
     get(name) {
       return env(name) || vault[name] || "";
+    }
+  };
+}
+
+// supabase/functions/_shared/geo/known.ts
+function typedName(q) {
+  return q.replace(/,\s*(ciudad aut[oó]noma de buenos aires|buenos aires|caba|capital federal|argentina)\b.*$/i, "").replace(/^avenida\s+/i, "").trim();
+}
+function withKnownPlaces(geo2, lookup) {
+  return {
+    ...geo2,
+    async find(text) {
+      const name = typedName(String(text ?? ""));
+      if (name.length >= 3 && !/\d/.test(name)) {
+        const hit = await lookup(name).catch(() => null);
+        if (hit && Number.isFinite(hit.lat) && Number.isFinite(hit.lng)) return { label: hit.label, lat: hit.lat, lng: hit.lng };
+      }
+      return geo2.find(text);
     }
   };
 }
@@ -1557,7 +1674,8 @@ var key = serviceKey();
 var store = new SupabaseStore(url, key);
 var rateLimiter = new RateLimiter(Number(Deno.env.get("RATE_LIMIT_PER_MINUTE") ?? 60), 6e4);
 var statusTokenSecret = Deno.env.get("STATUS_TOKEN_SECRET") ?? `status:${key}`;
-var SEC = secretSource(createClient2(url, key, { auth: { persistSession: false } }), (k) => Deno.env.get(k) ?? "");
+var db = createClient2(url, key, { auth: { persistSession: false } });
+var SEC = secretSource(db, (k) => Deno.env.get(k) ?? "");
 var geoKey = "";
 var geo = null;
 var avKey = "";
@@ -1582,7 +1700,10 @@ Deno.serve(async (req) => {
   const gk = SEC.get("GOOGLE_MAPS_API_KEY");
   if (gk !== geoKey) {
     geoKey = gk;
-    geo = gk ? googleGeocoder(gk) : null;
+    geo = gk ? withKnownPlaces(googleGeocoder(gk), async (t) => {
+      const { data } = await db.rpc("known_place_find", { p_operator: null, p_text: t });
+      return data?.[0] ?? null;
+    }) : null;
   }
   const ak = SEC.get("AVIATIONSTACK_API_KEY");
   if (ak !== avKey) {

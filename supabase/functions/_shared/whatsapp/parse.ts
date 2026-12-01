@@ -23,6 +23,8 @@ export interface Extracted {
   dropoffText?: string;
   /** "el vuelo sale a las 10:20": the flight's take-off time, NOT the pickup time (the pickup is earlier). */
   flightDeparts?: string;
+  /** "Pasanos a buscar a las 8:15": the pickup time asked for (on arrivals it differs from the landing time). */
+  pickupTime?: string;
   /** "para ahora", "lo antes posible", "ya mismo": the first time we can do. */
   asap?: boolean;
   /** Things the driver must know: wheelchair (folding? can move to the seat?), child seat. */
@@ -31,6 +33,17 @@ export interface Extracted {
   /** "dos taxis", "cuatro en un auto y tres en el otro". */
   vehicles?: number;
   split?: number[];
+}
+
+// ------------------------------------------------------------------------------------------ pickup time
+/** "Pasanos a buscar a las 8:15", "buscame 8 y media", "pick us up at 8:15": the time that follows the pickup verb. */
+export function parsePickupTime(text: string): string | null {
+  const t = strip(text);
+  const m = /\b(?:pasa(?:me|nos)? a buscar|pasen a buscar(?:me|nos)?|busca(?:me|nos)|me busques|nos busques|me buscas|nos buscas|retira(?:me|nos)|pick (?:me|us) up)\b/.exec(t);
+  if (!m) return null;
+  const rest = t.slice(m.index + m[0].length).split(/[.?!;]/)[0];
+  if (!/\d|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce/.test(rest)) return null;
+  return parseTime(rest.startsWith(" a l") || rest.startsWith(" at") ? rest : ` a las ${rest.replace(/^\s*(?:a |at )?/, "")}`) ?? null;
 }
 
 // ------------------------------------------------------------------------------------------ special requests
@@ -439,7 +452,7 @@ function namedPlace(seg: string): string | null {
   let p = m[1].replace(/\s+(?:y|para|somos|con|a las|el (?:lunes|martes|miercoles|miércoles|jueves|viernes|sabado|sábado|domingo)|mañana|manana|hoy|que|porque)\b.*$/iu, "").trim();
   p = p.replace(/^(?:el|la|los|las)\s+/i, "").trim();
   if (p.length < 3 || p.length > 80 || /^(aeropuerto|ezeiza|aeroparque|vuelo|hotel)$/i.test(p)) return null;
-  return p.replace(/(?<![\p{L}\p{N}'])\p{L}/gu, (c) => c.toUpperCase()).replace(/ (En|De|Del|La|Las|Los|El|Y) /g, (w) => w.toLowerCase());
+  return p.replace(/(?<![\p{L}\p{N}'])\p{L}/gu, (c) => c.toUpperCase()).replace(/ (En|De|Del|La|Las|Los|El|Y)(?= )/g, (w) => w.toLowerCase());
 }
 
 /**
@@ -514,5 +527,6 @@ export function extractAll(text: string, zones: Zone[], today: string, locale: L
   const lang = detectLanguage(text); if (lang) e.language = lang;
   if (wantsStaff(text)) e.wantsStaff = true;
   Object.assign(e, parseSpecial(text));
+  const pt = parsePickupTime(text); if (pt) e.pickupTime = pt;
   return e;
 }

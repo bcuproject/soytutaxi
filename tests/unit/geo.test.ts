@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { doorOf, googleGeocoder, hasDoor, isPrecise, looksLikePlace, placeLabel, quoteWithPlace, type Geocoder } from "@shared/geo/google.ts";
+import { doorOf, googleGeocoder, localPlace, hasDoor, isPrecise, looksLikePlace, placeLabel, quoteWithPlace, type Geocoder } from "@shared/geo/google.ts";
 import { localWallToUtc, parseBoardAs, parseFlightAs } from "@shared/flights/aviationstack.ts";
 import { demoOperatorConfig } from "@shared/domain/fixtures.ts";
 import { MemoryStore } from "@shared/api/memoryStore.ts";
@@ -199,4 +199,27 @@ describe("named places that are squares, parks, bars… (1 Dec: Plaza Serrano)",
       location: { latitude: -34.58, longitude: -58.42 }, types: ["neighborhood", "political"] }]));
     expect(await g.find("Palermo")).toBeNull();
   });
+});
+
+describe("local names Google doesn't know (Plaza Serrano)", () => {
+  it("is searched as the corner Jorge Luis Borges y Honduras and shown with its name", async () => {
+    const asked: string[] = [];
+    const fetchImpl = (async (u: string | URL) => {
+      const url = String(u);
+      if (url.includes("geocode")) {
+        asked.push(new URL(url).searchParams.get("address") ?? "");
+        return new Response(JSON.stringify({ status: "OK", results: [{ formatted_address: "Honduras & Serrano, C1414 Cdad. Autónoma de Buenos Aires, Argentina",
+          types: ["intersection"], address_components: [], geometry: { location: { lat: -34.58884, lng: -58.42991 } } }] }));
+      }
+      return new Response(JSON.stringify({ places: [{ displayName: { text: "Serrano" }, location: { latitude: -34.59, longitude: -58.43 }, types: ["route"] }] }));
+    }) as typeof fetch;
+    const g = googleGeocoder("K", fetchImpl);
+    for (const q of ["Plaza Serrano, Ciudad Autónoma de Buenos Aires", "plazoleta Cortázar", "la plaza serrano"]) {
+      const hit = await g.find(q);
+      expect(hit?.label).toBe("Plaza Serrano, Honduras & Serrano, C1414 Cdad. Autónoma de Buenos Aires");
+      expect(hit?.lat).toBeCloseTo(-34.5888, 3);
+    }
+    expect(asked[0]).toBe("Jorge Luis Borges y Honduras, Ciudad Autónoma de Buenos Aires");
+  });
+  it("other names are untouched", () => { expect(localPlace("Plaza Italia")).toBeNull(); expect(localPlace("Serrano 1500")).toBeNull(); });
 });

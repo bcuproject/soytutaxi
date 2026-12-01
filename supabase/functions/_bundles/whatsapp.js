@@ -995,7 +995,17 @@ function computeQuote(input, cfg, opts) {
   let flightInfo = null;
   if (input.direction === "from_airport") {
     const arrival = localToUtc(input.date, input.time, tz);
-    const buffer = pol.arrival_buffer_minutes[airport.iata] ?? 45;
+    let buffer = pol.arrival_buffer_minutes[airport.iata] ?? 45;
+    if (input.pickupTime && isValidLocalTime(input.pickupTime)) {
+      for (const day of [input.date, addDaysLocal(input.date, 1)]) {
+        const asked = localToUtc(day, input.pickupTime, tz);
+        const mins = Math.round((asked.getTime() - arrival.getTime()) / 6e4);
+        if (mins >= 0 && mins <= 360) {
+          buffer = mins;
+          break;
+        }
+      }
+    }
     pickupAt = addMinutes(arrival, buffer);
     if (flight) {
       flightInfo = {
@@ -1302,6 +1312,62 @@ function placeLabel(name, addr) {
   if (!a || a.toLowerCase().startsWith(n.toLowerCase())) return a || n;
   return `${n}, ${a}`;
 }
+var ABBR = {
+  av: "avenida",
+  avda: "avenida",
+  sta: "santa",
+  sto: "santo",
+  gral: "general",
+  pres: "presidente",
+  pte: "presidente",
+  dr: "doctor",
+  dra: "doctora",
+  tte: "teniente",
+  cnel: "coronel",
+  ing: "ingeniero",
+  cap: "capitan",
+  mtro: "maestro",
+  hno: "hermano",
+  fray: "fray",
+  sgto: "sargento",
+  cmte: "comandante",
+  alte: "almirante",
+  bme: "bartolome"
+};
+var fold = (x) => x.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\b([a-z]{2,5})\./g, (m, w) => ABBR[w] ? ABBR[w] + " " : m).replace(/\b(av|sta|gral|pte|dr|tte|cnel)\b/g, (w) => ABBR[w] ?? w);
+var GENERIC = new Set("avenida av avda calle pasaje pje boulevard bulevar diagonal plaza plazoleta hotel hostel restaurante restaurant bar cafe ciudad autonoma buenos aires capital federal provincia argentina caba barrio entre esquina altura numero frente cerca del las los para desde hasta casa depto departamento piso local edificio torre terminal estacion hospital sanatorio clinica teatro museo iglesia shopping centro street road".split(" "));
+var SAID_TOWNS = /\b(tigre|olivos|vicente lopez|san isidro|martinez|acassuso|beccar|florida|munro|sarandi|avellaneda|lanus|quilmes|banfield|lomas de zamora|adrogue|moron|haedo|ramos mejia|san justo|castelar|ituzaingo|hurlingham|caseros|san martin|villa ballester|pilar|nordelta|escobar|la plata|bernal|wilde|temperley|burzaco|canning|monte grande)\b/;
+function nameWords(typed) {
+  return fold(typed).replace(/,\s*(ciudad autonoma de buenos aires|buenos aires|caba|capital federal|argentina)\b.*$/, "").split(/[^a-z0-9ñ]+/).filter((w) => w.length >= 4 && !/\d/.test(w) && !GENERIC.has(w));
+}
+function matchesTyped(typed, label) {
+  const l = fold(label), words = nameWords(typed);
+  const town = SAID_TOWNS.exec(fold(typed))?.[1];
+  if (town && !l.includes(town)) return false;
+  if (!words.length) return true;
+  const lw = l.split(/[^a-z0-9ñ]+/).filter(Boolean);
+  return words.some((w) => lw.includes(w) || lw.some((x) => w.length >= 5 && Math.abs(x.length - w.length) <= 2 && editDistance(w, x) <= (w.length >= 8 ? 2 : 1)));
+}
+function editDistance(a, b) {
+  const d = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = d[0];
+    d[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const t = d[j];
+      d[j] = Math.min(d[j] + 1, d[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = t;
+    }
+  }
+  return d[b.length];
+}
+var LOCAL_PLACES = [
+  { names: /^(la )?(plaza serrano|plazoleta (julio )?cortazar|plaza cortazar)\b/, name: "Plaza Serrano", search: "Jorge Luis Borges y Honduras, Ciudad Aut\xF3noma de Buenos Aires" }
+];
+function localPlace(q) {
+  const t = q.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+  return LOCAL_PLACES.find((p) => p.names.test(t)) ?? null;
+}
 function googleGeocoder(key, fetchImpl = fetch) {
   let warned = "";
   function warn(what, status2, msg) {
@@ -1371,18 +1437,48 @@ function googleGeocoder(key, fetchImpl = fetch) {
     if (!rt?.distanceMeters) return null;
     return { km: rt.distanceMeters / 1e3, min: Math.round(parseFloat(String(rt.duration ?? "0")) / 60) };
   }
+  async function findRaw(q) {
+    const local = localPlace(q);
+    if (local) {
+      const hit = await geocode(local.search);
+      if (hit) return { ...hit, label: `${local.name}, ${hit.label}` };
+    }
+    if (looksLikePlace(q)) {
+      const p = await places(q);
+      if (p) return p;
+    }
+    return await geocode(q) ?? (looksLikePlace(q) ? null : await places(q));
+  }
   return {
     route,
     async find(text) {
       const q = String(text ?? "").trim().slice(0, 200);
       if (q.length < 3) return null;
-      if (looksLikePlace(q)) {
-        const p = await places(q);
-        if (p) return p;
+      const hit = await findRaw(q);
+      if (hit && !hit.differs && !matchesTyped(q, hit.label)) {
+        console.log(JSON.stringify({ geo: "name_mismatch", q: q.slice(0, 80), got: hit.label.slice(0, 80) }));
+        return { ...hit, differs: true };
       }
-      return await geocode(q) ?? (looksLikePlace(q) ? null : await places(q));
+      return hit;
+    },
+    async candidates(text) {
+      const q = String(text ?? "").trim().slice(0, 200);
+      if (q.length < 3) return [];
+      const r = await fetchImpl("https://places.googleapis.com/v1/places:searchText", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-goog-api-key": key, "x-goog-fieldmask": "places.displayName,places.formattedAddress,places.location,places.types" },
+        body: JSON.stringify({ textQuery: q, regionCode: "ar", languageCode: "es", maxResultCount: 6, locationBias: { circle: { center: BA, radius: 5e4 } } }),
+        signal: AbortSignal.timeout(6e3)
+      }).catch(() => null);
+      const j = r?.ok ? await r.json().catch(() => null) : null;
+      const seen = /* @__PURE__ */ new Set();
+      return (j?.places ?? []).filter((x) => x.location && (x.types ?? []).length && !(x.types ?? []).every((t) => BROAD_TYPES.includes(t))).map((x) => ({ label: placeLabel(x.displayName?.text ?? "", x.formattedAddress ?? ""), lat: x.location.latitude, lng: x.location.longitude })).filter((c) => !seen.has(c.label) && seen.add(c.label)).slice(0, 3);
     }
   };
+}
+function keepTyped(result, side, typed) {
+  const j = result.journey;
+  if (j && typed.trim()) j[side].originalText = typed.trim().slice(0, 300);
 }
 async function quoteWithPlace(input, cfg, opts, geo, zoneName, keepZone = false) {
   const plain = () => computeQuote(input, cfg, opts);
@@ -1423,6 +1519,7 @@ async function quoteWithPlace(input, cfg, opts, geo, zoneName, keepZone = false)
       }
     }
   }
+  keepTyped(result, input.direction === "from_airport" ? "dropoff" : "pickup", input.place.text);
   return { result, found, zoneChangedTo, outsideZones };
 }
 var inCaba = (g) => !!g && /\bC\d{4}[A-Z]{0,3}\b|aut[oó]noma de buenos aires|\bCABA\b/i.test(g.label) && !/provincia de buenos aires/i.test(g.label);
@@ -1467,6 +1564,8 @@ async function quoteCity(input, cfg, opts, geo, confirmed = false) {
     distanceKm: km,
     durationMin: min
   }, cfg, opts);
+  keepTyped(result, "pickup", String(input.place?.text ?? ""));
+  if (input.dropoff) keepTyped(result, "dropoff", String(input.dropoff.text ?? ""));
   return { result, found: pa, dropoffFound: pb, zoneChangedTo: null, outsideZones: false };
 }
 
@@ -2845,6 +2944,24 @@ function secretSource(db2, env2, ttlMs = 3e4) {
   };
 }
 
+// supabase/functions/_shared/geo/known.ts
+function typedName(q) {
+  return q.replace(/,\s*(ciudad aut[oó]noma de buenos aires|buenos aires|caba|capital federal|argentina)\b.*$/i, "").replace(/^avenida\s+/i, "").trim();
+}
+function withKnownPlaces(geo, lookup) {
+  return {
+    ...geo,
+    async find(text) {
+      const name = typedName(String(text ?? ""));
+      if (name.length >= 3 && !/\d/.test(name)) {
+        const hit = await lookup(name).catch(() => null);
+        if (hit && Number.isFinite(hit.lat) && Number.isFinite(hit.lng)) return { label: hit.label, lat: hit.lat, lng: hit.lng };
+      }
+      return geo.find(text);
+    }
+  };
+}
+
 // supabase/functions/_shared/flights/aerodatabox.ts
 var STATUS = {
   Expected: "scheduled",
@@ -3245,6 +3362,9 @@ var es = {
   asapLater: "\u{1F550} Lo antes posible que podemos reservar es a las *{time}*{day} (pedimos {hours} h de anticipaci\xF3n). Si lo necesit\xE1s ya, escrib\xED *staff*.",
   asapTomorrow: " de ma\xF1ana",
   newOrEdit: "\xBFEs un viaje nuevo o quer\xE9s cambiar el anterior?",
+  pickWhich: "\u{1F4CD} No encontr\xE9 exactamente \xAB{typed}\xBB en el mapa. \xBFEs alguno de estos? Si no, eleg\xED *Otra direcci\xF3n*.",
+  pickButton: "Ver opciones",
+  pickOther: "\u270F\uFE0F Otra direcci\xF3n",
   btnNewTrip: "\u{1F195} Viaje nuevo",
   btnEditTrip: "\u270F\uFE0F Cambiar anterior",
   twoCars: "\u{1F695}\u{1F695} Para {n} autos{split} te ayuda una persona del equipo: ya le pas\xE9 tu pedido y te escribe por ac\xE1 en breve \u{1F64C}",
@@ -3460,6 +3580,9 @@ Or tap a button (or type *1* book \xB7 *2* my booking \xB7 *3* talk to a person)
   asapLater: "\u{1F550} The earliest we can book is *{time}*{day} (we need {hours} h notice). If you need it right now, type *staff*.",
   asapTomorrow: " tomorrow",
   newOrEdit: "Is this a new trip, or do you want to change the previous one?",
+  pickWhich: "\u{1F4CD} I couldn't find exactly \xAB{typed}\xBB on the map. Is it one of these? If not, choose *Another address*.",
+  pickButton: "See options",
+  pickOther: "\u270F\uFE0F Another address",
   btnNewTrip: "\u{1F195} New trip",
   btnEditTrip: "\u270F\uFE0F Change previous",
   twoCars: "\u{1F695}\u{1F695} For {n} cars{split} someone from the team will help: I've passed on your request and they'll write here shortly \u{1F64C}",
@@ -3561,6 +3684,14 @@ function say(locale, key, vars = {}) {
 }
 
 // supabase/functions/_shared/whatsapp/parse.ts
+function parsePickupTime(text) {
+  const t = strip(text);
+  const m = /\b(?:pasa(?:me|nos)? a buscar|pasen a buscar(?:me|nos)?|busca(?:me|nos)|me busques|nos busques|me buscas|nos buscas|retira(?:me|nos)|pick (?:me|us) up)\b/.exec(t);
+  if (!m) return null;
+  const rest = t.slice(m.index + m[0].length).split(/[.?!;]/)[0];
+  if (!/\d|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce/.test(rest)) return null;
+  return parseTime(rest.startsWith(" a l") || rest.startsWith(" at") ? rest : ` a las ${rest.replace(/^\s*(?:a |at )?/, "")}`) ?? null;
+}
 var ASAP = /\b(?:(?:para|tazi|taxi|auto|remis|uno|un auto)\s+(?:ahora|aora|ahorita)\b|(?:ahora|aora) mismo|ya mismo|lo antes posible|lo mas pronto posible|cuanto antes|lo antes que se pueda|asap|as soon as possible|right now|right away)/;
 var SMALL_NUM = {
   un: 1,
@@ -4141,7 +4272,7 @@ function namedPlace(seg) {
   let p = m[1].replace(/\s+(?:y|para|somos|con|a las|el (?:lunes|martes|miercoles|miércoles|jueves|viernes|sabado|sábado|domingo)|mañana|manana|hoy|que|porque)\b.*$/iu, "").trim();
   p = p.replace(/^(?:el|la|los|las)\s+/i, "").trim();
   if (p.length < 3 || p.length > 80 || /^(aeropuerto|ezeiza|aeroparque|vuelo|hotel)$/i.test(p)) return null;
-  return p.replace(/(?<![\p{L}\p{N}'])\p{L}/gu, (c) => c.toUpperCase()).replace(/ (En|De|Del|La|Las|Los|El|Y) /g, (w) => w.toLowerCase());
+  return p.replace(/(?<![\p{L}\p{N}'])\p{L}/gu, (c) => c.toUpperCase()).replace(/ (En|De|Del|La|Las|Los|El|Y)(?= )/g, (w) => w.toLowerCase());
 }
 function parseCityTrip(text) {
   if (parseAirport(text) || /\baeropuerto\b/i.test(strip(text))) return null;
@@ -4218,6 +4349,8 @@ function extractAll(text, zones, today, locale) {
   if (lang) e.language = lang;
   if (wantsStaff(text)) e.wantsStaff = true;
   Object.assign(e, parseSpecial(text));
+  const pt = parsePickupTime(text);
+  if (pt) e.pickupTime = pt;
   return e;
 }
 
@@ -4400,6 +4533,12 @@ var Turn = class {
     if (extracted.language && (["menu", "done"].includes(this.step) && !this.hasAnyField() || this.text.split(/\s+/).filter(Boolean).length >= 6)) this.locale = extracted.language;
     if (!["name", "payment"].includes(this.step)) {
       const now = routeKeyOf(extracted), before = routeKeyOf(this.draft);
+      const d0 = this.draft;
+      const clashes = !!now && !before && (!!d0.direction && d0.direction !== extracted.direction || !!d0.placeText && !!extracted.placeText && strip(d0.placeText) !== strip(extracted.placeText));
+      if (clashes) {
+        this.resetDraft();
+        this.step = "direction";
+      }
       if (now && now === before) {
         this.clearQuote();
         if (this.draft.lat == null || this.draft.geoLabel !== this.draft.placeText) {
@@ -4768,6 +4907,27 @@ ${lines.join("\n\n")}`);
           return true;
         }
         return false;
+      case "pick": {
+        if (t.length < 3 || hasTripDetails({ ...e, placeText: void 0, dropoffText: void 0, zoneCode: void 0 })) return false;
+        const side = this.draft.choiceSide;
+        delete this.draft.choices;
+        delete this.draft.choiceSide;
+        this.clearQuote();
+        if (side === "dropoff") {
+          this.draft.dropoffText = t.slice(0, 200);
+          this.draft.dropGeoAsked = true;
+          delete this.draft.dropLat;
+          delete this.draft.dropLng;
+          delete this.draft.dropGeoLabel;
+        } else {
+          this.draft.placeText = t.slice(0, 200);
+          this.draft.geoAsked = true;
+          delete this.draft.lat;
+          delete this.draft.lng;
+          delete this.draft.geoLabel;
+        }
+        return true;
+      }
       case "dropoff":
         if (e.dropoffText) {
           this.draft.dropoffText = e.dropoffText;
@@ -4884,7 +5044,15 @@ ${lines.join("\n\n")}`);
       changed = true;
     }
     set("date", e.date);
-    set("time", e.time);
+    const arriving = (e.direction ?? this.draft.direction) === "from_airport";
+    if (e.pickupTime && arriving) {
+      if (this.draft.pickupTime !== e.pickupTime) {
+        this.draft.pickupTime = e.pickupTime;
+        changed = true;
+        this.clearQuote();
+      }
+    }
+    if (!(arriving && e.pickupTime && e.time === e.pickupTime)) set("time", e.time);
     if (e.flightDeparts) {
       this.draft.flightDeparts = e.flightDeparts;
       changed = true;
@@ -5007,6 +5175,33 @@ ${lines.join("\n\n")}`);
       case "ret":
         if (val.startsWith("add:")) return this.startReturn(val.slice(4));
         break;
+      case "pick": {
+        const d = this.draft, side = d.choiceSide;
+        const c = val === "other" ? void 0 : d.choices?.[Number(val)];
+        if (c) {
+          this.takeChoice(c);
+          break;
+        }
+        delete d.choices;
+        delete d.choiceSide;
+        this.clearQuote();
+        if (side === "dropoff") {
+          d.dropGeoAsked = true;
+          delete d.dropoffText;
+          delete d.dropLat;
+          delete d.dropLng;
+          this.step = "dropoff";
+          this.textOut(this.t("askDropoff"));
+          return;
+        }
+        d.geoAsked = true;
+        delete d.placeText;
+        delete d.lat;
+        delete d.lng;
+        this.step = "address";
+        this.textOut(d.direction === "city" ? this.t("askPickupCity") : this.t("addrNotFound"));
+        return;
+      }
       case "trip": {
         const pending = this.draft.pendingRoute;
         delete this.draft.pendingRoute;
@@ -5031,6 +5226,7 @@ ${lines.join("\n\n")}`);
         if (val === "when") {
           delete this.draft.date;
           delete this.draft.time;
+          delete this.draft.pickupTime;
           this.draft.previewed = this.routeKey();
         }
         if (val === "flight") delete this.draft.flight;
@@ -5269,6 +5465,7 @@ ${this.t("flowHint")}`,
       date: d.date,
       time: d.time,
       flightDesignator: d.direction === "from_airport" ? d.flight : null,
+      pickupTime: d.direction === "from_airport" ? d.pickupTime ?? null : null,
       passengers: d.passengers,
       largeBags: d.largeBags,
       carryOn: d.carryOn,
@@ -5279,6 +5476,7 @@ ${this.t("flowHint")}`,
     const geo = d.lat != null ? null : this.deps.geocoder ?? null;
     const placed = await quoteWithPlace(input, cfg, { now: this.deps.now }, geo, cfg.zones.find((z) => z.code === d.zoneCode)?.name);
     if (geo && !placed.found && !d.geoAsked) {
+      if (await this.offerChoices("pickup", d.placeText)) return;
       d.geoAsked = true;
       delete d.placeText;
       this.textOut(this.t("addrNotFound"));
@@ -5320,6 +5518,7 @@ ${this.t("flowHint")}`,
     if (r.kind === "manual") {
       return r.reasons.includes("no_vehicle_fits") ? this.handoff("noVehicle", { pax: d.passengers }) : this.handoff("manual");
     }
+    this.stampTyped(r.journey);
     const expiresAt = addMinutes(this.deps.now, cfg.policy.config.quote_expiry_minutes).toISOString();
     const { id } = await this.deps.store.insertQuote({
       operatorId: cfg.operatorId,
@@ -5343,6 +5542,58 @@ ${this.t("flowHint")}`,
     if (repriced) this.textOut(this.t("repriced"));
     return this.showReview();
   }
+  /** A place chosen from the list keeps the passenger's own words on the booking (learned when the trip completes). */
+  stampTyped(journey) {
+    const d = this.draft;
+    const placeSide = journey.direction === "from_airport" ? journey.dropoff : journey.pickup;
+    if (d.placeTyped && d.geoLabel && d.geoLabel === d.placeText) placeSide.originalText = d.placeTyped;
+    if (d.dropTyped && d.dropGeoLabel && d.dropGeoLabel === d.dropoffText && journey.direction === "city") journey.dropoff.originalText = d.dropTyped;
+  }
+  /** "¿Es alguno de estos?": up to 3 places Google offers for an address it couldn't confirm, plus "Otra dirección". */
+  async offerChoices(side, typed) {
+    const geo = this.deps.geocoder;
+    if (!geo?.candidates || !typed) return false;
+    const cands = (await geo.candidates(typed).catch(() => [])).filter((c) => c.label && Number.isFinite(c.lat));
+    if (!cands.length) return false;
+    this.draft.choices = cands.map((c) => ({ label: c.label.slice(0, 200), lat: c.lat, lng: c.lng }));
+    this.draft.choiceSide = side;
+    this.step = "pick";
+    const cut2 = (x, n) => x.length > n ? x.slice(0, n - 1) + "\u2026" : x;
+    this.replies.push({
+      type: "list",
+      text: this.t("pickWhich", { typed: cut2(typed, 60) }),
+      button: this.t("pickButton"),
+      rows: [...this.draft.choices.map((c, i) => {
+        const [name, ...rest] = c.label.split(", ");
+        return { id: `pick:${i}`, title: cut2(name, 24), description: cut2(rest.join(", "), 72) };
+      }), { id: "pick:other", title: this.t("pickOther") }]
+    });
+    return true;
+  }
+  /** The passenger chose one of Google's places (or typed another address) for the side being asked. */
+  takeChoice(c) {
+    const d = this.draft;
+    if (d.choiceSide === "dropoff") {
+      d.dropTyped = d.dropoffText;
+      d.dropoffText = c.label;
+      d.dropLat = c.lat;
+      d.dropLng = c.lng;
+      d.dropGeoLabel = c.label;
+    } else {
+      d.placeTyped = d.placeText;
+      d.placeText = c.label;
+      d.lat = c.lat;
+      d.lng = c.lng;
+      d.geoLabel = c.label;
+      if (d.direction !== "city") {
+        const z = zoneFor(c.lng, c.lat, this.deps.cfg.zones);
+        if (z) d.zoneCode = z.code;
+      }
+    }
+    delete d.choices;
+    delete d.choiceSide;
+    this.clearQuote();
+  }
   /** City trip: both addresses on the map (each asked again once if not found), priced by road distance. */
   async quoteCityTrip(repriced) {
     const d = this.draft, cfg = this.deps.cfg;
@@ -5364,12 +5615,14 @@ ${this.t("flowHint")}`,
       locale: this.locale
     }, cfg, { now: this.deps.now }, geo, !!d.geoAsked && !!d.dropGeoAsked);
     if (geo && !placed.found && !d.geoAsked) {
+      if (await this.offerChoices("pickup", d.placeText)) return;
       d.geoAsked = true;
       delete d.placeText;
       this.textOut(this.t("addrNotFound"));
       return this.next();
     }
     if (geo && !placed.dropoffFound && !d.dropGeoAsked) {
+      if (await this.offerChoices("dropoff", d.dropoffText)) return;
       d.dropGeoAsked = true;
       delete d.dropoffText;
       this.textOut(this.t("addrNotFoundDrop"));
@@ -5402,6 +5655,7 @@ ${this.t("flowHint")}`,
       return this.next();
     }
     if (r.kind === "manual") return r.reasons.includes("no_vehicle_fits") ? this.handoff("noVehicle", { pax: d.passengers }) : this.handoff("manual");
+    this.stampTyped(r.journey);
     const expiresAt = addMinutes(this.deps.now, cfg.policy.config.quote_expiry_minutes).toISOString();
     const { id } = await this.deps.store.insertQuote({
       operatorId: cfg.operatorId,
@@ -6449,7 +6703,7 @@ function geocoderNow() {
   const k = sec("GOOGLE_MAPS_API_KEY");
   if (k !== geoKey) {
     geoKey = k;
-    geoImpl = k ? googleGeocoder(k) : null;
+    geoImpl = k ? withKnownPlaces(googleGeocoder(k), async (t) => (await rpc("known_place_find", { p_operator: null, p_text: t }).catch(() => []))?.[0] ?? null) : null;
   }
   return geoImpl;
 }

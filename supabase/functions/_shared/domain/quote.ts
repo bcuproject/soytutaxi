@@ -85,7 +85,16 @@ export function computeQuote(input: JourneyInput, cfg: OperatorConfig, opts: Quo
   let flightInfo: NormalizedJourney["flight"] = null;
   if (input.direction === "from_airport") {
     const arrival = localToUtc(input.date, input.time, tz);
-    const buffer = pol.arrival_buffer_minutes[airport.iata] ?? 45;
+    let buffer = pol.arrival_buffer_minutes[airport.iata] ?? 45;
+    // A pickup time the passenger asked for wins over the usual wait, if it is after the landing (same day, or the
+    // next one for a landing just before midnight) and within 6 hours of it.
+    if (input.pickupTime && isValidLocalTime(input.pickupTime)) {
+      for (const day of [input.date, addDaysLocal(input.date, 1)]) {
+        const asked = localToUtc(day, input.pickupTime, tz);
+        const mins = Math.round((asked.getTime() - arrival.getTime()) / 60000);
+        if (mins >= 0 && mins <= 360) { buffer = mins; break; }
+      }
+    }
     pickupAt = addMinutes(arrival, buffer);
     if (flight) {
       flightInfo = {

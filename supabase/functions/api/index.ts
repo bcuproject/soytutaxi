@@ -7,6 +7,7 @@ import { SupabaseStore } from "../_shared/api/supabaseStore.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { secretSource } from "../_shared/secrets.ts";
 import { googleGeocoder, type Geocoder } from "../_shared/geo/google.ts";
+import { withKnownPlaces } from "../_shared/geo/known.ts";
 import { aviationStack } from "../_shared/flights/aviationstack.ts";
 import type { DepartureInfo, FlightProvider } from "../_shared/flights/aerodatabox.ts";
 
@@ -30,7 +31,8 @@ const rateLimiter = new RateLimiter(Number(Deno.env.get("RATE_LIMIT_PER_MINUTE")
 // Dedicated secret recommended; falls back to the server-only key (rotating it invalidates status links).
 const statusTokenSecret = Deno.env.get("STATUS_TOKEN_SECRET") ?? `status:${key}`;
 // Google Maps key from the dashboard secrets or /conexion (Vault); the geocoder is rebuilt when it changes.
-const SEC = secretSource(createClient(url, key, { auth: { persistSession: false } }), (k) => Deno.env.get(k) ?? "");
+const db = createClient(url, key, { auth: { persistSession: false } });
+const SEC = secretSource(db, (k) => Deno.env.get(k) ?? "");
 let geoKey = "", geo: Geocoder | null = null;
 // Departure lookups for the pickup suggestion (AviationStack), cached 30 min per flight and day: the page is public.
 let avKey = "", flights: FlightProvider | null = null;
@@ -53,7 +55,14 @@ function cachedFlights(p: FlightProvider): FlightProvider {
 Deno.serve(async (req) => {
   await SEC.refresh();
   const gk = SEC.get("GOOGLE_MAPS_API_KEY");
-  if (gk !== geoKey) { geoKey = gk; geo = gk ? googleGeocoder(gk) : null; }
+  if (gk !== geoKey) {
+    geoKey = gk;
+    // Names learned from completed trips first (known_places), then Google.
+    geo = gk ? withKnownPlaces(googleGeocoder(gk), async (t) => {
+      const { data } = await db.rpc("known_place_find", { p_operator: null, p_text: t });
+      return (data as { label: string; lat: number; lng: number }[] | null)?.[0] ?? null;
+    }) : null;
+  }
   const ak = SEC.get("AVIATIONSTACK_API_KEY");
   if (ak !== avKey) { avKey = ak; flights = ak ? cachedFlights(aviationStack({ key: ak })) : null; depCache.clear(); }
   return handle(req, {
