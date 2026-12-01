@@ -113,6 +113,7 @@ const waDb: WaDb = {
   driverRespond: (d, o, a) => rpc("wa_driver_respond", { p_driver: d, p_offer: o, p_accept: a }),
   driverLineEvent: (op, wa, ev, lat, lng, name) => rpc("wa_driver_line", { p_operator: op, p_wa: wa, p_event: ev, p_lat: lat ?? null, p_lng: lng ?? null, p_name: name ?? null }),
   driverLineSeen: (op, wa) => rpc<string | null>("wa_driver_line_seen", { p_operator: op, p_wa: wa }),
+  lastInbound: (op, wa) => rpc<string | null>("wa_last_inbound", { p_operator: op, p_wa: wa }),
   customerContext: (op, phone) => rpc("wa_customer_context", { p_operator: op, p_phone: phone }),
   callTranscript: (id, t) => rpc("wa_call_transcript", { p_call_id: id, p_transcript: t }),
   callTransferRequest: (id, reason) => rpc("wa_call_transfer_request", { p_call_id: id, p_reason: reason }),
@@ -122,6 +123,9 @@ const waDb: WaDb = {
     return r?.id ? r as { id: string; operator_id: string; bot_room: string | null; provider_call_id: string } : null;
   },
   passengerCancel: (op, phone, ref, ok, via) => rpc("wa_passenger_cancel", { p_operator: op, p_phone: phone, p_reference: ref, p_confirm: ok, p_via: via }),
+  bookingForChange: (op, phone, ref) => rpc("wa_booking_for_change", { p_operator: op, p_phone: phone, p_reference: ref }),
+  passengerChange: (op, phone, ref, q, h, ok, via) => rpc("wa_passenger_change", { p_operator: op, p_phone: phone, p_reference: ref,
+    p_quote: q, p_session_hash: h, p_confirm: ok, p_via: via }),
   rate: (op, phone, id, n, c) => rpc("wa_rate", { p_operator: op, p_phone: phone, p_booking: id, p_score: n, p_comment: c }),
   arrival: (op, phone, id, st, door) => rpc("wa_arrival", { p_operator: op, p_phone: phone, p_booking: id, p_status: st, p_door: door }),
   currentTrip: (op, phone) => rpc("wa_current_trip", { p_operator: op, p_phone: phone }),

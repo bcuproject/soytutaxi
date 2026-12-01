@@ -114,7 +114,7 @@ describe("templates match what the notifier sends", () => {
       "notify.passenger.confirmed": 5, "notify.passenger.cancelled": 1, "notify.passenger.payment_due": 4,
       "notify.passenger.pickup_changed": 3, "notify.passenger.reminder": 3, "notify.passenger.rating": 1, "notify.passenger.on_the_way": 3, "notify.passenger.arrived": 3, "notify.passenger.landed": 2, "notify.passenger.driver_spot": 3, "notify.driver.arrival": 2, "notify.driver.passenger_pin": 3,
       "notify.passenger.refund": 1, "notify.passenger.call_followup": 1, "notify.driver.offer": 3, "notify.driver.assigned": 2,
-      "notify.driver.pickup_changed": 2, "notify.driver.released": 2, "notify.staff.message": 2, "notify.driver.invite": 2, "notify.driver.approved": 2,
+      "notify.driver.pickup_changed": 2, "notify.driver.released": 2, "notify.staff.message": 2, "notify.driver.invite": 2, "notify.driver.approved": 2, "notify.staff.alert": 1,
     };
     for (const t of TEMPLATES) {
       const n = new Set(t.body.match(/\{\{\d+\}\}/g)).size;

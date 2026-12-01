@@ -162,6 +162,9 @@ export interface Backend {
   linkCallBooking(callId: string, reference: string): Promise<void>;
   callMode(): Promise<CallSettings>;
   setCallMode(mode: CallMode, voiceId?: string | null, ringSeconds?: number): Promise<void>;
+  /** WhatsApp numbers of the team that get alerts (no driver, flight problems, stalled chats). */
+  alertPhones(): Promise<string[]>;
+  setAlertPhones(phones: string[]): Promise<string[]>;
   callbackDone(callId: string): Promise<void>;
   flightBoard(airport: "EZE" | "AEP", dir: "arr" | "dep"): Promise<FlightBoard>;
   decidePickup(bookingId: string, version: number, approve: boolean, releaseOnConflict?: boolean): Promise<{ releasedDriver?: boolean }>;
@@ -580,6 +583,13 @@ class DemoBackend implements Backend {
   async linkCallBooking(id: string, ref: string) { const c = this.calls.find((x) => x.id === id); if (c) c.bookingRef = ref; }
   private callSettings: CallSettings = { mode: "desk", voiceId: null, ringSeconds: 20 };
   async callMode() { return this.callSettings; }
+  private alertList: string[] = [];
+  async alertPhones() { return [...this.alertList]; }
+  async setAlertPhones(phones: string[]) {
+    this.alertList = [...new Set(phones.map((p) => "+" + p.replace(/\D/g, "")).filter((p) => p.length >= 9 && p.length <= 16))];
+    if (this.alertList.length > 5) throw new CommandError("too_many_phones");
+    return [...this.alertList];
+  }
   async setCallMode(mode: CallMode, voiceId?: string | null, ringSeconds?: number) {
     this.callSettings = { mode, voiceId: voiceId ?? this.callSettings.voiceId, ringSeconds: ringSeconds ?? this.callSettings.ringSeconds };
   }
@@ -1108,6 +1118,11 @@ class SupabaseBackend implements Backend {
     await this.rpc("desk_set_call_routing", { p_mode: mode, p_voice_id: voiceId || null, p_ring_seconds: ringSeconds ?? null });
   }
   async callbackDone(callId: string) { await this.rpc("desk_callback_done", { p_call: callId }); }
+  async alertPhones() {
+    const { data } = await this.sb.from("desk_settings").select("alert_phones").maybeSingle();
+    return ((data?.alert_phones as string[] | null) ?? []);
+  }
+  async setAlertPhones(phones: string[]) { return this.rpc<string[]>("desk_set_alert_phones", { p_phones: phones }); }
   private async flightsGet<T>(path: string): Promise<T> {
     const { data } = await this.sb.auth.getSession();
     if (!data.session) throw new CommandError("unauthenticated");

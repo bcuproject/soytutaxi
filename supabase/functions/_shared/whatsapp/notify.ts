@@ -210,9 +210,9 @@ export async function composeNotification(
       if (!d) return { send: false, reason: "no_driver", final: true };
       if (!d.verified) return { send: false, reason: "driver_whatsapp_unverified", final: true };
       to = digits(d.phone); lastInbound = d.lastInboundAt;
+      // No link in the chat: the driver already has the app (owner's request, 1 Dec).
       message = kind.endsWith("assigned")
-        ? { type: "cta", text: say(locale, "nAssigned", { ref: ctx.reference, route: route(locale), when: when(ctx.pickupAt, locale) }),
-            button: "Abrir la app", url: `${app}/chofer` }
+        ? { type: "text", text: say(locale, "nAssigned", { ref: ctx.reference, route: route(locale), when: when(ctx.pickupAt, locale) }) }
         : { type: "text", text: say(locale, "nReleased", { ref: ctx.reference }) };
       params = [ctx.reference, when(ctx.pickupAt, locale)];
       break;
@@ -229,4 +229,29 @@ export async function composeNotification(
     ...(kind === "notify.driver.offer" && ctx.offer ? { buttonPayloads: [`offer:${ctx.offer.id}:a`, `offer:${ctx.offer.id}:d`] } : {}),
     ...(kind === "notify.passenger.landed" ? { buttonPayloads: ARRIVAL_STEPS.map((st) => arrivalButtonId(ctx.bookingId, st)) } : {}) };
   return { send: true, to, message: m, conversationPhone: `+${to}` };
+}
+
+/** Plain-text jobs (staff alerts, stalled-chat nudges): payload {phone, text}. Staff alerts outside the 24 h window
+ *  use the "notify.staff.alert" template (one parameter: the alert on one line); a nudge only goes inside the window,
+ *  and not if the passenger has written again in the last 30 minutes. */
+export function composeTextJob(
+  kind: string, payload: Record<string, unknown>, lastInboundAt: string | null, opts: { now: Date; templates: TemplateMap },
+): Composed {
+  const to = String(payload.phone ?? "").replace(/\D/g, "");
+  const text = String(payload.text ?? "").trim();
+  if (to.length < 6) return { send: false, reason: "no_phone", final: true };
+  if (!text) return { send: false, reason: "no_text", final: true };
+  const age = lastInboundAt ? opts.now.getTime() - new Date(lastInboundAt).getTime() : Infinity;
+  const inWindow = age < WINDOW_MS;
+  if (kind === "notify.passenger.nudge") {
+    if (!inWindow) return { send: false, reason: "window_closed", final: true };
+    if (age < 30 * 60_000) return { send: false, reason: "passenger_active", final: true };
+    return { send: true, to, message: { type: "text", text }, conversationPhone: `+${to}` };
+  }
+  if (kind !== "notify.staff.alert") return { send: false, reason: "unknown_kind", final: true };
+  if (inWindow) return { send: true, to, message: { type: "text", text }, conversationPhone: `+${to}` };
+  const tpl = opts.templates[kind];
+  if (!tpl) return { send: false, reason: "no_template", final: true };
+  const line = text.replace(/\s*\n+\s*/g, " · ").replace(/\s{2,}/g, " ").slice(0, 900);
+  return { send: true, to, message: { type: "template", name: tpl.name, language: tpl.language, params: [line] }, conversationPhone: `+${to}` };
 }

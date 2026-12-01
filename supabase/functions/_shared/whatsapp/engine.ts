@@ -22,7 +22,7 @@ import {
 
 export type Step =
   | "menu" | "direction" | "airport" | "zone" | "address" | "dropoff" | "pick" | "date" | "date_pick" | "time" | "flight"
-  | "passengers" | "bags" | "carry" | "review" | "change" | "vehicle" | "name" | "payment" | "done" | "handoff" | "rate_comment" | "arrival_door";
+  | "passengers" | "bags" | "carry" | "review" | "change" | "vehicle" | "name" | "payment" | "done" | "handoff" | "rate_comment" | "arrival_door" | "amend";
 
 export interface Draft {
   direction?: Direction;
@@ -94,6 +94,10 @@ export interface Draft {
               passengers: number; largeBags: number; carryOn: number; vehicleClass?: string; paymentMode?: PaymentMode };
   /** Booking the return trip of this reference (outbound idempotency key → its status token, to link them). */
   returnOf?: string;
+  /** Changing an existing booking (by text or voice note): its reference, and what it was before. */
+  amendRef?: string;
+  amendOld?: { pickupAt: string; amountMinor: number | null; currency: string | null };
+  amendAsked?: boolean;
   returnOfKey?: string;
 }
 
@@ -111,6 +115,20 @@ export interface ConversationState {
 
 export interface BookingSummary {
   reference: string; state: string; pickupAt: string; direction: Direction; airport: string; zone: string | null; idempotencyKey: string;
+}
+
+/** A booking as the bot needs it to change it (wa_booking_for_change). */
+export interface ChangeSeed {
+  reference: string; state: string; direction: Direction; airport: string | null; zoneCode: string | null;
+  pickup: { label?: string; lat?: number | null; lng?: number | null } | null; dropoff: { label?: string; lat?: number | null; lng?: number | null } | null;
+  date: string; time: string; pickupAt: string; flight: string | null; passengers: number; largeBags: number; carryOn: number;
+  vehicleClass: string | null; paymentMode: string; amountMinor: number | null; currency: string | null; name: string | null;
+}
+/** wa_passenger_change: confirm=false checks only; confirm=true applies. */
+export interface ChangeOutcome {
+  reference: string; allowed?: boolean; changed?: boolean; driverAssigned: boolean; paid: boolean;
+  old: { pickupAt: string; amountMinor: number | null; currency: string | null };
+  new: { pickupAt: string; amountMinor: number | null; currency: string | null };
 }
 
 export interface CurrentTrip {
@@ -136,6 +154,9 @@ export interface EngineDeps {
   /** Passenger self-service; confirm=false returns the terms only. */
   cancelBooking?(phone: string, reference: string, confirm: boolean): Promise<CancelTerms & { cancelled?: boolean }>;
   rate?(phone: string, bookingId: string, score: number, comment: string | null): Promise<{ score: number }>;
+  /** Passenger changes a booking (same reference): load it, then apply a new quote. */
+  bookingForChange?(phone: string, reference: string): Promise<ChangeSeed | null>;
+  changeBooking?(phone: string, reference: string, quoteId: string, sessionHash: string, confirm: boolean): Promise<ChangeOutcome>;
   /** Airport arrival update from the passenger (immigration / baggage / outside + door) → told to the driver. */
   arrival?(phone: string, bookingId: string, status: "landed" | "immigration" | "baggage" | "outside", door: string | null): Promise<{ status: string; door: string | null }>;
   /** The passenger's trip happening now (pickup between 3 h ago and 4 h ahead), or null. */
@@ -285,18 +306,23 @@ class Turn {
     }
     const cm = /^bk:(cancel|cancelok|keep):([A-Z0-9-]{4,20})$/.exec(this.id);
     if (cm && this.deps.cancelBooking) return this.selfCancel(cm[2], cm[1]);
+    const chg = /^bk:change:([A-Z0-9-]{4,20})$/.exec(this.id);
+    if (chg && this.canAmend()) return this.startAmend(chg[1], null);
+    if (this.id === "amend:keep") return this.endAmend(true);
 
     // Global commands
     if (this.id === "menu:staff" || this.id === "review:staff" || (this.text && wantsStaff(this.text))) return this.handoff("staffOn");
     if (!this.id && this.text && wantsCancel(this.text) && this.step === "done" && this.draft.lastRef && this.deps.cancelBooking) {
       return this.selfCancel(this.draft.lastRef, "cancel");
     }
+    if (this.draft.amendRef && ["amend", "review", "change"].includes(this.step) && (this.id === "change:cancel" || (this.text && wantsCancel(this.text)))) return this.endAmend(true);
     if (this.id === "change:cancel" || (this.text && wantsCancel(this.text))) {
       this.resetDraft();
       this.textOut(this.t("cancelled"));
       return this.menu(false);
     }
-    if (this.id === "menu:check" || (this.text && wantsStatus(this.text) && ["menu", "done", "handoff"].includes(this.step))) return this.listBookings();
+    if (this.id === "menu:check" || (this.text && wantsStatus(this.text) && ["menu", "done", "handoff"].includes(this.step)
+        && !(this.canAmend() && AMEND_WORDS.test(strip(this.text))))) return this.listBookings();
     if (this.step === "handoff" && !this.id.startsWith("menu:") && !wantsMenu(this.text)) {
       if (!this.draft.staffNotified) { this.draft.staffNotified = true; this.textOut(this.t("staffWait")); }
       return;
@@ -339,10 +365,16 @@ class Turn {
     // Reply in the passenger's language: at the start, or whenever they write/speak a full sentence in the other one.
     if (extracted.language && ((["menu", "done"].includes(this.step) && !this.hasAnyField())
       || this.text.split(/\s+/).filter(Boolean).length >= 6)) this.locale = extracted.language;
+    // Changing a booking already made ("somos 2", "cambiá la hora a las 8", "cambiar la dirección a…"), typed or
+    // said in a voice note, outside a booking in progress.
+    if (this.step === "amend") return this.amendWith(extracted);
+    if (["menu", "done"].includes(this.step) && this.canAmend() && !wantsNewTrip && looksLikeAmend(this.text, extracted, !!this.draft.lastRef)) {
+      return this.startAmend(null, extracted);
+    }
     // A whole new route (pickup AND drop-off, or airport AND address) different from the open trip is a NEW trip:
     // nothing of the old one (day, time, people, flight) is kept. If the message says it's a change ("cambiá…",
     // "en vez de…"), ask. After tapping ✏️ Cambiar → route the old route was already cleared, so this doesn't apply.
-    if (!["name", "payment"].includes(this.step)) {
+    if (!["name", "payment"].includes(this.step) && !this.draft.amendRef) {
       const now = routeKeyOf(extracted), before = routeKeyOf(this.draft);
       // An unfinished trip (only part of its route known) that the new whole trip contradicts — another kind of trip,
       // or another address — is replaced too (1 Dec 10:37: an Ezeiza arrival to Hotel Madero kept Santa Fe 3200 and a
@@ -431,6 +463,10 @@ class Turn {
         if (r.reference && this.deps.cancelBooking) { if (r.reply) this.textOut(r.reply); await this.selfCancel(r.reference, "cancel"); return "handled"; }
         if (r.reply) { this.textOut(r.reply); return "handled"; }
         return "none";
+      case "change":
+        if (this.canAmend()) { if (r.reply) this.textOut(r.reply); await this.startAmend(r.reference ?? null, await this.understand()); return "handled"; }
+        if (r.reply) this.textOut(r.reply);
+        this.handoff("staffOn"); return "handled";
       case "book":
         if (r.reply) this.textOut(r.reply);
         return "book";                               // the guided flow takes the trip details from the same message
@@ -1284,10 +1320,11 @@ class Turn {
     const mins = Math.max(1, Math.round((new Date(d.quoteExpiresAt!).getTime() - this.deps.now.getTime()) / 60000));
     const brand = cfg.name || "SoyTuTaxi";
     this.step = "review";
+    const amend = d.amendRef ? this.t("amendHeader", { ref: d.amendRef, was: d.amendOld ? this.when(d.amendOld.pickupAt) : "" }) : "";
     this.replies.push({
       type: "buttons",
-      ...(this.deps.reviewImage ? { headerImage: this.deps.reviewImage } : {}),
-      text: this.t("review", {
+      ...(this.deps.reviewImage && !amend ? { headerImage: this.deps.reviewImage } : {}),
+      text: amend + this.t("review", {
         brand, from, to, when: this.when(d.pickupAt!),
         flight: d.flight ? this.t("reviewFlight", { flight: d.flight, time: d.time! }) : "",
         people: this.t("reviewPeople", { pax: d.passengers!, bags: d.largeBags!, carry: d.carryOn! }),
@@ -1296,8 +1333,111 @@ class Turn {
       }) + (d.buffer ? this.t("pickupNote", { buffer: d.buffer }) : "") + this.needsLine() + this.t("reviewStaff"),
       footer: this.t("reviewFooter", { brand }),
       // WhatsApp allows 3 buttons: 📅 opens the date & time picker straight away; a person is one word away ("staff").
-      buttons: [{ id: "review:confirm", title: this.t("btnConfirm") }, { id: "change:when", title: this.t("btnWhen") }, { id: "review:change", title: this.t("btnChange") }],
+      buttons: amend
+        ? [{ id: "review:confirm", title: this.t("btnConfirmChange") }, { id: "review:change", title: this.t("btnChange") }, { id: "amend:keep", title: this.t("btnKeepBooking") }]
+        : [{ id: "review:confirm", title: this.t("btnConfirm") }, { id: "change:when", title: this.t("btnWhen") }, { id: "review:change", title: this.t("btnChange") }],
     });
+  }
+
+  // ------------------------------------------------------------------------------- changing a booking
+  private canAmend() { return !!(this.deps.changeBooking && this.deps.bookingForChange); }
+
+  /** Start changing a booking: which one (named, the last one, or the only one), load it, apply what they said. */
+  private async startAmend(reference: string | null, extracted: Extracted | null): Promise<void> {
+    const now = this.deps.now.getTime();
+    const open = (await this.deps.bookingsForPhone(this.phone).catch(() => [] as BookingSummary[]))
+      .filter((b) => ["needs_driver", "held", "confirmed", "requested"].includes(b.state) && new Date(b.pickupAt).getTime() > now);
+    const named = reference ?? /\b(STT-[A-Z0-9]{4,10})\b/i.exec(this.text)?.[1]?.toUpperCase() ?? null;
+    const ref = named ?? open.find((b) => b.reference === this.draft.lastRef)?.reference ?? (open.length === 1 ? open[0].reference : null);
+    if (!open.length && !named) { this.textOut(this.t("amendNone")); return this.menu(false); }
+    if (!ref) {
+      this.step = "done";
+      this.replies.push({ type: "buttons", text: this.t("amendWhich"),
+        buttons: open.slice(0, 3).map((b) => ({ id: `bk:change:${b.reference}`, title: `✏️ ${b.reference}` })) });
+      return;
+    }
+    const seed = await this.deps.bookingForChange!(this.phone, ref).catch(() => null);
+    if (!seed) { this.textOut(this.t("amendNone")); return this.menu(false); }
+    const place = seed.direction === "from_airport" ? seed.dropoff : seed.pickup;
+    const drop = seed.direction === "city" ? seed.dropoff : null;
+    const keep = { name: this.draft.name ?? seed.name ?? undefined, lastRef: this.draft.lastRef, lastUrl: this.draft.lastUrl };
+    this.draft = {
+      ...keep, amendRef: seed.reference, amendOld: { pickupAt: seed.pickupAt, amountMinor: seed.amountMinor, currency: seed.currency },
+      direction: seed.direction, airport: seed.airport ?? undefined, zoneCode: seed.zoneCode ?? undefined,
+      placeText: place?.label ?? undefined, lat: place?.lat ?? undefined, lng: place?.lng ?? undefined, geoLabel: place?.label ?? undefined,
+      ...(drop ? { dropoffText: drop.label, dropLat: drop.lat ?? undefined, dropLng: drop.lng ?? undefined, dropGeoLabel: drop.label } : {}),
+      date: seed.date, time: seed.time, flight: seed.flight ?? undefined,
+      passengers: seed.passengers, largeBags: seed.largeBags, carryOn: seed.carryOn, vehicleClass: seed.vehicleClass ?? undefined,
+      paymentMode: seed.paymentMode as Draft["paymentMode"],
+    };
+    this.draft.previewed = this.routeKey();
+    if (extracted && this.applyAmendChanges(extracted)) return this.next();
+    this.step = "amend";
+    this.textOut(this.t("amendWhat", { ref: seed.reference, when: this.when(seed.pickupAt) }));
+  }
+
+  /** The passenger's words on the booking being changed. Returns true if anything changed. */
+  private applyAmendChanges(e: Extracted): boolean {
+    const d = this.draft;
+    const before = JSON.stringify([d.placeText, d.dropoffText, d.date, d.time, d.pickupTime, d.flight, d.passengers, d.largeBags, d.carryOn]);
+    // Only what can change on the same booking: not the kind of trip or the airport.
+    const e2: Extracted = { ...e, direction: undefined, airport: undefined, wantsStaff: e.wantsStaff };
+    // "la dirección es Gorriti 4000", "nueva dirección: …", or just "Gorriti 4000" while we wait for the change.
+    if (!e2.placeText && !e2.dropoffText) {
+      const m = /\b(?:direcci[oó]n|domicilio|address|hotel)\b(?:\s+(?:nueva|new))?(?:\s+(?:es|is|ahora es|now is|:|a|to|por))?\s*:?\s+(.{3,120})$/i.exec(this.text.trim());
+      const bare = this.step === "amend" && /^[a-záéíóúñü .'-]{3,40}\s+\d{1,5}\b.{0,60}$/i.test(this.text.trim()) ? this.text.trim() : null;
+      const typed = (m?.[1] ?? bare)?.replace(/[.!]+$/, "").trim();
+      if (typed && !/^\d+$/.test(typed)) e2.placeText = typed;
+    }
+    if (e2.placeText && strip(e2.placeText) === strip(d.placeText ?? "")) delete e2.placeText;
+    if (e2.placeText) { delete d.lat; delete d.lng; delete d.geoLabel; delete d.geoAsked; }
+    if (e2.dropoffText && d.direction !== "city") { e2.placeText ??= e2.dropoffText; delete e2.dropoffText; }
+    this.merge(e2);
+    const after = JSON.stringify([d.placeText, d.dropoffText, d.date, d.time, d.pickupTime, d.flight, d.passengers, d.largeBags, d.carryOn]);
+    if (before === after) return false;
+    if (e.passengers !== undefined || e.largeBags !== undefined || e.carryOn !== undefined) delete d.vehicleClass;   // re-pick the car
+    this.clearQuote();
+    return true;
+  }
+
+  private async amendWith(e: Extracted): Promise<void> {
+    if (this.applyAmendChanges(e)) return this.next();
+    if (!this.draft.amendAsked) { this.draft.amendAsked = true; this.textOut(this.t("amendWhatAgain")); return; }
+    return this.handoff("staffOn");
+  }
+
+  /** Apply the new quote to the same booking (wa_passenger_change, via WhatsApp). */
+  private async applyAmend(): Promise<void> {
+    const d = this.draft, ref = d.amendRef!;
+    try {
+      const r = await this.deps.changeBooking!(this.phone, ref, d.quoteId!, await sessionHash(`wa:${this.conv.waId}`), true);
+      const price = r.new.amountMinor != null && r.new.currency ? formatMoney(r.new.amountMinor, r.new.currency, this.locale) : "";
+      this.textOut(this.t("amendDone", { ref, when: this.when(r.new.pickupAt), price }) + (r.driverAssigned ? this.t("amendDriverAgain") : ""));
+      return this.endAmend(false);
+    } catch (e) {
+      if (!(e instanceof ApiError)) throw e;
+      if (e.code === "quote_expired") return this.quote(true);
+      if (e.code === "pickup_too_soon") { delete d.time; this.clearQuote(); this.textOut(this.t("timePassed")); return this.next(); }
+      const WHY: Record<string, [string, string]> = {
+        driver_on_the_way: ["el chofer ya está en camino", "the driver is already on the way"], trip_started: ["el viaje ya empezó", "the trip has started"],
+        already_cancelled: ["la reserva está cancelada", "the booking is cancelled"], already_closed: ["el viaje ya terminó", "the trip has finished"],
+        booking_not_found: ["no encuentro esa reserva para tu número", "I can't find that booking for your number"],
+        paid_price_change: ["ya está pagada online y el precio cambia", "it's paid online and the price changes"],
+        manual_quote_required: ["ese viaje lo cotiza una persona", "a person has to price that trip"],
+        flight_required: ["falta el número de vuelo", "the flight number is missing"],
+      };
+      const why = (WHY[e.code] ?? ["no se pudo hacer el cambio", "the change couldn't be made"])[this.locale === "en" ? 1 : 0];
+      this.textOut(this.t("amendFailed", { ref, why }));
+      if (["paid_price_change", "manual_quote_required", "flight_required"].includes(e.code)) return this.handoff("staffOn");
+      return this.endAmend(false);
+    }
+  }
+
+  private endAmend(kept: boolean) {
+    const ref = this.draft.amendRef;
+    if (kept && ref) this.textOut(this.t("amendKept", { ref }));
+    this.draft = { name: this.draft.name, lastRef: this.draft.lastRef ?? ref, lastUrl: this.draft.lastUrl };
+    this.step = "done";
   }
 
   /** Special requests in words, for the summary and the booking notes the driver sees. */
@@ -1319,6 +1459,7 @@ class Turn {
     }
     if (!d.quoteId) return this.next();
     if (this.quoteExpired()) return this.quote(true);
+    if (d.amendRef) return this.applyAmend();
     if (!d.name) {
       this.step = "name";
       if (this.conv.profileName) {
@@ -1379,7 +1520,8 @@ class Turn {
       this.replies.push({ type: "buttons", text: isReturn ? this.t("bookedReturn", { ref: r.reference, out: d.returnOf!, url }) : this.t("booked", { ref: r.reference, url }),
         footer: isReturn ? this.t("bookedFooter") : this.t("bookedFooterReturn"),
         buttons: [...(isReturn ? [] : [{ id: `ret:add:${r.reference}`, title: this.t("btnAddReturn") }]),
-          { id: `bk:cancel:${r.reference}`, title: this.t("btnCancelBooking") }, { id: "menu:check", title: this.t("menuCheck") }] });
+          { id: `bk:cancel:${r.reference}`, title: this.t("btnCancelBooking") },
+          this.canAmend() ? { id: `bk:change:${r.reference}`, title: this.t("btnChangeBooking") } : { id: "menu:check", title: this.t("menuCheck") }] });
       this.bookingId = r.bookingId;
       this.draft = { name: d.name, lastRef: r.reference, lastUrl: url,
         ...(isReturn ? {} : { retSeed: { ref: r.reference, key: idempotencyKey, direction: d.direction!, airport: d.airport!, zoneCode: d.zoneCode!, placeText: d.placeText!,
@@ -1425,6 +1567,23 @@ class Turn {
 const SMALL_TALK = /[¿]?\s*(que tal|qué tal|como estas|cómo estás|como esta|cómo está|como va|cómo va|todo bien|como andas|cómo andás|cómo andas|how are you|how's it going)\s*[?]?/gi;
 
 /** "Cambiá el destino…", "en vez de…": the passenger is changing the open trip, not asking for another one. */
+const AMEND_WORDS = /\b(cambi\w*|modific\w*|corregi\w*|correccion|al final|en vez de|en lugar de|agreg\w*|sum(a|o|ar)\w* (una|un|dos|otra|otro)|me equivoque|change|amend|modify|update my|instead of)\b/;
+
+/** A message about a booking already made: change words ("cambiar", "modificar", "al final somos…"), or — right
+ *  after booking — just new people/bags ("somos 2", "son 3 valijas") with no new trip in it. */
+export function looksLikeAmend(text: string, e: Extracted, justBooked: boolean): boolean {
+  const p = strip(text);
+  if (/\b(otro viaje|otra reserva|nueva reserva|nuevo viaje|another (trip|booking)|new (trip|booking)|tambien (quiero|necesito)|ademas)\b/.test(p)) return false;
+  if (wantsCancel(text)) return false;
+  const fields = e.passengers !== undefined || e.largeBags !== undefined || e.carryOn !== undefined || !!e.date || !!e.time || !!e.pickupTime
+    || !!e.flight || !!e.placeText || !!e.dropoffText;
+  if (AMEND_WORDS.test(p)
+      && /\b(reserva|viaje|traslado|booking|trip|hora|horario|fecha|dia|direccion|domicilio|hotel|pasajero|persona|somos|valija|equipaje|maleta|bolso|vuelo|address|time|date|passenger|bag|flight|stt-)\w*/.test(p)) return true;
+  if (/\b(cambi\w*|modific\w*|al final|ahora somos|en realidad somos)\b/.test(p) && fields) return true;
+  return justBooked && !routeKeyOf(e) && !e.direction && !e.airport && (e.passengers !== undefined || e.largeBags !== undefined || e.carryOn !== undefined)
+    && !e.date && !e.time && !e.placeText;
+}
+
 const EDIT_WORDS = /\b(cambi\w*|modific\w*|en vez de|en lugar de|corregi\w*|change|instead of|modify)\b/;
 
 /** The route of a message or a draft, when it is complete: city pickup + drop-off, or airport + direction + address. */

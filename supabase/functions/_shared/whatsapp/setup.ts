@@ -85,6 +85,8 @@ export const TEMPLATES: { kind: string; name: string; category: "UTILITY"; body:
   { kind: "notify.driver.approved", name: "stt_driver_approved", category: "UTILITY",
     body: "¡Hola {{1}}! Tu solicitud para manejar con nosotros fue aprobada. Entrá a la app de choferes: {{2}} y activá tu turno para recibir viajes.",
     example: ["Ana", "https://bcuproject.github.io/soytutaxi/chofer"] },
+  { kind: "notify.staff.alert", name: "stt_staff_alert", category: "UTILITY",
+    body: "Aviso de la Central de reservas: {{1}} Revisalo en la Central.", example: ["Sin chofer y la búsqueda es en menos de 3 h · STT-AB12CD · 01/12 23:00 · EZE (TK15) → Talcahuano 1253 · 4 pax"] },
   { kind: "notify.staff.message", name: "stt_staff_message", category: "UTILITY",
     body: "Mensaje sobre tu reserva {{1}}: {{2}} Si necesitás algo, respondé a este mensaje.", example: ["STT-AB12CD", "Tu chofer llega en 10 minutos."] },
   { kind: "notify.driver.assigned", name: "stt_driver_assigned", category: "UTILITY",

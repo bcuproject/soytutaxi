@@ -29,8 +29,8 @@ describe("driver line replies", () => {
     const out = await handleDriverLine(msg({ type: "reply", replyId: "offer:6f1c2d3e-0000-4000-8000-000000000001:a" }), d);
     expect(textOf(out)).toContain("STT-AB12CD");
     expect(textOf(out)).not.toContain("http");
-    expect(out[0]).toMatchObject({ type: "cta", button: "Abrir la app" });
-    expect((out[0] as { url: string }).url).toMatch(/\/chofer$/);
+    expect(out[0]).toMatchObject({ type: "text" });                          // no link in the chat (1 Dec)
+    expect(JSON.stringify(out[0])).not.toContain("http");
   });
   it("unknown number → how to sign up; anything else → how to start", async () => {
     expect(textOf(await handleDriverLine(msg({ text: "hola" }), deps({ known: false }).d))).toContain("/soytutaxi/chofer");
