@@ -346,3 +346,28 @@ describe("inCaba", () => {
     expect(inCaba(null)).toBe(false);
   });
 });
+
+describe("the same route sent again is priced again (1 Dec 10:20)", () => {
+  it("a stale quote on the summary is replaced by a fresh map lookup", async () => {
+    let sarandi = true;   // the map's answer changes between the two messages (the fix went live)
+    const g = { async find(q: string) {
+      const t = strip(q);
+      if (t.startsWith("teatro colon")) return { label: "Teatro Colón, Cerrito 628, C1010 CABA", lat: -34.6012, lng: -58.3833 };
+      if (t.startsWith("cordoba 1280")) return sarandi ? { label: "Córdoba 1280, B1872BPQ Sarandí", lat: -34.68, lng: -58.34 }
+        : { label: "Av. Córdoba 1280, C1055AAP Cdad. Autónoma de Buenos Aires", lat: -34.5990, lng: -58.3858 };
+      return null;
+    } };
+    const NOW = new Date("2026-12-01T13:00:00Z"); const cfg = demoOperatorConfig(); cfg.policy.config.lead_time_minutes = 0;
+    const deps: EngineDeps = { cfg, now: NOW, store: new MemoryStore(() => NOW), ai: null, statusTokenSecret: "s", publicAppUrl: "https://x.test", bookingsForPhone: async () => [], geocoder: g as never };
+    let conv: ConversationState = { id: "c8", operatorId: cfg.operatorId, waId: "549118", profileName: "Max", kind: "passenger", locale: "es-AR", step: "menu", draft: {} };
+    const say = async (text: string) => { const r = await handleMessage(conv, { id: `w${Math.random()}`, from: conv.waId, timestamp: 0, rawType: "text", type: "text", text } as never, deps); conv = { ...conv, step: r.step, draft: r.draft, locale: r.locale }; return r.replies.map(previewOf).join("\n"); };
+    const msg = "mañana a las 14 desde Córdoba 1280 hasta el Teatro Colón, voy solo sin valijas ni bolsos";
+    expect(await say(msg)).toContain("Sarandí");
+    const first = conv.draft.quoteId;
+    sarandi = false;
+    const again = await say(msg);
+    expect(again).toContain("Av. Córdoba 1280");
+    expect(again).not.toContain("Sarandí");
+    expect(conv.draft.quoteId).not.toBe(first);
+  });
+});

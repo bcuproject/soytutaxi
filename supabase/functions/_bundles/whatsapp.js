@@ -4353,6 +4353,21 @@ var Turn = class {
     if (extracted.language && (["menu", "done"].includes(this.step) && !this.hasAnyField() || this.text.split(/\s+/).filter(Boolean).length >= 6)) this.locale = extracted.language;
     if (!["name", "payment"].includes(this.step)) {
       const now = routeKeyOf(extracted), before = routeKeyOf(this.draft);
+      if (now && now === before) {
+        this.clearQuote();
+        if (this.draft.lat == null || this.draft.geoLabel !== this.draft.placeText) {
+          delete this.draft.geoLabel;
+          delete this.draft.lat;
+          delete this.draft.lng;
+        }
+        if (this.draft.dropLat == null || this.draft.dropGeoLabel !== this.draft.dropoffText) {
+          delete this.draft.dropGeoLabel;
+          delete this.draft.dropLat;
+          delete this.draft.dropLng;
+        }
+        delete this.draft.geoAsked;
+        delete this.draft.dropGeoAsked;
+      }
       if (now && before && now !== before) {
         if (EDIT_WORDS.test(strip(this.text))) {
           this.draft.pendingRoute = extracted;

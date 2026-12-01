@@ -330,6 +330,15 @@ class Turn {
     // "en vez de…"), ask. After tapping ✏️ Cambiar → route the old route was already cleared, so this doesn't apply.
     if (!["name", "payment"].includes(this.step)) {
       const now = routeKeyOf(extracted), before = routeKeyOf(this.draft);
+      // The same whole route sent again ("…otra vez desde Córdoba 1280 hasta el Teatro Colón"): look the addresses
+      // up and price it again, instead of showing the saved quote (1 Dec 10:20: a Sarandí quote kept coming back
+      // after the address fix was live). A shared 📍 location is kept: it isn't a typed address.
+      if (now && now === before) {
+        this.clearQuote();
+        if (this.draft.lat == null || this.draft.geoLabel !== this.draft.placeText) { delete this.draft.geoLabel; delete this.draft.lat; delete this.draft.lng; }
+        if (this.draft.dropLat == null || this.draft.dropGeoLabel !== this.draft.dropoffText) { delete this.draft.dropGeoLabel; delete this.draft.dropLat; delete this.draft.dropLng; }
+        delete this.draft.geoAsked; delete this.draft.dropGeoAsked;
+      }
       if (now && before && now !== before) {
         if (EDIT_WORDS.test(strip(this.text))) {
           this.draft.pendingRoute = extracted;
