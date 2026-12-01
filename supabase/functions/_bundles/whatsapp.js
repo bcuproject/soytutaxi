@@ -1313,7 +1313,8 @@ async function voiceTool(deps2, input) {
         ...operatorFacts(cfg, deps2.now),
         callerName: call.name,
         callerPhoneLast4: call.phone.slice(-4),
-        upcomingBookings: bookings.map((b) => ({
+        // Only bookings still ahead and active: old test bookings stuck in "finding a driver" aren't "upcoming".
+        upcomingBookings: bookings.filter((b) => ["requested", "needs_driver", "held", "confirmed"].includes(b.state) && new Date(b.pickupAt).getTime() > deps2.now.getTime() - 30 * 6e4).map((b) => ({
           reference: b.reference,
           spoken: spellReference(b.reference),
           state: b.state,
@@ -1363,9 +1364,12 @@ async function voiceTool(deps2, input) {
         return { status: 200, body: {
           ok: false,
           problems: r.errors.map((e) => `${e.field}: ${(PROBLEM[e.code] ?? [e.code, e.code])[lang === "en" ? 1 : 0]}`),
-          hint: L(
+          hint: pc.lead_time_minutes > 0 ? L(
             `Record\xE1: m\xEDnimo ${Math.round(pc.lead_time_minutes / 60)} h de anticipaci\xF3n y hasta ${pc.max_advance_days} d\xEDas.`,
             `Remember: at least ${Math.round(pc.lead_time_minutes / 60)} h notice and up to ${pc.max_advance_days} days ahead.`
+          ) : L(
+            `Se puede reservar para cualquier horario desde ahora y hasta ${pc.max_advance_days} d\xEDas.`,
+            `Any time from now on, up to ${pc.max_advance_days} days ahead.`
           )
         } };
       }
@@ -1571,6 +1575,78 @@ Status: ${url}`
         return { status: 200, body: { ok: false, say: L(`No se pudo cancelar: ${w}.`, `It couldn't be cancelled: ${w}.`) } };
       }
     }
+    case "change": {
+      if (!deps2.change) return { status: 200, body: { ok: false, say: L("No puedo modificar por tel\xE9fono; ofrec\xE9 pasarlo con una persona.", "I can't change bookings by phone; offer a person.") } };
+      const reference = str(args.reference, 20).toUpperCase().replace(/\s+/g, "");
+      const quoteId = str(args.quoteId, 40);
+      if (!/^[A-Z0-9-]{4,20}$/.test(reference)) return { status: 200, body: { ok: false, say: L("Ped\xED el c\xF3digo de la reserva (o us\xE1 my_bookings).", "Ask for the booking reference (or use my_bookings).") } };
+      if (!/^[0-9a-f-]{36}$/.test(quoteId)) return { status: 200, body: { ok: false, say: L("Primero cotiz\xE1 el viaje nuevo con get_quote (con todos los datos, los que cambian y los que siguen igual) y pas\xE1 su quoteId.", "First price the new trip with get_quote (all details, changed and unchanged) and pass its quoteId.") } };
+      const confirm = args.confirm === true;
+      const why = {
+        driver_on_the_way: ["el chofer ya est\xE1 en camino", "the driver is already on the way"],
+        trip_started: ["el viaje ya empez\xF3", "the trip has started"],
+        already_cancelled: ["la reserva est\xE1 cancelada", "the booking is cancelled"],
+        already_closed: ["el viaje ya termin\xF3", "the trip has finished"],
+        booking_not_found: ["no hay una reserva con ese c\xF3digo para este n\xFAmero", "there's no booking with that reference for this number"],
+        paid_price_change: ["ya est\xE1 pagada online y el precio cambia; eso lo resuelve una persona", "it's paid online and the price changes; a person has to do that"],
+        quote_expired: ["el precio nuevo venci\xF3; volv\xE9 a cotizar", "the new price expired; quote again"],
+        quote_not_found: ["no encuentro el precio nuevo; volv\xE9 a cotizar", "I can't find the new price; quote again"],
+        quote_already_used: ["ese precio ya se us\xF3; volv\xE9 a cotizar", "that price was already used; quote again"],
+        pickup_too_soon: ["ese horario ya pas\xF3", "that time has already passed"],
+        flight_required: ["falta el n\xFAmero de vuelo", "the flight number is missing"],
+        manual_quote_required: ["ese viaje lo cotiza una persona", "a person has to quote that trip"]
+      };
+      const money = (n, c) => n != null && c ? formatMoney(n, c, lang) : "";
+      try {
+        const t = await deps2.change(call.phone, reference, quoteId, await sessionHash(`voice:${callId}`), confirm);
+        const oldWhen = when(t.old.pickupAt, cfg.timezone, lang), newWhen = when(t.new.pickupAt, cfg.timezone, lang);
+        const oldP = money(t.old.amountMinor, t.old.currency), newP = money(t.new.amountMinor, t.new.currency);
+        const price = oldP === newP ? L(`el precio sigue en ${newP}`, `the price stays ${newP}`) : L(`el precio pasa de ${oldP} a ${newP}`, `the price goes from ${oldP} to ${newP}`);
+        if (t.changed) {
+          const key = (await deps2.bookingsForPhone(call.phone).catch(() => [])).find((x) => x.reference === t.reference)?.idempotencyKey;
+          const url = key ? `${deps2.publicAppUrl.replace(/\/$/, "")}/reserva/${t.reference}?t=${await deriveStatusToken(deps2.statusTokenSecret, cfg.operatorId, key)}` : null;
+          await deps2.sendWhatsApp(call, { type: "text", text: L(
+            `\u270F\uFE0F *Modificamos tu reserva ${t.reference}* (por llamada)
+
+\u{1F550} ${newWhen}
+\u{1F4B0} ${newP}${t.driverAssigned ? "\n\nEstamos confirmando el chofer de nuevo con los datos nuevos; te avisamos por ac\xE1." : ""}${url ? `
+
+Ver estado: ${url}` : ""}`,
+            `\u270F\uFE0F *We've changed your booking ${t.reference}* (by phone)
+
+\u{1F550} ${newWhen}
+\u{1F4B0} ${newP}${t.driverAssigned ? "\n\nWe're confirming a driver again with the new details; we'll message you here." : ""}${url ? `
+
+Status: ${url}` : ""}`
+          ) }).catch(() => false);
+          return { status: 200, body: {
+            ok: true,
+            changed: true,
+            reference: t.reference,
+            spoken: spellReference(t.reference),
+            say: L(
+              `Listo, la reserva ${spellReference(t.reference)} qued\xF3 modificada: ${newWhen}, ${price}. Le mandamos el detalle por WhatsApp.${t.driverAssigned ? " Como cambi\xF3, volvemos a confirmar el chofer." : ""}`,
+              `Done, booking ${spellReference(t.reference)} is changed: ${newWhen}, ${price}. The details are on WhatsApp.${t.driverAssigned ? " As it changed, we're confirming the driver again." : ""}`
+            )
+          } };
+        }
+        return { status: 200, body: {
+          ok: true,
+          needsConfirm: true,
+          reference: t.reference,
+          before: { pickup: oldWhen, price: oldP },
+          after: { pickup: newWhen, price: newP },
+          say: L(
+            `Confirm\xE1 con el cliente: la reserva ${spellReference(t.reference)} pasa del ${oldWhen} al ${newWhen} (y los datos nuevos que cotizaste); ${price}.${t.driverAssigned ? " Ya ten\xEDa chofer: con el cambio se vuelve a confirmar." : ""} Si dice que s\xED, llam\xE1 de nuevo con confirm=true y el mismo quoteId.`,
+            `Confirm with the caller: booking ${spellReference(t.reference)} moves from ${oldWhen} to ${newWhen} (with the new details you quoted); ${price}.${t.driverAssigned ? " It had a driver: after the change it's confirmed again." : ""} If yes, call again with confirm=true and the same quoteId.`
+          )
+        } };
+      } catch (e) {
+        if (!(e instanceof ApiError)) throw e;
+        const w = (why[e.code] ?? [e.code, e.code])[lang === "en" ? 1 : 0];
+        return { status: 200, body: { ok: false, code: e.code, say: L(`No se pudo modificar: ${w}. Si hace falta, ofrec\xE9 pasarlo con una persona.`, `It couldn't be changed: ${w}. If needed, offer a person.`) } };
+      }
+    }
     case "transfer": {
       if (!deps2.transfer) return { status: 200, body: { ok: false, say: L("No hay transferencia disponible; ofrec\xE9 que lo llamen por WhatsApp.", "Transfer isn't available; offer a WhatsApp callback.") } };
       const r = await deps2.transfer(callId, str(args.reason, 300));
@@ -1648,6 +1724,18 @@ var TOOLS = [
     required: ["reference", "confirm", "language"]
   },
   {
+    name: "stt_change_booking",
+    action: "change",
+    description: `Change one of the caller's bookings (day, time, address, passengers, bags, flight or vehicle), keeping its reference. First call stt_get_quote with ALL the trip details (the changed ones and the ones that stay the same), then call this with confirm="false" to get the before/after, read it to the caller, and only after a clear yes call again with confirm="true" and the same quote_id.`,
+    params: {
+      reference: S('Booking reference, e.g. "STT-AB12CD" (from stt_my_bookings).'),
+      quote_id: S("quoteId from stt_get_quote for the new trip."),
+      confirm: S('"false" = only show before/after; "true" = change it now.', ["true", "false"]),
+      language: LANG
+    },
+    required: ["reference", "quote_id", "confirm", "language"]
+  },
+  {
     name: "stt_leave_note",
     action: "note",
     description: "Leave a note for the SoyTuTaxi team (changes, complaints, special requests, wants a person to call back).",
@@ -1719,6 +1807,8 @@ function fishArgs(action, raw) {
       return { quoteId: s("quote_id"), name: s("name"), paymentMode: s("payment_mode"), notes: s("notes") };
     case "cancel":
       return { reference: s("reference"), confirm: b("confirm") };
+    case "change":
+      return { reference: s("reference"), quoteId: s("quote_id"), confirm: b("confirm") };
     case "note":
       return { note: s("note"), callback: b("callback") };
     case "transfer":
@@ -1742,9 +1832,9 @@ function agentConfig(src, toolIds) {
   delete conv.keypad_input;
   return clean({
     prompt: {
-      system_prompt: "You are Sof\xEDa, the phone assistant of SoyTuTaxi, an airport transfer company in Buenos Aires. (Replaced on every call.)",
+      system_prompt: "You are Sof\xEDa, the phone assistant of an airport transfer service in Buenos Aires. (Replaced on every call.)",
       first_message_mode: "fixed",
-      first_message: "\xA1Hola! SoyTuTaxi, traslados al aeropuerto. Soy Sof\xEDa, \xBFen qu\xE9 te ayudo?",
+      first_message: "\xA1Hola! Traslados al aeropuerto, soy Sof\xEDa. \xBFEn qu\xE9 te ayudo?",
       first_message_start: "agent_first",
       first_message_interruptible: true
     },
@@ -1803,6 +1893,10 @@ async function setupFishAgent(opts) {
   const config = agentConfig(src, toolIds);
   let created = false;
   if (agentId) {
+    const mineRaw = await api("GET", `/v1/agent/agents/${agentId}/config`).catch(() => null);
+    const mine = mineRaw?.config ?? mineRaw;
+    if (mine?.asr) config.asr = mine.asr;
+    if (mine?.prompt && typeof mine.prompt.first_message_interruptible === "boolean") config.prompt.first_message_interruptible = mine.prompt.first_message_interruptible;
     await api("PATCH", `/v1/agent/agents/${agentId}/config`, config);
   } else {
     const a = await api("POST", "/v1/agent/agents", { name: AGENT_NAME, description: "SoyTuTaxi WhatsApp calls (Sof\xEDa). Voice copied from the BA agent.", config });
@@ -2596,6 +2690,7 @@ var es = {
   badTime: "No entend\xED la hora. Escribila as\xED: *14:30*.",
   badFlight: "Ese n\xFAmero de vuelo no parece v\xE1lido. Ej.: *AR1303*, *LA4521*.",
   tooSoon: "Necesitamos al menos {hours} h de anticipaci\xF3n \u23F1\uFE0F Eleg\xED otro horario, o escrib\xED *staff* y te ayuda una persona.",
+  timePassed: "Ese horario ya pas\xF3 \u23F1\uFE0F Eleg\xED otro, o escrib\xED *staff* y te ayuda una persona.",
   outside: "Esa ubicaci\xF3n est\xE1 fuera de nuestras zonas. Eleg\xED la zona m\xE1s cercana o escrib\xED *staff*.",
   addrNotFound: "\u{1F4CD} No encontr\xE9 esa direcci\xF3n en el mapa. Mandame *calle y altura* (ej. Honduras 5600) o el *nombre del hotel*. Tambi\xE9n pod\xE9s mandar tu ubicaci\xF3n \u{1F4CE}.",
   zoneMoved: "\u{1F4CD} Esa direcci\xF3n queda en *{zone}*: uso esa zona para el precio.",
@@ -2796,6 +2891,7 @@ Or tap a button (or type *1* book \xB7 *2* my booking \xB7 *3* talk to a person)
   badTime: "I didn't get the time. Try *14:30* or *2:30pm*.",
   badFlight: "That flight number doesn't look right. E.g. *AR1303*, *LA4521*.",
   tooSoon: "We need at least {hours} h notice \u23F1\uFE0F Pick another time, or type *staff* for a person.",
+  timePassed: "That time has already passed \u23F1\uFE0F Pick another one, or type *staff* for a person.",
   outside: "That location is outside our service areas. Choose the nearest area or type *staff*.",
   addrNotFound: "\u{1F4CD} I couldn't find that address on the map. Send me the *street and number* (e.g. Honduras 5600) or the *hotel's name*. You can also share your location \u{1F4CE}.",
   zoneMoved: "\u{1F4CD} That address is in *{zone}*: I'm using that area for the price.",
@@ -4305,7 +4401,7 @@ ${this.t("flowHint")}`,
         if (e.code === "too_far_ahead") {
           delete d.date;
           this.textOut(this.t("tooFar", { days: cfg.policy.config.max_advance_days }));
-        } else this.textOut(this.t("tooSoon", { hours: Math.round(cfg.policy.config.lead_time_minutes / 60) }));
+        } else this.textOut(cfg.policy.config.lead_time_minutes > 0 ? this.t("tooSoon", { hours: Math.round(cfg.policy.config.lead_time_minutes / 60) }) : this.t("timePassed"));
       } else if (e.field === "flightDesignator") {
         delete d.flight;
         this.textOut(this.t("badFlight"));
@@ -4575,7 +4671,7 @@ _${this.t("payNote")}_`,
       if (e.code === "pickup_too_soon") {
         delete d.time;
         this.clearQuote();
-        this.textOut(this.t("tooSoon", { hours: Math.round(cfg.policy.config.lead_time_minutes / 60) }));
+        this.textOut(cfg.policy.config.lead_time_minutes > 0 ? this.t("tooSoon", { hours: Math.round(cfg.policy.config.lead_time_minutes / 60) }) : this.t("timePassed"));
         return this.next();
       }
       if (e.code === "quote_already_used" && d.lastRef) {
@@ -5431,6 +5527,15 @@ Deno.serve(async (req) => {
       bookingsForPhone: (phone) => waDb.bookingsForPhone(cfg.operatorId, phone),
       note: (id, note, cb) => waDb.callNote(id, note, cb),
       cancel: (phone, ref, ok) => waDb.passengerCancel(cfg.operatorId, phone, ref, ok, "voice"),
+      change: (phone, ref, quoteId, hash, ok) => rpc("wa_passenger_change", {
+        p_operator: cfg.operatorId,
+        p_phone: phone,
+        p_reference: ref,
+        p_quote: quoteId,
+        p_session_hash: hash,
+        p_confirm: ok,
+        p_via: "voice"
+      }),
       transfer: (id, reason) => waDb.callTransferRequest(id, reason),
       transferFailed: (id) => waDb.callTransferFailed(id),
       customerContext: (phone) => waDb.customerContext(cfg.operatorId, phone),

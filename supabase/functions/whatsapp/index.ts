@@ -281,6 +281,8 @@ Deno.serve(async (req) => {
       bookingsForPhone: (phone) => waDb.bookingsForPhone(cfg.operatorId, phone),
       note: (id, note, cb) => waDb.callNote(id, note, cb),
       cancel: (phone, ref, ok) => waDb.passengerCancel!(cfg.operatorId, phone, ref, ok, "voice"),
+      change: (phone, ref, quoteId, hash, ok) => rpc("wa_passenger_change", { p_operator: cfg.operatorId, p_phone: phone, p_reference: ref,
+        p_quote: quoteId, p_session_hash: hash, p_confirm: ok, p_via: "voice" }),
       transfer: (id, reason) => waDb.callTransferRequest!(id, reason),
       transferFailed: (id) => waDb.callTransferFailed!(id),
       customerContext: (phone) => waDb.customerContext!(cfg.operatorId, phone),

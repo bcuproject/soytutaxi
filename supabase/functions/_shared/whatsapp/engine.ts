@@ -870,7 +870,7 @@ class Turn {
       if (e.field === "time" || e.field === "date") {
         delete d.time;
         if (e.code === "too_far_ahead") { delete d.date; this.textOut(this.t("tooFar", { days: cfg.policy.config.max_advance_days })); }
-        else this.textOut(this.t("tooSoon", { hours: Math.round(cfg.policy.config.lead_time_minutes / 60) }));
+        else this.textOut((cfg.policy.config.lead_time_minutes > 0 ? this.t("tooSoon", { hours: Math.round(cfg.policy.config.lead_time_minutes / 60) }) : this.t("timePassed")));
       } else if (e.field === "flightDesignator") { delete d.flight; this.textOut(this.t("badFlight")); }
       else if (e.field === "vehicleClass") { delete d.vehicleClass; }
       else if (e.field.startsWith("place")) { delete d.placeText; delete d.lat; delete d.lng; this.textOut(this.t("outside")); }
@@ -1057,7 +1057,7 @@ class Turn {
       if (e.code === "quote_expired") return this.quote(true);
       if (e.code === "pickup_too_soon") {
         delete d.time; this.clearQuote();
-        this.textOut(this.t("tooSoon", { hours: Math.round(cfg.policy.config.lead_time_minutes / 60) }));
+        this.textOut((cfg.policy.config.lead_time_minutes > 0 ? this.t("tooSoon", { hours: Math.round(cfg.policy.config.lead_time_minutes / 60) }) : this.t("timePassed")));
         return this.next();
       }
       if (e.code === "quote_already_used" && d.lastRef) { this.textOut(this.t("booked", { ref: d.lastRef, url: d.lastUrl ?? "" })); this.step = "done"; return; }

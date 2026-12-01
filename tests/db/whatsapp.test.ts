@@ -310,6 +310,8 @@ describe("Voice bot (database)", () => {
       note: (id, n, cb) => waDb.callNote(id, n, cb),
       transfer: (id, r) => waDb.callTransferRequest!(id, r), transferFailed: (id) => waDb.callTransferFailed!(id),
       cancel: (phone, ref, ok) => waDb.passengerCancel!(DEMO_OPERATOR_ID, phone, ref, ok, "voice"),
+      change: (phone, ref, quoteId, hash, ok) => rpc("wa_passenger_change", { p_operator: DEMO_OPERATOR_ID, p_phone: phone, p_reference: ref,
+        p_quote: quoteId, p_session_hash: hash, p_confirm: ok, p_via: "voice" }),
       customerContext: (phone) => waDb.customerContext!(DEMO_OPERATOR_ID, phone), saveTranscript: (id, t) => waDb.callTranscript!(id, t),
       sendWhatsApp: async (c, m) => { sent.push({ to: c.waId, m }); return true; },
     }, { callId: "wacid.V1", token: await voiceToken("voice-secret", "wacid.V1"), action, args, ...extra });
@@ -435,6 +437,37 @@ describe("Voice bot (database)", () => {
     expect(b2.body).toMatchObject({ ok: true, returnOf: b1.body.reference });
     const [r] = await q("select o.reference from bookings b join bookings o on o.id = b.return_of where b.reference = $1", [b2.body.reference]);
     expect(r.reference).toBe(b1.body.reference);
+  });
+
+  it("change a booking by phone: re-price, read back before/after, then change it keeping the reference (30/11 Jack)", async () => {
+    const d1 = new Date(Date.now() + 3 * 86400_000).toISOString().slice(0, 10);
+    const q1 = await tool("quote", { direction: "to_airport", airport: "EZE", zone: "Recoleta", address: "Juncal 1415", date: d1, time: "03:00", passengers: 1, largeBags: 2, carryOn: 3 });
+    const b1 = await tool("book", { quoteId: q1.body.quoteId, name: "Nicolás", paymentMode: "pay_on_pickup_cash" });
+    expect(b1.body.ok).toBe(true);
+    const ref = b1.body.reference as string;
+    const [before] = await q("select * from bookings where reference = $1", [ref]);
+
+    // Not priced yet: Sofía is told to quote the new trip first.
+    expect((await tool("change", { reference: ref, quoteId: "x", confirm: false })).body).toMatchObject({ ok: false });
+    const q2 = await tool("quote", { direction: "to_airport", airport: "EZE", zone: "Recoleta", address: "Juncal 1415", date: d1, time: "05:30", passengers: 1, largeBags: 2, carryOn: 3 });
+    const preview = await tool("change", { reference: ref.toLowerCase(), quoteId: q2.body.quoteId, confirm: false });
+    expect(preview.body).toMatchObject({ ok: true, needsConfirm: true, reference: ref });
+    expect(preview.body.say).toMatch(/05:30/);
+    expect((await q("select agreed_pickup_at from bookings where id = $1", [before.id]))[0].agreed_pickup_at.getTime()).toBe(before.agreed_pickup_at.getTime());
+
+    const sentBefore = sent.length;
+    const done = await tool("change", { reference: ref, quoteId: q2.body.quoteId, confirm: true });
+    expect(done.body).toMatchObject({ ok: true, changed: true, reference: ref });
+    const [after] = await q("select * from bookings where id = $1", [before.id]);
+    expect(after.reference).toBe(ref);
+    expect(after.agreed_pickup_at.getTime() - before.agreed_pickup_at.getTime()).toBe(150 * 60_000);
+    const msg = sent.slice(sentBefore).map((x) => JSON.stringify(x.m)).join(" ");
+    expect(msg).toContain(`Modificamos tu reserva ${ref}`);
+    expect(msg).toContain("/reserva/" + ref);
+
+    // Someone else's number can't touch it.
+    const other = await tool("change", { reference: "STT-DEM002", quoteId: q2.body.quoteId, confirm: false });
+    expect(other.body).toMatchObject({ ok: false, code: "booking_not_found" });
   });
 
   it("refuses wrong tokens and calls the bot didn't answer; disconnects LiveKit when the call ends", async () => {
