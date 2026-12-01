@@ -24,7 +24,7 @@ const GROUPS: { title: string; hint: string; keys: string[] }[] = [
   { title: "Mercado Pago (cobros online)", hint: "Access token (APP_USR-… real o TEST-… de prueba) y la clave secreta del webhook. Webhook en Mercado Pago: https://sxjhtsyguacfyixaeydz.supabase.co/functions/v1/payments/webhook (evento Pagos). También se cargan desde Despacho → Cobros.", keys: ["MP_ACCESS_TOKEN", "MP_WEBHOOK_SECRET", "MP_COLLECTOR_ID"] },
   { title: "Sofía y transferencias (LiveKit)", hint: "Los mismos datos de LiveKit Cloud que usa el servidor de voz.", keys: ["LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET"] },
   { title: "Asistente con IA", hint: "Para que el bot de WhatsApp responda preguntas libres.", keys: ["AI_API_KEY"] },
-  { title: "Voz de Sofía (Fish Audio)", hint: "La misma cuenta de Fish que tiene el agente BA (voz Clara): SoyTuTaxi copia esa voz para Sofía.", keys: ["FISH_AUDIO_API_KEY"] },
+  { title: "Voz de Sofía (Fish Audio)", hint: "La misma cuenta de Fish que tiene el agente BA (voz Clara): la plataforma copia esa voz para Sofía.", keys: ["FISH_AUDIO_API_KEY"] },
   { title: "Direcciones (Google Maps)", hint: "Con Geocoding API y Places API (New) activadas. Verifica direcciones y guarda el punto exacto para el mapa del chofer.", keys: ["GOOGLE_MAPS_API_KEY"] },
   { title: "Vuelos (opcional)", hint: "AviationStack (recomendado) o AeroDataBox por API.Market o RapidAPI.", keys: ["AVIATIONSTACK_API_KEY", "FLIGHTS_API_KEY", "FLIGHTS_PROVIDER"] },
 ];
@@ -37,7 +37,7 @@ export default function ConexionPage() {
   return (
     <div className="mx-auto max-w-3xl px-4 py-8" data-testid="conexion">
       <div className="mb-6 flex items-center justify-between">
-        <h1 className="text-2xl font-bold text-white">Conexiones de SoyTuTaxi</h1>
+        <h1 className="text-2xl font-bold text-white">Conexiones</h1>
         <Link to="/despacho" className="text-sm text-ink-400 hover:text-white">Despacho →</Link>
       </div>
       {!session ? <Access onDone={setSession} /> : (
@@ -101,7 +101,7 @@ function Keys() {
       catch (x) { setMsg({ ok: false, text: errText(x) }); } finally { setBusy(false); }
     }}>
       <h2 className="font-semibold text-white">Claves de integración</h2>
-      <p className="mt-1 text-xs text-ink-400">Webhook de SoyTuTaxi: <code className="select-all text-ink-200">https://sxjhtsyguacfyixaeydz.supabase.co/functions/v1/whatsapp</code> — se configura solo en Meta con el paso "Recibir mensajes y llamadas".</p>
+      <p className="mt-1 text-xs text-ink-400">Webhook: <code className="select-all text-ink-200">https://sxjhtsyguacfyixaeydz.supabase.co/functions/v1/whatsapp</code> — se configura solo en Meta con el paso "Recibir mensajes y llamadas".</p>
       <p className="mt-1 text-sm text-ink-400">Se guardan cifradas y son de solo escritura: después de guardar nadie puede volver a verlas (tampoco desde esta página). Dejá un campo vacío para no cambiarlo.</p>
       {GROUPS.map((g) => (
         <fieldset key={g.title} className="mt-5">

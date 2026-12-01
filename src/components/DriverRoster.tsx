@@ -193,7 +193,7 @@ function InviteDialog({ d, link, onClose, onSent }: { d: AdminDriver; link: stri
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const text = `Hola ${d.fullName.split(" ")[0]}, te sumamos como chofer de SoyTuTaxi. Creá tu acceso a la app de choferes acá: ${link} (vence en 7 días)`;
+  const text = `Hola ${d.fullName.split(" ")[0]}, te sumamos como chofer. Creá tu acceso a la app de choferes acá: ${link} (vence en 7 días)`;
   async function send() {
     setBusy(true); setErr(null);
     try { await backend.notifyDriver(d.id, "invite", link); onSent(`Invitación enviada a ${d.fullName} por WhatsApp.`); }

@@ -84,7 +84,7 @@ export function Logo() {
       <span className="grid h-8 w-8 place-items-center rounded-lg bg-cab-500 text-ink-950">
         <svg viewBox="0 0 24 24" className="h-5 w-5" fill="currentColor" aria-hidden><path d="M5 11l1.5-4.5A2 2 0 018.4 5h7.2a2 2 0 011.9 1.5L19 11h1a1 1 0 011 1v5h-2v1.5a1.5 1.5 0 01-3 0V17H8v1.5a1.5 1.5 0 01-3 0V17H3v-5a1 1 0 011-1h1zm2.1 0h9.8l-1.1-3.4a.7.7 0 00-.7-.6H8.9a.7.7 0 00-.7.6L7.1 11zM6.5 15a1.25 1.25 0 100-2.5 1.25 1.25 0 000 2.5zm11 0a1.25 1.25 0 100-2.5 1.25 1.25 0 000 2.5z" /></svg>
       </span>
-      <span>SoyTu<span className="text-cab-500">Taxi</span></span>
+      <span>Plataforma de <span className="text-cab-500">Traslados</span></span>
     </span>
   );
 }

@@ -56,7 +56,7 @@ export default function TestCheckoutPage() {
       <div className="rounded-2xl border border-sky-400/40 bg-ink-900 p-6 shadow-xl">
         <div className="flex items-center justify-between">
           <span className="rounded-md bg-amber-400 px-2 py-0.5 text-xs font-black tracking-wider text-ink-950">{L.badge}</span>
-          <span className="text-xs text-ink-400">SoyTuTaxi</span>
+          <span className="text-xs text-ink-400">Traslados</span>
         </div>
         <h1 className="mt-4 text-2xl font-bold">{L.title}</h1>
         <div className="mt-5 space-y-2 rounded-xl bg-ink-950/60 p-4 text-sm">

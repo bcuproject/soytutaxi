@@ -62,13 +62,13 @@ jobs:
           BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
           cd ..
           {
-            echo "App de choferes de SoyTuTaxi para Android."
+            echo "App de choferes para Android."
             echo ""
             echo "Descarga (todos los teléfonos): https://github.com/bcuproject/soytutaxi/releases/latest/download/soytutaxi-chofer.apk"
             echo "Más liviana (la mayoría de los teléfonos de los últimos años): https://github.com/bcuproject/soytutaxi/releases/latest/download/soytutaxi-chofer-arm64.apk"
             echo "Bajala con Chrome (no desde WhatsApp) y abrí el archivo desde Descargas."
             echo ""
-            if [ -z "$ANDROID_KEYSTORE_B64" ]; then echo "⚠️ Versión de prueba (firma de prueba): al pasar a la definitiva hay que desinstalarla una vez."; else echo "Firmada con la clave de SoyTuTaxi: las actualizaciones se instalan encima."; fi
+            if [ -z "$ANDROID_KEYSTORE_B64" ]; then echo "⚠️ Versión de prueba (firma de prueba): al pasar a la definitiva hay que desinstalarla una vez."; else echo "Firmada con la clave de la empresa: las actualizaciones se instalan encima."; fi
             echo ""
             for f in soytutaxi-chofer.apk soytutaxi-chofer-arm64.apk soytutaxi-chofer-arm32.apk; do
               "$BT/apksigner" verify "$f" >/dev/null || { echo "::error::$f: firma inválida"; exit 1; }
@@ -83,7 +83,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: driver-v1.0.${{ github.run_number }}
-          name: SoyTuTaxi Chofer 1.0.${{ github.run_number }}
+          name: Traslados Chofer 1.0.${{ github.run_number }}
           make_latest: "true"
           files: |
             soytutaxi-chofer.apk
@@ -101,7 +101,7 @@ jobs:
           cp ../soytutaxi-chofer-arm64.apk soytutaxi-chofer.apk
           cp ../soytutaxi-chofer-arm32.apk soytutaxi-chofer-arm32.apk
           cp ../soytutaxi-chofer.apk soytutaxi-chofer-universal.apk
-          printf '%s\n' "# SoyTuTaxi Chofer — descarga" "" \
+          printf '%s\n' "# Traslados Chofer — descarga" "" \
             "**Instalar / actualizar la app** (abrí este link en el teléfono, con Chrome):" "" \
             "https://github.com/bcuproject/soytutaxi/raw/downloads/soytutaxi-chofer.apk" "" \
             "- Siempre es la última versión. Instalala encima de la anterior: **no desinstales antes**." \
@@ -110,7 +110,7 @@ jobs:
           git config user.name "soytutaxi build"
           git config user.email "actions@users.noreply.github.com"
           git add -A
-          git commit -qm "SoyTuTaxi Chofer 1.0.${{ github.run_number }}"
+          git commit -qm "Traslados Chofer 1.0.${{ github.run_number }}"
           # Only the newest APKs are kept: the branch is replaced each build, so the repo doesn't grow.
           git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" downloads:downloads
           echo "Download link: https://github.com/bcuproject/soytutaxi/raw/downloads/soytutaxi-chofer.apk"
@@ -134,7 +134,7 @@ jobs:
           cp soytutaxi-chofer-arm32.apk dl/soytutaxi-chofer-arm32.apk
           cd dl
           if [ ! -f README.md ]; then
-            printf '%s\n' "# SoyTuTaxi Chofer — descarga" "" \
+            printf '%s\n' "# Traslados Chofer — descarga" "" \
               "**Instalar / actualizar la app** (abrí este link en el teléfono, con Chrome):" "" \
               "https://github.com/bcuproject/soytutaxi-downloads/raw/main/soytutaxi-chofer.apk" "" \
               "- Siempre es la última versión. Instalala encima de la anterior: **no desinstales antes**." \
@@ -146,6 +146,6 @@ jobs:
           # Replace the old APKs instead of piling them up, so the repo stays small.
           git checkout --orphan latest
           git add -A
-          git commit -m "SoyTuTaxi Chofer 1.0.${{ github.run_number }}"
+          git commit -m "Traslados Chofer 1.0.${{ github.run_number }}"
           git push --force origin latest:main
           echo "Download link: https://github.com/bcuproject/soytutaxi-downloads/raw/main/soytutaxi-chofer.apk"

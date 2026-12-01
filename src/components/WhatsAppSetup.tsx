@@ -20,7 +20,7 @@ export function WhatsAppSetup() {
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [waba, setWaba] = useState("");
-  const [num, setNum] = useState({ countryCode: "54", phoneNumber: "", displayName: "SoyTuTaxi" });
+  const [num, setNum] = useState({ countryCode: "54", phoneNumber: "", displayName: "Traslados" });
   const [code, setCode] = useState("");
   const [pin, setPin] = useState("");
 
@@ -59,7 +59,7 @@ export function WhatsAppSetup() {
         <span className="flex items-center gap-2"><Dot ok={st ? !!sec.verifyToken : null} /> Verify token</span>
         <span className="flex items-center gap-2"><Dot ok={st ? !!sec.liveKit : null} /> LiveKit (Sofía y transferencias)</span>
         <span className="flex items-center gap-2"><Dot ok={st ? !!current : null} /> Número conectado {current && `· ${current.display_phone_number}`}</span>
-        <span className="flex items-center gap-2"><Dot ok={st && current ? ourHook : null} /> Webhook del número → SoyTuTaxi</span>
+        <span className="flex items-center gap-2"><Dot ok={st && current ? ourHook : null} /> Webhook del número → plataforma</span>
         <span className="flex items-center gap-2"><Dot ok={st && current ? calling : null} /> Llamadas de WhatsApp activadas</span>
         <span className="flex items-center gap-2"><Dot ok={st ? (st.connected?.templates ?? 0) > 0 : null} /> Plantillas ({st?.connected?.templates ?? 0})</span>
       </div>
@@ -70,7 +70,7 @@ export function WhatsAppSetup() {
           {!st.appWebhook.fields.includes("messages") && " Falta \"messages\"."}
         </p>
       )}
-      {st && !sec.appSecret && <p className="mt-2 text-xs text-amber-300">Sin el App secret, SoyTuTaxi rechaza todos los mensajes entrantes (no puede comprobar que vienen de Meta). Pedíselo a quien administra la app de Meta y cargalo en Supabase como WHATSAPP_APP_SECRET.</p>}
+      {st && !sec.appSecret && <p className="mt-2 text-xs text-amber-300">Sin el App secret, la plataforma rechaza todos los mensajes entrantes (no puede comprobar que vienen de Meta). Pedíselo a quien administra la app de Meta y cargalo en Supabase como WHATSAPP_APP_SECRET.</p>}
 
       {(st?.accounts?.length ?? 0) > 0 && (
         <label className="mt-4 block text-xs text-ink-400">Cuenta de WhatsApp Business
@@ -87,11 +87,11 @@ export function WhatsAppSetup() {
             <div key={n.id} className="flex flex-wrap items-center gap-2 border-b border-ink-800 py-1.5 last:border-0">
               <span className="font-medium text-white">{n.display_phone_number}</span>
               <span className="text-xs text-ink-400">{n.verified_name} · {n.code_verification_status} · {n.status ?? ""} · calidad {n.quality_rating ?? "—"}</span>
-              {n.id === st?.connected?.phoneNumberId ? <span className="ml-auto text-xs text-emerald-300">SoyTuTaxi ✓</span>
+              {n.id === st?.connected?.phoneNumberId ? <span className="ml-auto text-xs text-emerald-300">En uso ✓</span>
                 : n.webhook_configuration?.phone_number && n.webhook_configuration.phone_number !== st?.callbackUrl
                   ? <span className="ml-auto text-xs text-ink-500">usado por otro sistema</span>
                   : <Button variant="outline" className="ml-auto py-1 text-xs" disabled={!!busy}
-                      onClick={() => run("use_number", { phoneNumberId: n.id }, "Número elegido para SoyTuTaxi.")}>Usar para SoyTuTaxi</Button>}
+                      onClick={() => run("use_number", { phoneNumberId: n.id }, "Número elegido.")}>Usar este número</Button>}
             </div>
           ))}
         </div>
@@ -106,7 +106,7 @@ export function WhatsAppSetup() {
           <Input value={num.displayName} onChange={(e) => setNum({ ...num, displayName: e.target.value })} className="w-48 py-2" aria-label="Nombre visible" />
           <Button className="py-2" disabled={!!busy || !waba} onClick={() => run("add_number", num, "Número agregado. Ahora pedí el código.")}>Agregar</Button>
         </div>
-        <p className="mt-1 text-xs text-ink-500">Meta revisa el nombre visible ("SoyTuTaxi"); mientras tanto el número ya puede usarse.</p>
+        <p className="mt-1 text-xs text-ink-500">Meta revisa el nombre visible; mientras tanto el número ya puede usarse.</p>
       </details>
 
       <details className="mt-2 rounded-xl border border-ink-800 p-3" open={!!current && current.code_verification_status !== "VERIFIED"}>
@@ -121,13 +121,13 @@ export function WhatsAppSetup() {
           <Input value={pin} onChange={(e) => setPin(e.target.value)} className="w-40 py-2" inputMode="numeric" type="password" placeholder="PIN de 6 números" aria-label="PIN" autoComplete="new-password" />
           <Button className="py-2" disabled={!!busy || pin.replace(/\D/g, "").length !== 6} onClick={async () => { if (await run("register", { pin }, "Número registrado en WhatsApp ✓")) setPin(""); }}>Registrar</Button>
         </div>
-        <p className="mt-1 text-xs text-ink-500">El PIN es la verificación en dos pasos del número: elegilo vos y guardalo; SoyTuTaxi no lo guarda.</p>
+        <p className="mt-1 text-xs text-ink-500">El PIN es la verificación en dos pasos del número: elegilo vos y guardalo; la plataforma no lo guarda.</p>
       </details>
 
       <details className="mt-2 rounded-xl border border-ink-800 p-3" open={!!current && (!ourHook || !calling)}>
-        <summary className="cursor-pointer font-medium text-white">3 · Conectar con SoyTuTaxi</summary>
+        <summary className="cursor-pointer font-medium text-white">3 · Conectar con la plataforma</summary>
         <div className="mt-2 flex flex-wrap gap-2">
-          <Button className="py-2" disabled={!!busy || !current} onClick={() => run("webhook", {}, "Los mensajes y llamadas de este número ahora llegan a SoyTuTaxi ✓")}>Recibir mensajes y llamadas</Button>
+          <Button className="py-2" disabled={!!busy || !current} onClick={() => run("webhook", {}, "Los mensajes y llamadas de este número ahora llegan a la plataforma ✓")}>Recibir mensajes y llamadas</Button>
           <Button variant="outline" className="py-2" disabled={!!busy || !current} onClick={() => run("calling", { enable: true }, "Llamadas de WhatsApp activadas ✓")}>Activar llamadas</Button>
           <Button variant="outline" className="py-2" disabled={!!busy || !waba} onClick={() => run("templates", {}, "Plantillas enviadas a Meta para aprobación.")}>Crear plantillas</Button>
         </div>
