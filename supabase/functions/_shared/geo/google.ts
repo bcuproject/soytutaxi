@@ -35,7 +35,7 @@ export function isPrecise(q: string, top: Any): boolean {
   const isPoi = types.some((t) => POI_TYPES.includes(t));
   if (/\d/.test(q) && !/\by\b|\besquina\b|\s&\s/i.test(q)) {
     if (!hasDoor && !isPoi) return false;
-    const want = (q.match(/\b(\d{1,5})\b/) ?? [])[1];
+    const want = doorOf(q);
     const got = comps.find((c) => (c.types ?? []).includes("street_number"))?.long_name;
     if (hasDoor && want && got && !String(got).split(/\D+/).includes(want) && !isPoi) return false;
     return true;
@@ -45,10 +45,15 @@ export function isPrecise(q: string, top: Any): boolean {
   return isPoi || hasDoor;
 }
 
-/** The house number in what was said ("Gorriti 3944, Palermo" → "3944"), or null. */
+/** The house number in what was said ("Gorriti 3944, Palermo" → "3944"), or null. Argentine addresses put the
+ *  number after the street, and some streets have a number in their name: "Av. 9 de Julio 1000" → "1000",
+ *  "25 de Mayo 300" → "300". Floor and flat ("piso 4 depto B") and postcodes are not the door. */
 export function doorOf(q: string): string | null {
   if (/\by\b|\besquina\b|\s&\s/i.test(q)) return null;
-  return (String(q).match(/\b(\d{1,5})\b/) ?? [])[1] ?? null;
+  const s = String(q).split(/\b(?:piso|p\.|dpto\.?|depto\.?|departamento|timbre|torre|unidad|of\.|oficina|apto\.?|pb)\b/i)[0]
+    .replace(/\b[A-Z]\d{4}[A-Z]{0,3}\b/g, " ");
+  const nums = [...s.matchAll(/\b(\d{1,5})\b(?!\s+de\s)/gi)].map((m) => m[1]);
+  return nums.length ? nums[nums.length - 1] : null;
 }
 
 /** Does Google's address carry that exact house number? ("Gorriti 3944, C1172 CABA" has 3944; "Gorriti 3914" doesn't.) */

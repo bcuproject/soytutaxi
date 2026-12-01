@@ -348,7 +348,7 @@ function isPrecise(q, top) {
   const isPoi = types.some((t) => POI_TYPES.includes(t));
   if (/\d/.test(q) && !/\by\b|\besquina\b|\s&\s/i.test(q)) {
     if (!hasDoor2 && !isPoi) return false;
-    const want = (q.match(/\b(\d{1,5})\b/) ?? [])[1];
+    const want = doorOf(q);
     const got = comps.find((c) => (c.types ?? []).includes("street_number"))?.long_name;
     if (hasDoor2 && want && got && !String(got).split(/\D+/).includes(want) && !isPoi) return false;
     return true;
@@ -359,7 +359,9 @@ function isPrecise(q, top) {
 }
 function doorOf(q) {
   if (/\by\b|\besquina\b|\s&\s/i.test(q)) return null;
-  return (String(q).match(/\b(\d{1,5})\b/) ?? [])[1] ?? null;
+  const s = String(q).split(/\b(?:piso|p\.|dpto\.?|depto\.?|departamento|timbre|torre|unidad|of\.|oficina|apto\.?|pb)\b/i)[0].replace(/\b[A-Z]\d{4}[A-Z]{0,3}\b/g, " ");
+  const nums = [...s.matchAll(/\b(\d{1,5})\b(?!\s+de\s)/gi)].map((m) => m[1]);
+  return nums.length ? nums[nums.length - 1] : null;
 }
 function hasDoor(addr, door) {
   return new RegExp(`(^|[^\\d])${door}([^\\d]|$)`).test(String(addr ?? "").replace(/\b[A-Z]\d{4}[A-Z]{0,3}\b/g, " "));

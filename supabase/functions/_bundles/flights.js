@@ -169,6 +169,24 @@ function parseFlightAs(body, wantDate) {
     return { ...n, airport: f?.arrival?.iata ?? "", date: localDate(f?.arrival?.scheduled) || f?.flight_date || "" };
   }).filter((x) => !!x && (!wantDate || x.date === wantDate));
 }
+function parseDepartureAs(body, airport, wantDate) {
+  for (const f of body?.data ?? []) {
+    if (String(f?.departure?.iata ?? "").toUpperCase() !== airport.toUpperCase()) continue;
+    if (wantDate && localDate(f?.departure?.scheduled) !== wantDate) continue;
+    const n = normaliseAs(f, "dep");
+    if (!n) continue;
+    return {
+      number: n.number,
+      airline: n.airline,
+      scheduled: n.scheduled,
+      estimated: n.estimated,
+      destination: f?.arrival?.iata ?? null,
+      destinationCity: String(f?.arrival?.airport ?? ""),
+      terminal: n.terminal
+    };
+  }
+  return null;
+}
 function aviationStack(cfg, fetchImpl = fetch, now = () => Date.now()) {
   let scheme = "https";
   async function get(path, params) {
@@ -202,6 +220,16 @@ function aviationStack(cfg, fetchImpl = fetch, now = () => Date.now()) {
         return parseFlightAs(await get("flights", { flight_iata: code, flight_date: date, limit: "10" }), date);
       } catch {
         return [];
+      }
+    },
+    async departure(number, airport, date) {
+      const code = number.toUpperCase().replace(/\s+/g, "");
+      const hit = parseDepartureAs(await get("flights", { flight_iata: code, limit: "10" }), airport, date);
+      if (hit) return hit;
+      try {
+        return parseDepartureAs(await get("flights", { flight_iata: code, flight_date: date, limit: "10" }), airport, date);
+      } catch {
+        return null;
       }
     }
   };

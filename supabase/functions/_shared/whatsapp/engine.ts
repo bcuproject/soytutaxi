@@ -39,6 +39,8 @@ export interface Draft {
   date?: string;
   dateOptions?: string[];
   time?: string;
+  /** The flight's take-off time the passenger gave (to suggest a pickup time). */
+  flightDeparts?: string;
   flight?: string;
   passengers?: number;
   largeBags?: number;
@@ -621,6 +623,7 @@ class Turn {
     if (e.dateOptions) { this.draft.dateOptions = e.dateOptions; changed = true; }
     set("date", e.date);
     set("time", e.time);
+    if (e.flightDeparts) { this.draft.flightDeparts = e.flightDeparts; changed = true; }
     set("flight", e.flight);
     set("passengers", e.passengers);
     set("largeBags", e.largeBags);
@@ -767,6 +770,14 @@ class Turn {
         return;
       case "time":
         this.step = "time";
+        if (d.direction === "to_airport" && d.flightDeparts) {
+          // They told us when the flight leaves: suggest leaving 3 h before for Ezeiza, 2 h for Aeroparque.
+          const [h, m] = d.flightDeparts.split(":").map(Number);
+          const back = d.airport === "AEP" ? 120 : 180, mins = ((h * 60 + m - back) % 1440 + 1440) % 1440;
+          const sug = `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`;
+          this.textOut(this.t("askTimeFlight", { departs: d.flightDeparts, suggest: sug, hours: String(back / 60) }));
+          return;
+        }
         this.textOut(this.t(d.direction === "to_airport" ? "askTimeTo" : "askTimeFrom"));
         return;
       case "flight":

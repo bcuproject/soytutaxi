@@ -1082,7 +1082,7 @@ function isPrecise(q, top) {
   const isPoi = types.some((t) => POI_TYPES.includes(t));
   if (/\d/.test(q) && !/\by\b|\besquina\b|\s&\s/i.test(q)) {
     if (!hasDoor2 && !isPoi) return false;
-    const want = (q.match(/\b(\d{1,5})\b/) ?? [])[1];
+    const want = doorOf(q);
     const got = comps.find((c) => (c.types ?? []).includes("street_number"))?.long_name;
     if (hasDoor2 && want && got && !String(got).split(/\D+/).includes(want) && !isPoi) return false;
     return true;
@@ -1093,7 +1093,9 @@ function isPrecise(q, top) {
 }
 function doorOf(q) {
   if (/\by\b|\besquina\b|\s&\s/i.test(q)) return null;
-  return (String(q).match(/\b(\d{1,5})\b/) ?? [])[1] ?? null;
+  const s = String(q).split(/\b(?:piso|p\.|dpto\.?|depto\.?|departamento|timbre|torre|unidad|of\.|oficina|apto\.?|pb)\b/i)[0].replace(/\b[A-Z]\d{4}[A-Z]{0,3}\b/g, " ");
+  const nums = [...s.matchAll(/\b(\d{1,5})\b(?!\s+de\s)/gi)].map((m) => m[1]);
+  return nums.length ? nums[nums.length - 1] : null;
 }
 function hasDoor(addr, door) {
   return new RegExp(`(^|[^\\d])${door}([^\\d]|$)`).test(String(addr ?? "").replace(/\b[A-Z]\d{4}[A-Z]{0,3}\b/g, " "));
@@ -2835,6 +2837,7 @@ var es = {
   askDateWhich: "\xBFQu\xE9 fecha quisiste decir?",
   askTimeFrom: "\xBFA qu\xE9 hora *aterriza* tu vuelo? (hora programada, ej. *14:30*)",
   askTimeTo: "\xBFA qu\xE9 hora te buscamos? (ej. *06:15*)",
+  askTimeFlight: "Tu vuelo sale a las *{departs}*: te conviene salir unas {hours} h antes. \xBFA qu\xE9 hora te buscamos? (ej. *{suggest}*)",
   askFlight: "\xBFCu\xE1l es el n\xFAmero de vuelo? (ej. *AR1303*). Lo seguimos y ajustamos la b\xFAsqueda si se demora.",
   askPassengers: "\xBFCu\xE1ntos pasajeros?",
   paxButton: "Pasajeros",
@@ -3036,6 +3039,7 @@ Or tap a button (or type *1* book \xB7 *2* my booking \xB7 *3* talk to a person)
   askDateWhich: "Which date did you mean?",
   askTimeFrom: "What time does your flight *land*? (scheduled, e.g. *2:30pm*)",
   askTimeTo: "What time should we pick you up? (e.g. *6:15am*)",
+  askTimeFlight: "Your flight leaves at *{departs}*: best to leave about {hours} h before. What time should we pick you up? (e.g. *{suggest}*)",
   askFlight: "What's your flight number? (e.g. *AR1303*). We track it and adjust pickup if it's late.",
   askPassengers: "How many passengers?",
   paxButton: "Passengers",
@@ -3236,6 +3240,24 @@ var MONTHS = {
   dec: 12,
   december: 12
 };
+var WEEKDAYS = {
+  domingo: 0,
+  sunday: 0,
+  lunes: 1,
+  monday: 1,
+  martes: 2,
+  tuesday: 2,
+  miercoles: 3,
+  wednesday: 3,
+  jueves: 4,
+  jueve: 4,
+  thursday: 4,
+  viernes: 5,
+  vierne: 5,
+  friday: 5,
+  sabado: 6,
+  saturday: 6
+};
 var iso = (y, m, d) => `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 function withYear(today, m, d) {
   const y = Number(today.slice(0, 4));
@@ -3247,7 +3269,13 @@ function parseDate(text, today, locale) {
   const t = strip(text);
   if (/\bpasado manana\b|\bday after tomorrow\b/.test(t)) return { date: addDaysLocal(today, 2) };
   if (/\bmanana\b|\btomorrow\b|\btmrw\b/.test(t)) return { date: addDaysLocal(today, 1) };
-  if (/\bhoy\b|\btoday\b|\btonight\b|\besta noche\b/.test(t)) return { date: today };
+  if (/\b(hoy|oy|ahora|aora|ya mismo|today|tonight|now|asap)\b|\besta noche\b/.test(t)) return { date: today };
+  const wd = /\b(lunes|martes|miercoles|jueves?|viernes?|sabado|domingo|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/.exec(t);
+  if (wd) {
+    const n = WEEKDAYS[wd[1]];
+    const now = (/* @__PURE__ */ new Date(`${today}T12:00:00Z`)).getUTCDay();
+    return { date: addDaysLocal(today, (n - now + 7) % 7 || 7) };
+  }
   let m = /\b(20\d{2})-(\d{1,2})-(\d{1,2})\b/.exec(t);
   if (m) {
     const d = iso(+m[1], +m[2], +m[3]);
@@ -3350,17 +3378,30 @@ function clockWords(t) {
     return `a las ${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
   });
 }
+var CORRECTION = /\b(?:perd[oó]n|me equivoqu[eé]|en realidad|corrijo|correcci[oó]n|bah|mejor dicho)\b/i;
 function parsePlace(text) {
+  const parts = text.split(CORRECTION);
+  for (let i = parts.length - 1; i > 0; i--) {
+    const p = parsePlaceOnce(parts.slice(i).join(" "));
+    if (p) return p;
+  }
+  return parsePlaceOnce(text);
+}
+function parsePlaceOnce(text) {
   const stop = String.raw`(?=\s*(?:[.,;!?]|$|\s(?:en|de|del|para|por|somos|y|con|a las|que|mañana|manana|hoy|el|la|hasta|hacia|desde|al|a)\b))`;
   let m = new RegExp(String.raw`\b((?:hotel|hostel|apart(?:\s*hotel)?|edificio)\s+[\p{L}\d'&-]+(?:\s+[\p{L}\d'&-]+){0,4}?)` + stop, "iu").exec(text);
-  if (m) return m[1].replace(/\s+/g, " ").trim().replace(/\b\p{L}/gu, (c) => c.toUpperCase()).slice(0, 120);
+  if (m) return m[1].replace(/\s+/g, " ").trim().replace(/(?<![\p{L}\p{N}'])\p{L}/gu, (c) => c.toUpperCase()).slice(0, 120);
   m = /\b(?:[Hh]asta|[Hh]acia|[Aa]|[Ee]n|[Pp]ara|[Dd]esde|[Pp]or)\s+(?:la\s+|el\s+)?(?:([Aa]v\.?|[Aa]venida|[Cc]alle|[Pp]asaje)\s+([\p{L}.']+(?:\s+[\p{L}.']+){0,3}?)|((?:\p{Lu}[\p{L}.']+)(?:\s+\p{Lu}[\p{L}.']+){0,3}))\s+(?:al\s+|n(?:ro|°|º|umero)?\.?\s*)?(\d{2,5})\b(?![:.]\d|\s*(?:hs|h|horas|am|pm|a\.m|p\.m)\b)/u.exec(text);
   if (m) {
     const kind = (m[1] ?? "").toLowerCase();
-    const name = (m[2] ?? m[3]).replace(/\b\p{L}/gu, (c) => c.toUpperCase());
+    const name = (m[2] ?? m[3]).replace(/(?<![\p{L}\p{N}'])\p{L}/gu, (c) => c.toUpperCase());
     if (!/^(EZE|AEP|AR|LA|Las|La|El|Ezeiza|Aeroparque)$/i.test(name) && !/^(aeropuerto|vuelo)\b/i.test(name)) {
       return `${kind.startsWith("av") ? "Av. " : ""}${name} ${m[4]}`.trim().slice(0, 120);
     }
+  }
+  m = /\b(?:de|del|en|desde|hasta|hacia|por|a)\s+((?:[a-záéíóúñü.']{2,}\s+){0,3}?[a-záéíóúñü.']{3,})\s+(?:al\s+)?(\d{3,5})\b(?![:.]\d|\s*(?:hs|h|horas|am|pm)\b)/iu.exec(text);
+  if (m && !/^(las|los|el|la|un|una|vuelo|buelo|aeropuerto|ezeiza|aeroparque|terminal)\b/i.test(m[1])) {
+    return `${m[1].replace(/(?<![\p{L}\p{N}'])\p{L}/gu, (c) => c.toUpperCase())} ${m[2]}`.slice(0, 120);
   }
   return null;
 }
@@ -3372,14 +3413,59 @@ function fmt2(h, min, ampm) {
   return `${String(h).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
 }
 var NOT_AIRLINES = /* @__PURE__ */ new Set(["AT", "TO", "ON", "IN", "BY", "ME", "MY", "US", "WE", "AL", "EL", "DE", "EN", "UN", "SI", "NO", "OR", "AS", "IS", "IT", "OF", "UP", "SO", "AM", "PM", "HS", "YO", "MI", "SE", "LO", "TE", "ES", "ID"]);
+var KNOWN_AIRLINES = /* @__PURE__ */ new Set([
+  "AR",
+  "LA",
+  "JJ",
+  "FO",
+  "WJ",
+  "JA",
+  "H2",
+  "G3",
+  "AD",
+  "O6",
+  "2Z",
+  "4M",
+  "XL",
+  "LP",
+  "AA",
+  "UA",
+  "DL",
+  "IB",
+  "UX",
+  "AF",
+  "KL",
+  "LH",
+  "BA",
+  "AZ",
+  "EK",
+  "QR",
+  "TK",
+  "AM",
+  "AV",
+  "CM",
+  "ZP",
+  "OB",
+  "ET",
+  "LX",
+  "TP",
+  "EY",
+  "DT",
+  "PZ",
+  "Z8",
+  "JR",
+  "5U"
+]);
 function parseFlight2(text, asked = false) {
   const up = spokenFlight(text, asked).toUpperCase();
+  const said = asked || /\b(vuelo|buelo|flight|vuelos|flights)\b/.test(strip(text));
+  const ok = (code) => !NOT_AIRLINES.has(code) && (said || KNOWN_AIRLINES.has(code));
   for (const x of up.matchAll(/\b([A-Z][A-Z0-9]|[0-9][A-Z])([A-Z]?)(\d{1,4})([A-Z]?)\b/g)) {
     const f = normalizeFlight(x[0]);
-    if (FLIGHT_RE.test(f) && !NOT_AIRLINES.has(x[1])) return f;
+    if (FLIGHT_RE.test(f) && ok(x[1])) return f;
   }
   for (const x of up.matchAll(/\b([A-Z][A-Z0-9]|[0-9][A-Z])[\s-]+(\d{1,4})((?:[\s-]+\d{1,4})*)([A-Z]?)\b/g)) {
-    if (NOT_AIRLINES.has(x[1])) continue;
+    if (!ok(x[1])) continue;
     const digits = x[2] + x[3].replace(/[\s-]/g, "");
     if (digits.length < 2) continue;
     if (digits.length > 4) return null;
@@ -3575,14 +3661,16 @@ function spokenFlight(text, asked = false) {
 }
 function parseAirport(text) {
   const t = strip(text);
-  if (/\b(eze|ezeiza|ministro pistarini)\b/.test(t)) return "EZE";
-  if (/\b(aep|aeroparque|jorge newbery|newbery)\b/.test(t)) return "AEP";
+  if (/\b(eze|ezeiza|ezeisa|ezeyza|esesa|eseiza|ministro pistarini)\b/.test(t)) return "EZE";
+  if (/\b(aep|aeroparque|aeroparqe|aeroparke|jorge newbery|newbery)\b/.test(t)) return "AEP";
   return null;
 }
 function parseDirection(text) {
   const t = strip(text);
   if (/\b(llego|llegamos|llega|aterrizo|aterrizamos|aterriza|arrive|arriving|arrival|landing|land at|i land|we land)\b/.test(t)) return "from_airport";
-  if (/\b(al aeropuerto|hacia el aeropuerto|hasta el aeropuerto|a ezeiza|a aeroparque|para ezeiza|para aeroparque|hasta ezeiza|hasta aeroparque|hacia ezeiza|hacia aeroparque|to the airport|to eze|to aep|to ezeiza|to aeroparque|mi vuelo sale|el vuelo sale|vuelo sale|sale mi vuelo|sale el vuelo|tomo el vuelo|tengo que tomar un vuelo|my flight leaves|flight leaves|catch (a|my) flight|departure|departing|salgo|me voy)\b/.test(t)) return "to_airport";
+  if (/\b(al aeropuerto|hacia el aeropuerto|hasta el aeropuerto|a ezeiza|a aeroparque|al aeroparque|para ezeiza|para aeroparque|hasta ezeiza|hasta aeroparque|hacia ezeiza|hacia aeroparque|to the airport|to eze|to aep|to ezeiza|to aeroparque|mi vuelo sale|el vuelo sale|vuelo sale|el buelo sale|sale mi vuelo|sale el vuelo|tomo el vuelo|tengo que tomar un vuelo|my flight leaves|flight leaves|catch (a|my) flight|departure|departing)\b/.test(t)) return "to_airport";
+  if (/\b(a|al|para|para el|hasta|hasta el|hacia|hacia el)\s+(ezeiza|ezeisa|ezeyza|eseiza|esesa|aeroparque|aeroparqe|aeroparke|aep|eze)\b/.test(t) && !/\b(desde|de)\s+(el\s+)?(ezeiza|ezeisa|aeroparque|aeropuerto)\b/.test(t)) return "to_airport";
+  if (/\b(salgo|me voy|voy al|voy a)\b/.test(t) && parseAirport(text) && !/\b(desde|de) (ezeiza|aeroparque|el aeropuerto)\b/.test(t)) return "to_airport";
   if (/\b(desde el aeropuerto|del aeropuerto|desde ezeiza|desde aeroparque|de ezeiza|de aeroparque|from the airport|from eze|from aep|from ezeiza|from aeroparque|llego|aterrizo|aterriza|arrive|arriving|arrival|landing|land at|pick me up at (the )?airport|recoger en)\b/.test(t)) return "from_airport";
   return null;
 }
@@ -3598,7 +3686,8 @@ function parseZone(text, zones) {
   const t = strip(text);
   const active = zones.filter((z) => z.active);
   const pairs = active.flatMap((z) => [...ZONE_ALIASES[z.code] ?? [], strip(z.name)].map((a) => [a, z.code])).sort((a, b) => b[0].length - a[0].length);
-  for (const [alias, code] of pairs) if (new RegExp(`\\b${alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(t)) return code;
+  const text2 = t.replace(/\b(retiro|retiramos|retirame|retirenme)\s+(en|de|del|por|a)\b/g, " ");
+  for (const [alias, code] of pairs) if (new RegExp(`\\b${alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(text2)) return code;
   return null;
 }
 function parseCount(text, kind) {
@@ -3644,7 +3733,13 @@ function extractAll(text, zones, today, locale) {
   const d = parseDate(text, today, locale);
   if (d?.date) e.date = d.date;
   else if (d?.options) e.dateOptions = d.options;
-  const tm = parseTime(text.replace(/\b\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b/g, " "));
+  const noDates = text.replace(/\b\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b/g, " ");
+  const dep = /\b(?:(?:mi|el|my|the)\s+)?(?:vuelo|buelo|flight)\s+(?:sale|despega|parte|leaves|departs|takes off)\b[^.;!?]*|\b(?:sale|despega)\s+(?:mi|el)\s+(?:vuelo|buelo)\b[^.;!?]*/i.exec(noDates);
+  if (dep) {
+    const d2 = parseTime(dep[0]);
+    if (d2) e.flightDeparts = d2;
+  }
+  const tm = parseTime(dep ? noDates.replace(dep[0], " ") : noDates);
   if (tm && !/^\s*\d{1,2}\s*$/.test(text)) e.time = tm;
   const f = parseFlight2(text);
   if (f) e.flight = f;
@@ -4237,6 +4332,10 @@ ${lines.join("\n\n")}`);
     }
     set("date", e.date);
     set("time", e.time);
+    if (e.flightDeparts) {
+      this.draft.flightDeparts = e.flightDeparts;
+      changed = true;
+    }
     set("flight", e.flight);
     set("passengers", e.passengers);
     set("largeBags", e.largeBags);
@@ -4445,6 +4544,13 @@ ${this.t("dateHint")}`,
         return;
       case "time":
         this.step = "time";
+        if (d.direction === "to_airport" && d.flightDeparts) {
+          const [h, m] = d.flightDeparts.split(":").map(Number);
+          const back = d.airport === "AEP" ? 120 : 180, mins = ((h * 60 + m - back) % 1440 + 1440) % 1440;
+          const sug = `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`;
+          this.textOut(this.t("askTimeFlight", { departs: d.flightDeparts, suggest: sug, hours: String(back / 60) }));
+          return;
+        }
         this.textOut(this.t(d.direction === "to_airport" ? "askTimeTo" : "askTimeFrom"));
         return;
       case "flight":

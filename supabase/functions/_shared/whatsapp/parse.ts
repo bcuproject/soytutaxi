@@ -19,6 +19,8 @@ export interface Extracted {
   carryOn?: number;
   language?: Locale;
   wantsStaff?: boolean;
+  /** "el vuelo sale a las 10:20": the flight's take-off time, NOT the pickup time (the pickup is earlier). */
+  flightDeparts?: string;
 }
 
 export const strip = (s: string) =>
@@ -29,6 +31,11 @@ const MONTHS: Record<string, number> = {
   abr: 4, abril: 4, apr: 4, april: 4, may: 5, mayo: 5, jun: 6, junio: 6, june: 6, jul: 7, julio: 7, july: 7,
   ago: 8, agosto: 8, aug: 8, august: 8, sep: 9, sept: 9, septiembre: 9, setiembre: 9, september: 9,
   oct: 10, octubre: 10, october: 10, nov: 11, noviembre: 11, november: 11, dic: 12, diciembre: 12, dec: 12, december: 12,
+};
+
+const WEEKDAYS: Record<string, number> = {
+  domingo: 0, sunday: 0, lunes: 1, monday: 1, martes: 2, tuesday: 2, miercoles: 3, wednesday: 3,
+  jueves: 4, jueve: 4, thursday: 4, viernes: 5, vierne: 5, friday: 5, sabado: 6, saturday: 6,
 };
 
 const iso = (y: number, m: number, d: number) => `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
@@ -46,7 +53,15 @@ export function parseDate(text: string, today: string, locale: Locale): { date?:
   const t = strip(text);
   if (/\bpasado manana\b|\bday after tomorrow\b/.test(t)) return { date: addDaysLocal(today, 2) };
   if (/\bmanana\b|\btomorrow\b|\btmrw\b/.test(t)) return { date: addDaysLocal(today, 1) };
-  if (/\bhoy\b|\btoday\b|\btonight\b|\besta noche\b/.test(t)) return { date: today };
+  // "oy" and "aora" are how "hoy" / "ahora" often get typed.
+  if (/\b(hoy|oy|ahora|aora|ya mismo|today|tonight|now|asap)\b|\besta noche\b/.test(t)) return { date: today };
+  // "el viernes", "el sabado", "vierne", "this friday": the next one (a week ahead if it's that day today).
+  const wd = /\b(lunes|martes|miercoles|jueves?|viernes?|sabado|domingo|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/.exec(t);
+  if (wd) {
+    const n = WEEKDAYS[wd[1]];
+    const now = new Date(`${today}T12:00:00Z`).getUTCDay();
+    return { date: addDaysLocal(today, ((n - now + 7) % 7) || 7) };
+  }
 
   let m = /\b(20\d{2})-(\d{1,2})-(\d{1,2})\b/.exec(t);
   if (m) {
@@ -118,19 +133,37 @@ function clockWords(t: string): string {
 
 /** A hotel or a street and number in a free sentence ("…que me lleven hasta el hotel familiar Gorriti. Somos dos…",
  *  "…hasta Honduras 5600 en Palermo"). As the passenger said it, for the map to check; null if there is none. */
+/** Words people use to correct themselves: the address after the last one wins ("Córdoba 1200… perdón, Córdoba 1280"). */
+const CORRECTION = /\b(?:perd[oó]n|me equivoqu[eé]|en realidad|corrijo|correcci[oó]n|bah|mejor dicho)\b/i;
+
 export function parsePlace(text: string): string | null {
+  const parts = text.split(CORRECTION);
+  for (let i = parts.length - 1; i > 0; i--) {
+    const p = parsePlaceOnce(parts.slice(i).join(" "));
+    if (p) return p;
+  }
+  return parsePlaceOnce(text);
+}
+
+function parsePlaceOnce(text: string): string | null {
   const stop = String.raw`(?=\s*(?:[.,;!?]|$|\s(?:en|de|del|para|por|somos|y|con|a las|que|mañana|manana|hoy|el|la|hasta|hacia|desde|al|a)\b))`;
   let m = new RegExp(String.raw`\b((?:hotel|hostel|apart(?:\s*hotel)?|edificio)\s+[\p{L}\d'&-]+(?:\s+[\p{L}\d'&-]+){0,4}?)` + stop, "iu").exec(text);
-  if (m) return m[1].replace(/\s+/g, " ").trim().replace(/\b\p{L}/gu, (c) => c.toUpperCase()).slice(0, 120);
+  if (m) return m[1].replace(/\s+/g, " ").trim().replace(/(?<![\p{L}\p{N}'])\p{L}/gu, (c) => c.toUpperCase()).slice(0, 120);
   // "hasta Honduras 5600", "hasta la calle Gorriti al 4300", "a la avenida Santa Fe al 3200", "en Av. Callao 1234".
   // After "calle"/"avenida" the name may be lower case (voice transcripts); "al 4300" is how Argentines say the block.
   m = /\b(?:[Hh]asta|[Hh]acia|[Aa]|[Ee]n|[Pp]ara|[Dd]esde|[Pp]or)\s+(?:la\s+|el\s+)?(?:([Aa]v\.?|[Aa]venida|[Cc]alle|[Pp]asaje)\s+([\p{L}.']+(?:\s+[\p{L}.']+){0,3}?)|((?:\p{Lu}[\p{L}.']+)(?:\s+\p{Lu}[\p{L}.']+){0,3}))\s+(?:al\s+|n(?:ro|°|º|umero)?\.?\s*)?(\d{2,5})\b(?![:.]\d|\s*(?:hs|h|horas|am|pm|a\.m|p\.m)\b)/u.exec(text);
   if (m) {
     const kind = (m[1] ?? "").toLowerCase();
-    const name = (m[2] ?? m[3]).replace(/\b\p{L}/gu, (c) => c.toUpperCase());
+    const name = (m[2] ?? m[3]).replace(/(?<![\p{L}\p{N}'])\p{L}/gu, (c) => c.toUpperCase());
     if (!/^(EZE|AEP|AR|LA|Las|La|El|Ezeiza|Aeroparque)$/i.test(name) && !/^(aeropuerto|vuelo)\b/i.test(name)) {
       return `${kind.startsWith("av") ? "Av. " : ""}${name} ${m[4]}`.trim().slice(0, 120);
     }
+  }
+  // Typed in lower case on WhatsApp: "salgo de corrientes 1659", "me buscas en san martin 850" (3+ digits, so
+  // "somos 4" or "a las 21" never count).
+  m = /\b(?:de|del|en|desde|hasta|hacia|por|a)\s+((?:[a-záéíóúñü.']{2,}\s+){0,3}?[a-záéíóúñü.']{3,})\s+(?:al\s+)?(\d{3,5})\b(?![:.]\d|\s*(?:hs|h|horas|am|pm)\b)/iu.exec(text);
+  if (m && !/^(las|los|el|la|un|una|vuelo|buelo|aeropuerto|ezeiza|aeroparque|terminal)\b/i.test(m[1])) {
+    return `${m[1].replace(/(?<![\p{L}\p{N}'])\p{L}/gu, (c) => c.toUpperCase())} ${m[2]}`.slice(0, 120);
   }
   return null;
 }
@@ -146,18 +179,26 @@ function fmt(h: number, min: number, ampm?: string): string | null {
 // Two-letter words that look like airline codes when followed by a number ("at 6", "a las 9").
 const NOT_AIRLINES = new Set(["AT", "TO", "ON", "IN", "BY", "ME", "MY", "US", "WE", "AL", "EL", "DE", "EN", "UN", "SI", "NO", "OR", "AS", "IS", "IT", "OF", "UP", "SO", "AM", "PM", "HS", "YO", "MI", "SE", "LO", "TE", "ES", "ID"]);
 
+// Airlines flying to Buenos Aires, for flight numbers typed without the word "vuelo".
+const KNOWN_AIRLINES = new Set(["AR", "LA", "JJ", "FO", "WJ", "JA", "H2", "G3", "AD", "O6", "2Z", "4M", "XL", "LP", "AA", "UA", "DL",
+  "IB", "UX", "AF", "KL", "LH", "BA", "AZ", "EK", "QR", "TK", "AM", "AV", "CM", "ZP", "OB", "ET", "LX", "TP", "EY", "DT", "PZ", "Z8", "JR", "5U"]);
+
 /** `asked`: the passenger is answering "what's your flight number?", so spelled letters count without "vuelo". */
 export function parseFlight(text: string, asked = false): string | null {
   const up = spokenFlight(text, asked).toUpperCase();
+  // Without the word "vuelo"/"flight" (and not answering that question), only a known airline's code counts:
+  // "av santa fe 3253" is an address, not flight FE3253.
+  const said = asked || /\b(vuelo|buelo|flight|vuelos|flights)\b/.test(strip(text));
+  const ok = (code: string) => !NOT_AIRLINES.has(code) && (said || KNOWN_AIRLINES.has(code));
   // Joined form: AR1303, LA4521, G31234, AA997A
   for (const x of up.matchAll(/\b([A-Z][A-Z0-9]|[0-9][A-Z])([A-Z]?)(\d{1,4})([A-Z]?)\b/g)) {
     const f = normalizeFlight(x[0]);
-    if (FLIGHT_RE.test(f) && !NOT_AIRLINES.has(x[1])) return f;
+    if (FLIGHT_RE.test(f) && ok(x[1])) return f;
   }
   // Separated form: "AR 1303", "LA-4521", and said in pairs "AR 13 93" (needs ≥ 2 digits to avoid "at 6").
   // More than 4 digits ("AR 131 514") is not a flight: null, so the passenger is asked again (never cut short).
   for (const x of up.matchAll(/\b([A-Z][A-Z0-9]|[0-9][A-Z])[\s-]+(\d{1,4})((?:[\s-]+\d{1,4})*)([A-Z]?)\b/g)) {
-    if (NOT_AIRLINES.has(x[1])) continue;
+    if (!ok(x[1])) continue;
     const digits = x[2] + x[3].replace(/[\s-]/g, "");
     if (digits.length < 2) continue;
     if (digits.length > 4) return null;
@@ -263,8 +304,8 @@ export function spokenFlight(text: string, asked = false): string {
 
 export function parseAirport(text: string): string | null {
   const t = strip(text);
-  if (/\b(eze|ezeiza|ministro pistarini)\b/.test(t)) return "EZE";
-  if (/\b(aep|aeroparque|jorge newbery|newbery)\b/.test(t)) return "AEP";
+  if (/\b(eze|ezeiza|ezeisa|ezeyza|esesa|eseiza|ministro pistarini)\b/.test(t)) return "EZE";
+  if (/\b(aep|aeroparque|aeroparqe|aeroparke|jorge newbery|newbery)\b/.test(t)) return "AEP";
   return null;
 }
 
@@ -272,7 +313,12 @@ export function parseDirection(text: string): Direction | null {
   const t = strip(text);
   // Arrival verbs decide first: "llego a Ezeiza" means FROM the airport even though it contains "a Ezeiza".
   if (/\b(llego|llegamos|llega|aterrizo|aterrizamos|aterriza|arrive|arriving|arrival|landing|land at|i land|we land)\b/.test(t)) return "from_airport";
-  if (/\b(al aeropuerto|hacia el aeropuerto|hasta el aeropuerto|a ezeiza|a aeroparque|para ezeiza|para aeroparque|hasta ezeiza|hasta aeroparque|hacia ezeiza|hacia aeroparque|to the airport|to eze|to aep|to ezeiza|to aeroparque|mi vuelo sale|el vuelo sale|vuelo sale|sale mi vuelo|sale el vuelo|tomo el vuelo|tengo que tomar un vuelo|my flight leaves|flight leaves|catch (a|my) flight|departure|departing|salgo|me voy)\b/.test(t)) return "to_airport";
+  if (/\b(al aeropuerto|hacia el aeropuerto|hasta el aeropuerto|a ezeiza|a aeroparque|al aeroparque|para ezeiza|para aeroparque|hasta ezeiza|hasta aeroparque|hacia ezeiza|hacia aeroparque|to the airport|to eze|to aep|to ezeiza|to aeroparque|mi vuelo sale|el vuelo sale|vuelo sale|el buelo sale|sale mi vuelo|sale el vuelo|tomo el vuelo|tengo que tomar un vuelo|my flight leaves|flight leaves|catch (a|my) flight|departure|departing)\b/.test(t)) return "to_airport";
+  // "me llevás a Ezeisa", "para el aeroparque": going TO an airport, typos included.
+  if (/\b(a|al|para|para el|hasta|hasta el|hacia|hacia el)\s+(ezeiza|ezeisa|ezeyza|eseiza|esesa|aeroparque|aeroparqe|aeroparke|aep|eze)\b/.test(t)
+    && !/\b(desde|de)\s+(el\s+)?(ezeiza|ezeisa|aeroparque|aeropuerto)\b/.test(t)) return "to_airport";
+  // "Salgo de Corrientes 1659" is just leaving home: only "to the airport" when an airport is mentioned.
+  if (/\b(salgo|me voy|voy al|voy a)\b/.test(t) && parseAirport(text) && !/\b(desde|de) (ezeiza|aeroparque|el aeropuerto)\b/.test(t)) return "to_airport";
   if (/\b(desde el aeropuerto|del aeropuerto|desde ezeiza|desde aeroparque|de ezeiza|de aeroparque|from the airport|from eze|from aep|from ezeiza|from aeroparque|llego|aterrizo|aterriza|arrive|arriving|arrival|landing|land at|pick me up at (the )?airport|recoger en)\b/.test(t)) return "from_airport";
   return null;
 }
@@ -292,7 +338,9 @@ export function parseZone(text: string, zones: Zone[]): string | null {
   // Longest alias first so "puerto madero" beats "madero" style collisions.
   const pairs = active.flatMap((z) => [...(ZONE_ALIASES[z.code] ?? []), strip(z.name)].map((a) => [a, z.code] as const))
     .sort((a, b) => b[0].length - a[0].length);
-  for (const [alias, code] of pairs) if (new RegExp(`\\b${alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(t)) return code;
+  // "Retiro en el hotel" / "lo retiro de" is the verb (to pick up), not the Retiro area.
+  const text2 = t.replace(/\b(retiro|retiramos|retirame|retirenme)\s+(en|de|del|por|a)\b/g, " ");
+  for (const [alias, code] of pairs) if (new RegExp(`\\b${alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(text2)) return code;
   return null;
 }
 
@@ -349,7 +397,15 @@ export function extractAll(text: string, zones: Zone[], today: string, locale: L
   const d = parseDate(text, today, locale);
   if (d?.date) e.date = d.date; else if (d?.options) e.dateOptions = d.options;
   // Only read a time if the message is clearly not a date-only answer like "28/11".
-  const tm = parseTime(text.replace(/\b\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b/g, " "));
+  // "El vuelo sale a las 10:20" / "my flight leaves at 10:20" is take-off, not the pickup: read it apart, and the
+  // pickup time only from the rest ("a las seis y media … y el vuelo sale a las diez" → pickup 06:30, take-off 10:00).
+  const noDates = text.replace(/\b\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b/g, " ");
+  const dep = /\b(?:(?:mi|el|my|the)\s+)?(?:vuelo|buelo|flight)\s+(?:sale|despega|parte|leaves|departs|takes off)\b[^.;!?]*|\b(?:sale|despega)\s+(?:mi|el)\s+(?:vuelo|buelo)\b[^.;!?]*/i.exec(noDates);
+  if (dep) {
+    const d = parseTime(dep[0]);
+    if (d) e.flightDeparts = d;
+  }
+  const tm = parseTime(dep ? noDates.replace(dep[0], " ") : noDates);
   if (tm && !/^\s*\d{1,2}\s*$/.test(text)) e.time = tm;
   const f = parseFlight(text); if (f) e.flight = f;
   const place = parsePlace(text); if (place) e.placeText = place;
