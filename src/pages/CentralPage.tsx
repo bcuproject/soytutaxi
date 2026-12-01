@@ -276,6 +276,35 @@ const FISH_ERR: Record<string, string> = {
   forbidden: "Solo un administrador puede cambiar esto.",
 };
 
+/** WhatsApp numbers that get the team alerts: no driver near pickup, flight problems, trips not closed, stalled chats. */
+function StaffAlerts() {
+  const [text, setText] = useState("");
+  const [saved, setSaved] = useState<string[] | null>(null);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  useEffect(() => { backend.alertPhones().then((p) => { setSaved(p); setText(p.join(", ")); }).catch(() => setSaved([])); }, []);
+  async function save(e: { preventDefault(): void }) {
+    e.preventDefault();
+    try {
+      const p = await backend.setAlertPhones(text.split(/[,;\s]+/).filter(Boolean));
+      setSaved(p); setText(p.join(", "));
+      setMsg({ ok: true, text: p.length ? `Listo: ${p.length} número(s) reciben los avisos.` : "Sin números: no se envían avisos." });
+    } catch (err) {
+      const c = (err as CommandError).code;
+      setMsg({ ok: false, text: c === "forbidden" ? "Solo un administrador o despachante puede cambiar esto." : c === "too_many_phones" ? "Máximo 5 números." : (err as Error).message });
+    }
+  }
+  return (
+    <form className="mt-3 flex flex-wrap items-center gap-2 border-t border-ink-800 pt-3" onSubmit={save} data-testid="staff-alerts">
+      <label className="text-xs text-ink-400" htmlFor="alert-phones">Avisos al equipo por WhatsApp</label>
+      <input id="alert-phones" value={text} onChange={(e) => setText(e.target.value)} placeholder="+54911…, +44…"
+        className="w-80 rounded-lg border border-ink-700 bg-ink-950 px-2 py-1 font-mono text-xs text-white" />
+      <Button variant="outline" className="py-1 text-xs" type="submit" disabled={saved === null}>Guardar</Button>
+      <span className="text-[11px] text-ink-400">Sin chofer cerca de la búsqueda, vuelos que no figuran, viajes sin cerrar y chats que quedaron a medias.</span>
+      {msg && <span className={cx("text-xs", msg.ok ? "text-emerald-300" : "text-red-300")}>{msg.text}</span>}
+    </form>
+  );
+}
+
 /** Sofía's voice: the Fish agent with Clara's voice (copied from the BA agent), or the previous LiveKit Sofía. */
 function SofiaEngine() {
   const [st, setSt] = useState<{ fish: { agentId: string; on: boolean } | null; key: boolean } | null>(null);
@@ -344,6 +373,7 @@ function CallsLog({ calls, onBook, callMode, onVoice, onDone, onChat }: {
           <Button variant="outline" className="py-1 text-xs" type="submit" disabled={!voice.trim() || voice.trim() === callMode.voiceId}>Guardar voz</Button>
         </form>
         <SofiaEngine />
+        <StaffAlerts />
       </div>
 
       {pending.length > 0 && (

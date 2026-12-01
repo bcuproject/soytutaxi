@@ -115,7 +115,7 @@ export function makeExtractor(cfg: AiConfig, fetchImpl: typeof fetch = fetch): E
 // customer's own memory (bookings, recent chat, previous calls). It never books, prices or cancels by itself:
 // it returns an action and the engine runs the existing, validated flow for it.
 // ---------------------------------------------------------------------------------------------------------
-export type AssistantAction = "answer" | "book" | "bookings" | "cancel" | "staff";
+export type AssistantAction = "answer" | "book" | "bookings" | "cancel" | "change" | "staff";
 export interface AssistantReply { action: AssistantAction; reply: string; reference?: string | null; language?: "es" | "en" | null }
 export interface AssistantInput {
   text: string;
@@ -145,7 +145,8 @@ Choose ONE action:
 - "book": they want a NEW booking or a price for a new trip (reply: a one-line friendly lead-in, the bot then asks the details).
 - "bookings": they want to see the list of their bookings / status links.
 - "cancel": they want to cancel a specific booking; set "reference" (from CUSTOMER bookings). If unclear which, use "answer" and ask.
-- "staff": they want a person, want to CHANGE a booking (time, address, passengers…), complain, or need something you can't do.
+- "change": they want to CHANGE an existing booking (day, time, address, passengers, bags, flight); set "reference" if clear (from CUSTOMER bookings), else null; reply: a one-line lead-in, the bot then does the change.
+- "staff": they want a person, complain, or need something you can't do.
 ${i.awaiting !== "none" ? `The customer is in the middle of a booking; the bot is waiting for: ${i.awaiting}. Just answer their question ("answer"); the bot will repeat its question.\n` : ""}
 Return ONLY JSON: {"action": "...", "reply": "...", "reference": null, "language": "es"|"en"}
 
@@ -155,7 +156,7 @@ CUSTOMER: ${JSON.stringify(i.customer)}`;
 
 export function makeAssistant(cfg: AiConfig, fetchImpl: typeof fetch = fetch): Assistant {
   const { provider, base, model, headers } = aiRoute(cfg);
-  const ACTIONS: AssistantAction[] = ["answer", "book", "bookings", "cancel", "staff"];
+  const ACTIONS: AssistantAction[] = ["answer", "book", "bookings", "cancel", "change", "staff"];
   return {
     async reply(input) {
       const ctrl = new AbortController();

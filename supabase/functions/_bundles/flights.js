@@ -294,8 +294,8 @@ async function myFlights(db2, provider2, jobs, now) {
   }
   return out;
 }
-async function trackFlights(db2, provider2, targets, apply, now) {
-  const out = { checked: 0, proposed: 0, review: 0, failed: 0 };
+async function trackFlights(db2, provider2, targets, apply, now, notFound) {
+  const out = { checked: 0, proposed: 0, review: 0, failed: 0, notFound: 0, error: null };
   if (!provider2) return out;
   const groups = /* @__PURE__ */ new Map();
   for (const t of targets) {
@@ -310,11 +310,20 @@ async function trackFlights(db2, provider2, targets, apply, now) {
       const r = await cached(db2, `flight:${flight}:${date}`, now, Math.max(60, (list[0].interval_minutes - 1) * 60), () => provider2.flight(flight, date));
       if (r.stale) {
         out.failed++;
+        out.error ??= (r.error ?? "provider_unavailable").slice(0, 200);
         continue;
       }
       legs = r.value;
-    } catch {
+    } catch (e) {
       out.failed++;
+      out.error ??= String(e?.message ?? e).slice(0, 200);
+      continue;
+    }
+    if (!legs.length && notFound) {
+      for (const t of list) {
+        await notFound(t.booking_id);
+        out.notFound++;
+      }
       continue;
     }
     for (const t of list) {
@@ -393,8 +402,11 @@ Deno.serve(async (req) => {
       });
       if (e) throw new Error(e.message);
       return data;
-    }, /* @__PURE__ */ new Date());
-    if (r.checked || r.failed) console.log(JSON.stringify({ fn: "flights", track: r }));
+    }, /* @__PURE__ */ new Date(), async (id) => {
+      const { error: e } = await db.rpc("flight_tracking_not_found", { p_booking: id });
+      if (e) throw new Error(e.message);
+    });
+    if (r.checked || r.failed || r.notFound) console.log(JSON.stringify({ fn: "flights", track: r }));
     return json(200, r);
   }
   if (req.method !== "GET") return json(405, { error: { code: "method_not_allowed" } });

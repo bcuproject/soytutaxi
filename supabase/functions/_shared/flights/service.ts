@@ -83,8 +83,9 @@ export interface TrackApply {
  * One pass of flight tracking (pg_cron every 5 min). Each flight instance is fetched once for all its bookings,
  * honouring the policy interval; provider failures keep the agreed pickup and just leave flight_checked_at stale.
  */
-export async function trackFlights(db: FlightCacheDb, provider: FlightProvider | null, targets: TrackTarget[], apply: TrackApply, now: Date) {
-  const out = { checked: 0, proposed: 0, review: 0, failed: 0 };
+export async function trackFlights(db: FlightCacheDb, provider: FlightProvider | null, targets: TrackTarget[], apply: TrackApply, now: Date,
+  notFound?: (bookingId: string) => Promise<void>) {
+  const out = { checked: 0, proposed: 0, review: 0, failed: 0, notFound: 0, error: null as string | null };
   if (!provider) return out;
   const groups = new Map<string, TrackTarget[]>();
   for (const t of targets) {
@@ -97,9 +98,11 @@ export async function trackFlights(db: FlightCacheDb, provider: FlightProvider |
     let legs: FlightInfo[];
     try {
       const r = await cached(db, `flight:${flight}:${date}`, now, Math.max(60, (list[0].interval_minutes - 1) * 60), () => provider.flight(flight, date));
-      if (r.stale) { out.failed++; continue; }
+      if (r.stale) { out.failed++; out.error ??= ((r as { error?: string }).error ?? "provider_unavailable").slice(0, 200); continue; }
       legs = r.value as FlightInfo[];
-    } catch { out.failed++; continue; }
+    } catch (e) { out.failed++; out.error ??= String((e as Error)?.message ?? e).slice(0, 200); continue; }
+    // The provider answered but has no such flight that day (e.g. "AR131", a number cut short): flag it for staff.
+    if (!legs.length && notFound) { for (const t of list) { await notFound(t.booking_id); out.notFound++; } continue; }
     for (const t of list) {
       const toUs = legs.filter((l) => l.airport === t.airport);
       const leg = toUs[0] ?? legs[legs.length - 1];

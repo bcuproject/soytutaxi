@@ -68,8 +68,11 @@ Deno.serve(async (req) => {
         p_arrival_airport: airport, p_ambiguous: ambiguous });
       if (e) throw new Error(e.message);
       return data as { outcome: string };
-    }, new Date());
-    if (r.checked || r.failed) console.log(JSON.stringify({ fn: "flights", track: r }));
+    }, new Date(), async (id) => {
+      const { error: e } = await db.rpc("flight_tracking_not_found", { p_booking: id });
+      if (e) throw new Error(e.message);
+    });
+    if (r.checked || r.failed || r.notFound) console.log(JSON.stringify({ fn: "flights", track: r }));
     return json(200, r);
   }
   if (req.method !== "GET") return json(405, { error: { code: "method_not_allowed" } });

@@ -50,7 +50,7 @@ export async function handleDriverLine(msg: InboundMessage, deps: DriverLineDeps
     try {
       const r = await deps.respond(st.driverId, offer[1], offer[2] === "a");
       if (r.outcome === "accepted") {
-        return [{ type: "cta", text: `✅ ¡El viaje ${r.reference ?? ""} es tuyo!\n\nThe trip is yours!`, button: "Abrir la app", url: app }];
+        return [{ type: "text", text: `✅ ¡El viaje ${r.reference ?? ""} es tuyo! Lo ves en la app de choferes.\n\nThe trip is yours! It's in the drivers' app.` }];
       }
       return [text(r.outcome === "declined" ? "Listo, rechazaste la oferta. / Offer declined."
         : r.outcome === "expired" ? "⌛ Esa oferta ya venció. / That offer has expired."

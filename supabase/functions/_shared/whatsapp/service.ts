@@ -7,9 +7,9 @@ import type { Assistant, Extractor } from "./ai.ts";
 import type { CustomerContext } from "./facts.ts";
 import type { Geocoder } from "../geo/google.ts";
 import { handleDriverLine, type DriverLineState } from "./driverLine.ts";
-import { handleMessage, type BookingSummary, type CurrentTrip, type ConversationState, type Draft, type Step } from "./engine.ts";
+import { handleMessage, type BookingSummary, type ChangeOutcome, type ChangeSeed, type CurrentTrip, type ConversationState, type Draft, type Step } from "./engine.ts";
 import { previewOf, type CallApi, type InboundMessage, type Outbound, type ParsedWebhook, type Sender, type StatusUpdate } from "./meta.ts";
-import { composeNotification, type NotificationContext, type TemplateMap } from "./notify.ts";
+import { composeNotification, composeTextJob, type NotificationContext, type TemplateMap } from "./notify.ts";
 import { VOICE_ASSISTANT, voiceToken, type VoiceBot, type VoiceCall } from "./voice.ts";
 
 export interface ConversationRow {
@@ -37,6 +37,9 @@ export interface WaDb {
   bookingsForPhone(operatorId: string, phone: string): Promise<BookingSummary[]>;
   driverRespond(driverId: string, offerId: string, accept: boolean): Promise<{ outcome: string; reference?: string }>;
   passengerCancel?(operatorId: string, phone: string, reference: string, confirm: boolean, via: "whatsapp" | "voice"): Promise<CancelTerms & { cancelled?: boolean }>;
+  /** A booking of this phone as the bot needs it to change it; null if not theirs or not active. */
+  bookingForChange?(operatorId: string, phone: string, reference: string): Promise<ChangeSeed | null>;
+  passengerChange?(operatorId: string, phone: string, reference: string, quoteId: string, sessionHash: string, confirm: boolean, via: "whatsapp" | "voice"): Promise<ChangeOutcome>;
   rate?(operatorId: string, phone: string, bookingId: string, score: number, comment: string | null): Promise<{ score: number }>;
   arrival?(operatorId: string, phone: string, bookingId: string, status: string, door: string | null): Promise<{ status: string; door: string | null }>;
   currentTrip?(operatorId: string, phone: string): Promise<CurrentTrip | null>;
@@ -47,6 +50,8 @@ export interface WaDb {
   notificationContext(kind: string, payload: Record<string, unknown>): Promise<NotificationContext | null>;
   driverLineEvent?(operatorId: string, waId: string, event: "location" | "start" | "end" | "message", lat?: number, lng?: number, name?: string): Promise<DriverLineState>;
   driverLineSeen?(operatorId: string, waId: string): Promise<string | null>;
+  /** When this number last wrote to the passenger line (its 24 h window), for staff alerts and nudges. */
+  lastInbound?(operatorId: string, waId: string): Promise<string | null>;
   callIncoming(operatorId: string, callId: string, waId: string, name: string | null, sdp: string): Promise<string | null>;
   callTerminated(callId: string, status: string, duration: number | null, error: string | null): Promise<void>;
   callGet(id: string): Promise<CallRow | null>;
@@ -219,6 +224,8 @@ async function handleOne(msg: InboundMessage, cfg: OperatorConfig, deps: Service
       bookingsForPhone: (phone) => deps.db.bookingsForPhone(cfg.operatorId, phone),
       driverRespond: (d, o, a) => deps.db.driverRespond(d, o, a),
       cancelBooking: deps.db.passengerCancel ? (phone, ref, ok) => deps.db.passengerCancel!(cfg.operatorId, phone, ref, ok, "whatsapp") : undefined,
+      bookingForChange: deps.db.bookingForChange ? (phone, ref) => deps.db.bookingForChange!(cfg.operatorId, phone, ref) : undefined,
+      changeBooking: deps.db.passengerChange ? (phone, ref, q, h, ok) => deps.db.passengerChange!(cfg.operatorId, phone, ref, q, h, ok, "whatsapp") : undefined,
       rate: deps.db.rate ? (phone, id, n, c) => deps.db.rate!(cfg.operatorId, phone, id, n, c) : undefined,
       arrival: deps.db.arrival ? (phone, id, st, door) => deps.db.arrival!(cfg.operatorId, phone, id, st, door) : undefined,
       currentTrip: deps.db.currentTrip ? (phone) => deps.db.currentTrip!(cfg.operatorId, phone) : undefined,
@@ -276,6 +283,18 @@ export async function processOutbox(deps: ServiceDeps, limit = 20): Promise<{ se
   let sent = 0, skipped = 0, failed = 0;
   for (const job of jobs) {
     try {
+      if (job.kind === "notify.staff.alert" || job.kind === "notify.passenger.nudge") {
+        const last = deps.db.lastInbound ? await deps.db.lastInbound(cfg.operatorId, String(job.payload.phone ?? "")).catch(() => null) : null;
+        const c = composeTextJob(job.kind, job.payload, last, { now, templates: deps.templates ?? {} });
+        if (!c.send) { await deps.db.outboxFinish(job.id, true, c.reason, false); skipped++; continue; }
+        const conv = await deps.db.openConversationForNotify(cfg.operatorId, c.to);
+        const r = conv ? await sendAndRecord(deps, conv, c.to, c.message) : await deps.sender.send(c.to, c.message);
+        if (r.error) {
+          const permanent = /^4\d\d /.test(r.error) && !/^429 /.test(r.error);
+          await deps.db.outboxFinish(job.id, false, r.error, permanent); failed++;
+        } else { await deps.db.outboxFinish(job.id, true, null, false); sent++; }
+        continue;
+      }
       const ctx = await deps.db.notificationContext(job.kind, job.payload);
       // Driver notifications go out from the driver line only (kept separate from the passengers' number):
       // buttons while its 24 h window is open (the driver wrote to it), else its approved template.
