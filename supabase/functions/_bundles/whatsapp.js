@@ -1289,6 +1289,15 @@ function liveKitVoiceBot(cfg, fetchImpl = fetch) {
     }
   };
 }
+var TRIP_TALK = /aeropuerto|ezeiza|aeroparque|reserv|traslado|vuelo|aterriz|\bairport\b|\bbook|\bflight\b|\btaxi\b/i;
+function hangUpFollowUp(call, transcript, lang) {
+  if (call.bookingId || call.wantsCallback || call.transferRequested) return null;
+  const lines = transcript.split("\n").map((l) => l.trim()).filter(Boolean);
+  const caller = lines.filter((l) => /^(Cliente|Caller):/i.test(l));
+  if (caller.length < 3 || !TRIP_TALK.test(lines.join(" "))) return null;
+  const first2 = (call.name ?? "").trim().split(/\s+/)[0] ?? "";
+  return lang === "en" ? `Hi${first2 ? " " + first2 : ""}! Your call with Sof\xEDa ended before we finished your booking. Shall we finish it here? Reply to this message and we'll carry on where we left off.` : `\xA1Hola${first2 ? " " + first2 : ""}! Se cort\xF3 la llamada con Sof\xEDa antes de terminar tu reserva. \xBFLa terminamos por ac\xE1? Respond\xE9 este mensaje y seguimos donde quedamos.`;
+}
 var PAY_ES = {
   prepaid: ["pago online con link", "online payment link"],
   pay_on_pickup_cash: ["efectivo al chofer", "cash to the driver"],
@@ -1356,8 +1365,13 @@ async function voiceTool(deps2, input) {
       } };
     }
     case "transcript": {
-      await deps2.saveTranscript?.(callId, str(args.transcript, 8e3));
-      return { status: 200, body: { ok: true } };
+      const transcript = str(args.transcript, 8e3);
+      await deps2.saveTranscript?.(callId, transcript);
+      const said = transcript.split("\n").filter((l) => /^Cliente:/.test(l)).join(" ");
+      const english = (said.match(/\b(the|please|thanks|thank you|want|need|from|to the|I'm|my)\b/gi) ?? []).length > (said.match(/\b(quiero|por favor|gracias|desde|para|necesito|el|la|mi)\b/gi) ?? []).length;
+      const text = deps2.followUp ? hangUpFollowUp(call, transcript, lang === "en" || english ? "en" : "es-AR") : null;
+      const followUp = text ? await deps2.followUp(call, text).catch(() => "not_sent") : null;
+      return { status: 200, body: { ok: true, ...followUp ? { followUp } : {} } };
     }
     case "quote": {
       const direction = args.direction === "from_airport" || args.direction === "to_airport" ? args.direction : null;
@@ -1855,6 +1869,53 @@ function fishArgs(action, raw) {
       return {};
   }
 }
+var KEYTERMS = [
+  "Ezeiza",
+  "Aeroparque",
+  "Jorge Newbery",
+  "Aerol\xEDneas Argentinas",
+  "LATAM",
+  "Flybondi",
+  "JetSMART",
+  "Palermo",
+  "Recoleta",
+  "Microcentro",
+  "Retiro",
+  "Puerto Madero",
+  "Belgrano",
+  "Tigre",
+  "San Telmo",
+  "Caballito",
+  "Almagro",
+  "Villa Crespo",
+  "Boedo",
+  "Balvanera",
+  "Colegiales",
+  "Chacarita",
+  "N\xFA\xF1ez",
+  "Saavedra",
+  "Villa Urquiza",
+  "Villa Devoto",
+  "Flores",
+  "Barracas",
+  "La Boca",
+  "Monserrat",
+  "San Nicol\xE1s",
+  "Vicente L\xF3pez",
+  "Olivos",
+  "San Isidro",
+  "Mart\xEDnez",
+  "valijas",
+  "equipaje de mano"
+];
+function mergeKeyterms(current) {
+  const out = [];
+  for (const t of [...Array.isArray(current) ? current : [], ...KEYTERMS]) {
+    const s = String(t ?? "").trim();
+    if (s && s.length <= 100 && !/[,;]/.test(s) && !out.some((x) => x.toLowerCase() === s.toLowerCase())) out.push(s);
+  }
+  return out.slice(0, 50);
+}
 function clean(v) {
   if (Array.isArray(v)) return v.map(clean);
   if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).filter(([, x]) => x !== null && x !== void 0).map(([k, x]) => [k, clean(x)]));
@@ -1933,6 +1994,9 @@ async function setupFishAgent(opts) {
     const mine = mineRaw?.config ?? mineRaw;
     if (mine?.asr) config.asr = mine.asr;
     if (mine?.prompt && typeof mine.prompt.first_message_interruptible === "boolean") config.prompt.first_message_interruptible = mine.prompt.first_message_interruptible;
+  }
+  config.asr = { ...config.asr ?? {}, keyterms: mergeKeyterms(config.asr?.keyterms) };
+  if (agentId) {
     await api("PATCH", `/v1/agent/agents/${agentId}/config`, config);
   } else {
     const a = await api("POST", "/v1/agent/agents", { name: AGENT_NAME, description: "SoyTuTaxi WhatsApp calls (Sof\xEDa). Voice copied from the BA agent.", config });
@@ -2069,6 +2133,13 @@ var TEMPLATES = [
     category: "UTILITY",
     body: "\xA1Gracias por viajar con nosotros! \xBFC\xF3mo estuvo tu viaje {{1}}? Pod\xE9s calificarlo desde el link de tu reserva.",
     example: ["STT-AB12CD"]
+  },
+  {
+    kind: "notify.passenger.call_followup",
+    name: "stt_call_followup",
+    category: "UTILITY",
+    body: "Hola {{1}}, tu llamada con nosotros se cort\xF3 antes de terminar la reserva. Respond\xE9 este mensaje y la terminamos por ac\xE1.",
+    example: ["Estefan\xEDa"]
   },
   {
     kind: "notify.passenger.refund",
@@ -5484,7 +5555,10 @@ var waDb = {
       endedAt: data.ended_at,
       conversationId: data.conversation_id,
       botRoom: data.bot_room ?? null,
-      channel: data.channel === "web" ? "web" : "whatsapp"
+      channel: data.channel === "web" ? "web" : "whatsapp",
+      bookingId: data.booking_id ?? null,
+      wantsCallback: !!data.wants_callback,
+      transferRequested: !!data.transfer_requested_at
     } : null;
   },
   callNote: async (id, note, callback) => {
@@ -5715,6 +5789,21 @@ Deno.serve(async (req) => {
         if (!configured() || !call.conversationId) return false;
         const sent = await sendAndRecord(deps, call.conversationId, call.waId, m);
         return !sent.error;
+      },
+      // Hang-up follow-up: a normal message first; Meta refuses it outside the 24 h window (website callers who
+      // never wrote to us), then the approved "call follow-up" template if it's set up. Logged either way.
+      async followUp(call, text) {
+        if (!configured() || !call.conversationId) return "not_sent";
+        const plain = await sendAndRecord(deps, call.conversationId, call.waId, { type: "text", text });
+        let how = plain.error ? "not_sent" : "sent";
+        const tpl = RT.templates["notify.passenger.call_followup"];
+        if (how === "not_sent" && tpl) {
+          const first2 = (call.name ?? "").trim().split(/\s+/)[0] || "\u{1F44B}";
+          const t = await sendAndRecord(deps, call.conversationId, call.waId, { type: "template", name: tpl.name, language: tpl.language, params: [first2] });
+          if (!t.error) how = "template";
+        }
+        log({ level: how === "not_sent" ? "warn" : "info", where: "call-followup", channel: call.channel, how });
+        return how;
       }
     }, body2 ?? {});
     if (r.status >= 400) log({ level: "warn", voiceTool: r.status, action: body2?.action, via: fish ? "fish" : "livekit" });

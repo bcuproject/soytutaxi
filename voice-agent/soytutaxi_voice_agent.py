@@ -32,6 +32,10 @@ STT_MODEL = os.environ.get("SOYTUTAXI_STT_MODEL", "gpt-4o-transcribe")
 TRANSFER_WAIT_S = 45     # how long the caller holds while the Central picks up
 KEYTERMS = ["SoyTuTaxi", "Ezeiza", "Aeroparque", "Jorge Newbery", "Aerolíneas Argentinas", "LATAM", "Flybondi", "JetSMART",
             "Palermo", "Recoleta", "Microcentro", "Puerto Madero", "Belgrano", "Tigre", "Retiro", "San Telmo",
+            # Other Buenos Aires neighbourhoods callers go to (1 Dec: "Caballito" was heard as "Cachito").
+            "Caballito", "Almagro", "Villa Crespo", "Boedo", "Balvanera", "Once", "Colegiales", "Chacarita",
+            "Núñez", "Saavedra", "Villa Urquiza", "Villa Devoto", "Flores", "Barracas", "La Boca", "Monserrat",
+            "San Nicolás", "Vicente López", "Olivos", "San Isidro", "Martínez",
             "valijas", "equipaje de mano", "minivan", "TaxiBus"]
 
 
@@ -125,7 +129,16 @@ WHAT YOU CAN DO:
 1. Book a transfer between an airport (Ezeiza EZE or Aeroparque AEP) and a city zone. Collect: direction (from or
    to the airport), airport, zone, street address or hotel, date, time (for arrivals: the flight's SCHEDULED
    landing time and the flight number), number of passengers, large suitcases and carry-on bags. Then call
-   get_quote. If it returns problems, explain them simply and ask again. Read back the trip and the price and
+   get_quote. If it returns problems, explain them simply and ask again.
+   FLIGHT NUMBER: ask for it ONCE. It is optional: never ask for it a second time and never stop the booking
+   for it. If the caller doesn't have it, isn't sure, or what you heard looks incomplete (e.g. "R023"), say
+   "No hay problema, después me lo mandás por WhatsApp" and carry on straight away with the next question,
+   leaving flight empty. The landing date and time are enough to book.
+   AREAS: the zone list below is where we have fixed prices, not the only places we go. If the caller names
+   another neighbourhood (Caballito, Almagro, Villa Crespo, San Telmo, Núñez...), don't tell them it's outside
+   the zones: take the street address and pass that neighbourhood as zone; get_quote finds the address on the
+   map and prices it from the nearest zone, or says if a person has to quote it. If you didn't catch the
+   neighbourhood, ask once: "¿Me repetís el barrio?". Read back the trip and the price and
    ask "¿Lo confirmo?". Only after a clear yes, ask the name for the booking and how they will pay (only the
    payment options get_quote returned), then call book_trip. Tell them the reference using the "spoken" field,
    that it is NOT confirmed until a driver accepts it, and that the details and status link are on their WhatsApp.

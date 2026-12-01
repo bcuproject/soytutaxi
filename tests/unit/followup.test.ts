@@ -1,0 +1,79 @@
+import { describe, expect, it } from "vitest";
+import { demoOperatorConfig } from "@shared/domain/fixtures.ts";
+import { MemoryStore } from "@shared/api/memoryStore.ts";
+import { hangUpFollowUp, voiceTool, voiceToken, type VoiceCall } from "@shared/whatsapp/voice.ts";
+import { KEYTERMS, mergeKeyterms } from "@shared/whatsapp/fishAgent.ts";
+
+// The call of 1 Dec 01:59: a website caller booking Ezeiza → Caballito hung up just before Sofía finished.
+const ESTEFANIA = [
+  "Sofía: ¡Hola! Traslados al aeropuerto, soy Sofía. ¿En qué te ayudo? You can also speak English.",
+  "Cliente: Hola, Sofía, quiero pedir, eh, reservar un taxi.",
+  "Sofía: Perfecto, ¿desde dónde te gustaría que te pase a buscar el taxi?",
+  "Cliente: Desde el aeropuerto.",
+  "Sofía: ¿Llegás a Ezeiza o a Aeroparque?",
+  "Cliente: A Ezeiza.",
+  "Cliente: A Caballito.",
+  "Cliente: General Martín de Gainza, 1053.",
+  "Cliente: No, no tengo el número de vuelo.",
+].join("\n");
+
+const NOW = new Date("2026-12-01T02:02:40Z");
+const base: VoiceCall = { operatorId: "op", providerCallId: "web-1", phone: "+5491161585109", waId: "5491161585109", name: null,
+  status: "active", handledBy: "bot", endedAt: null, conversationId: "conv-1", botRoom: "stt-web-1", channel: "web" };
+
+describe("hang-up follow-up", () => {
+  it("offers to finish the booking on WhatsApp when a caller leaves mid-booking", () => {
+    const t = hangUpFollowUp(base, ESTEFANIA, "es-AR");
+    expect(t).toMatch(/Se cortó la llamada con Sofía antes de terminar tu reserva/);
+    expect(hangUpFollowUp({ ...base, name: "Nicolas Poc" }, ESTEFANIA, "es-AR")).toMatch(/^¡Hola Nicolas!/);
+    expect(hangUpFollowUp(base, ESTEFANIA, "en")).toMatch(/^Hi! Your call with Sofía ended/);
+  });
+
+  it("nothing when a booking was made, a callback or a person was arranged, or it wasn't a booking call", () => {
+    expect(hangUpFollowUp({ ...base, bookingId: "b1" }, ESTEFANIA, "es-AR")).toBeNull();
+    expect(hangUpFollowUp({ ...base, wantsCallback: true }, ESTEFANIA, "es-AR")).toBeNull();
+    expect(hangUpFollowUp({ ...base, transferRequested: true }, ESTEFANIA, "es-AR")).toBeNull();
+    expect(hangUpFollowUp(base, "Sofía: ¡Hola!\nCliente: Hola.\nCliente: Perdón, número equivocado.", "es-AR")).toBeNull();
+    expect(hangUpFollowUp(base, "Sofía: Hola\nCliente: hola\nCliente: ¿hacen envíos?\nCliente: no, nada, chau", "es-AR")).toBeNull();
+  });
+
+  it("the transcript action saves it, then sends the follow-up (English when the caller spoke English)", async () => {
+    const sent: string[] = [], saved: string[] = [];
+    const run = (transcript: string, call: VoiceCall = base) => voiceTool({
+      cfg: demoOperatorConfig(), store: new MemoryStore(() => NOW), now: NOW, secret: "s", statusTokenSecret: "s", publicAppUrl: "x",
+      call: async () => call, note: async () => {}, sendWhatsApp: async () => true, bookingsForPhone: async () => [],
+      saveTranscript: async (_id, t) => { saved.push(t); },
+      followUp: async (_c, text) => { sent.push(text); return "template"; },
+    }, { callId: "web-1", token: "", action: "transcript", args: { transcript } });
+    const ok = async (transcript: string, call?: VoiceCall) => {
+      const r = await voiceTool({
+        cfg: demoOperatorConfig(), store: new MemoryStore(() => NOW), now: NOW, secret: "s", statusTokenSecret: "s", publicAppUrl: "x",
+        call: async () => call ?? base, note: async () => {}, sendWhatsApp: async () => true, bookingsForPhone: async () => [],
+        saveTranscript: async (_id, t) => { saved.push(t); },
+        followUp: async (_c, text) => { sent.push(text); return "template"; },
+      }, { callId: "web-1", token: await voiceToken("s", "web-1"), action: "transcript", args: { transcript } });
+      return r;
+    };
+    expect((await run(ESTEFANIA)).status).toBe(401);          // still needs the call's token
+    expect((await ok(ESTEFANIA)).body).toEqual({ ok: true, followUp: "template" });
+    expect(saved[0]).toContain("Caballito");
+    expect(sent[0]).toMatch(/^¡Hola!/);
+    const english = "Sofía: Hi!\nCliente: Hi, I want to book a taxi from the airport please.\nCliente: To my hotel in Palermo.\nCliente: Thanks, I need to go.";
+    expect((await ok(english)).body).toEqual({ ok: true, followUp: "template" });
+    expect(sent[1]).toMatch(/^Hi! Your call/);
+    expect((await ok(ESTEFANIA, { ...base, bookingId: "b1" })).body).toEqual({ ok: true });
+    expect(sent).toHaveLength(2);
+  });
+});
+
+describe("Sofía's hearing words", () => {
+  it("keeps what was tuned on the agent first, adds the neighbourhoods, no duplicates, at most 50", () => {
+    const m = mergeKeyterms(["Gainza", "caballito", "bad, word", "Av. Corrientes"]);
+    expect(m.slice(0, 3)).toEqual(["Gainza", "caballito", "Av. Corrientes"]);
+    expect(m).toContain("Villa Crespo");
+    expect(m.filter((x) => x.toLowerCase() === "caballito")).toHaveLength(1);
+    expect(mergeKeyterms(Array.from({ length: 60 }, (_, i) => `Calle ${i}`))).toHaveLength(50);
+    expect(KEYTERMS.length).toBeLessThanOrEqual(50);
+    expect(KEYTERMS.every((k) => !/[,;]/.test(k))).toBe(true);
+  });
+});

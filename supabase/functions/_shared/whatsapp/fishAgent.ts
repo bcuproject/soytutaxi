@@ -102,6 +102,24 @@ export function fishArgs(action: string, raw: Record<string, unknown>): Record<s
   }
 }
 
+/** Words Sofía's listening should expect: airports and the Buenos Aires neighbourhoods callers go to
+ *  (1 Dec: "Caballito" was heard as "Cachito"). Fish takes 50 at most, no commas or semicolons. */
+export const KEYTERMS = ["Ezeiza", "Aeroparque", "Jorge Newbery", "Aerolíneas Argentinas", "LATAM", "Flybondi", "JetSMART",
+  "Palermo", "Recoleta", "Microcentro", "Retiro", "Puerto Madero", "Belgrano", "Tigre", "San Telmo", "Caballito", "Almagro",
+  "Villa Crespo", "Boedo", "Balvanera", "Colegiales", "Chacarita", "Núñez", "Saavedra", "Villa Urquiza", "Villa Devoto",
+  "Flores", "Barracas", "La Boca", "Monserrat", "San Nicolás", "Vicente López", "Olivos", "San Isidro", "Martínez",
+  "valijas", "equipaje de mano"];
+
+/** The words already tuned on the agent first (street names added in the console), then ours; 50 at most. */
+export function mergeKeyterms(current: unknown): string[] {
+  const out: string[] = [];
+  for (const t of [...(Array.isArray(current) ? current : []), ...KEYTERMS]) {
+    const s = String(t ?? "").trim();
+    if (s && s.length <= 100 && !/[,;]/.test(s) && !out.some((x) => x.toLowerCase() === s.toLowerCase())) out.push(s);
+  }
+  return out.slice(0, 50);
+}
+
 /** Drop nulls so a copied section never sends an invalid null to Fish. */
 function clean(v: Any): Any {
   if (Array.isArray(v)) return v.map(clean);
@@ -185,6 +203,10 @@ export async function setupFishAgent(opts: { key: string; toolUrl: string; exist
     const mine = mineRaw?.config ?? mineRaw;
     if (mine?.asr) config.asr = mine.asr;
     if (mine?.prompt && typeof mine.prompt.first_message_interruptible === "boolean") config.prompt.first_message_interruptible = mine.prompt.first_message_interruptible;
+  }
+  // The neighbourhood names on top of what was tuned (never more than Fish's 50).
+  config.asr = { ...(config.asr ?? {}), keyterms: mergeKeyterms(config.asr?.keyterms) };
+  if (agentId) {
     await api("PATCH", `/v1/agent/agents/${agentId}/config`, config);
   } else {
     const a = await api("POST", "/v1/agent/agents", { name: AGENT_NAME, description: "SoyTuTaxi WhatsApp calls (Sofía). Voice copied from the BA agent.", config });

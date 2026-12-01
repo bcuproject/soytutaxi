@@ -105,6 +105,29 @@ export interface VoiceCall {
   botRoom?: string | null;
   /** "web": the call button on a website. The number was typed by the visitor (not verified): new bookings only. */
   channel?: "whatsapp" | "web";
+  /** Booking this call made, a callback asked for, or a transfer to a person (no hang-up follow-up then). */
+  bookingId?: string | null;
+  wantsCallback?: boolean;
+  transferRequested?: boolean;
+}
+
+/** Talk of an airport transfer in a call transcript (Spanish or English). */
+const TRIP_TALK = /aeropuerto|ezeiza|aeroparque|reserv|traslado|vuelo|aterriz|\bairport\b|\bbook|\bflight\b|\btaxi\b/i;
+
+/**
+ * Hang-up follow-up (1 Dec: a caller hung up just before Sofía finished her booking and nobody contacted her).
+ * The text for a WhatsApp to a caller who was booking a trip and left without one; null when none is due:
+ * a booking was made, a callback or a person was arranged, or the call was too short to be a booking attempt.
+ */
+export function hangUpFollowUp(call: VoiceCall, transcript: string, lang: Locale): string | null {
+  if (call.bookingId || call.wantsCallback || call.transferRequested) return null;
+  const lines = transcript.split("\n").map((l) => l.trim()).filter(Boolean);
+  const caller = lines.filter((l) => /^(Cliente|Caller):/i.test(l));
+  if (caller.length < 3 || !TRIP_TALK.test(lines.join(" "))) return null;
+  const first = (call.name ?? "").trim().split(/\s+/)[0] ?? "";
+  return lang === "en"
+    ? `Hi${first ? " " + first : ""}! Your call with Sofía ended before we finished your booking. Shall we finish it here? Reply to this message and we'll carry on where we left off.`
+    : `¡Hola${first ? " " + first : ""}! Se cortó la llamada con Sofía antes de terminar tu reserva. ¿La terminamos por acá? Respondé este mensaje y seguimos donde quedamos.`;
 }
 
 export interface VoiceDeps {
@@ -137,6 +160,8 @@ export interface VoiceDeps {
   transferFailed?(providerCallId: string): Promise<void>;
   /** WhatsApp message to the caller (within the 24 h window the call opened). */
   sendWhatsApp(call: VoiceCall, m: Outbound): Promise<boolean>;
+  /** Hang-up follow-up: a text, or (outside WhatsApp's 24 h window, e.g. website callers) the approved template. */
+  followUp?(call: VoiceCall, text: string): Promise<"sent" | "template" | "not_sent">;
 }
 
 export type VoiceResult = { status: number; body: Record<string, unknown> };
@@ -218,8 +243,16 @@ export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>)
     }
 
     case "transcript": {
-      await deps.saveTranscript?.(callId, str(args.transcript, 8000));
-      return { status: 200, body: { ok: true } };
+      const transcript = str(args.transcript, 8000);
+      await deps.saveTranscript?.(callId, transcript);
+      // The call is over: if the caller was booking and left without a booking, offer to finish it on WhatsApp.
+      // The transcript arrives without a language: the follow-up is in English if the caller spoke English.
+      const said = transcript.split("\n").filter((l) => /^Cliente:/.test(l)).join(" ");
+      const english = (said.match(/\b(the|please|thanks|thank you|want|need|from|to the|I'm|my)\b/gi) ?? []).length
+        > (said.match(/\b(quiero|por favor|gracias|desde|para|necesito|el|la|mi)\b/gi) ?? []).length;
+      const text = deps.followUp ? hangUpFollowUp(call, transcript, lang === "en" || english ? "en" : "es-AR") : null;
+      const followUp = text ? await deps.followUp!(call, text).catch(() => "not_sent" as const) : null;
+      return { status: 200, body: { ok: true, ...(followUp ? { followUp } : {}) } };
     }
 
     case "quote": {
