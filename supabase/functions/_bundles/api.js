@@ -609,6 +609,7 @@ async function quoteWithPlace(input, cfg, opts, geo2, zoneName, keepZone = false
   }
   return { result, found, zoneChangedTo, outsideZones };
 }
+var inCaba = (g) => !!g && /\bC\d{4}[A-Z]{0,3}\b|aut[oó]noma de buenos aires|\bCABA\b/i.test(g.label) && !/provincia de buenos aires/i.test(g.label);
 var NAMES_A_PLACE = /\b(buenos aires|caba|capital federal|ciudad autonoma|provincia|argentina|tigre|olivos|vicente lopez|san isidro|martinez|acassuso|beccar|florida|munro|sarandi|avellaneda|lanus|quilmes|banfield|lomas de zamora|adrogue|ezeiza|moron|haedo|ramos mejia|san justo|castelar|ituzaingo|hurlingham|caseros|san martin|villa ballester|pilar|nordelta|escobar|la plata|bernal|wilde|temperley|burzaco|canning|monte grande)\b/;
 async function quoteCity(input, cfg, opts, geo2, confirmed = false) {
   if (!geo2) return { result: computeQuote(input, cfg, opts), found: null, dropoffFound: null, zoneChangedTo: null, outsideZones: false };
@@ -617,8 +618,14 @@ async function quoteCity(input, cfg, opts, geo2, confirmed = false) {
     if (q.length < 3) return null;
     const find = (x) => geo2.find(x).catch(() => null);
     if (NAMES_A_PLACE.test(q.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""))) return find(q);
-    const caba = await find(`${q}, Ciudad Aut\xF3noma de Buenos Aires`);
-    return caba ?? find(`${q}, Buenos Aires`);
+    const caba = `, Ciudad Aut\xF3noma de Buenos Aires`;
+    const first = await find(`${q}${caba}`);
+    if (inCaba(first)) return first;
+    if (!/^(av\.?|avda\.?|avenida|calle|pasaje|pje\.?|bv\.?|boulevard|bulevar|diagonal|diag\.?)\s/i.test(q)) {
+      const avenida = await find(`Avenida ${q}${caba}`);
+      if (inCaba(avenida)) return avenida;
+    }
+    return first ?? find(`${q}, Buenos Aires`);
   };
   const given = (p) => p && typeof p.lat === "number" && typeof p.lng === "number" ? { label: String(p.text ?? ""), lat: p.lat, lng: p.lng } : null;
   const ga = given(input.place), gb = given(input.dropoff);

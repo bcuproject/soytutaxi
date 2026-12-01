@@ -5,7 +5,7 @@ import { previewOf } from "@shared/whatsapp/meta.ts";
 import { demoOperatorConfig } from "@shared/domain/fixtures.ts";
 import { extractAll, parseCityTrip, strip } from "@shared/whatsapp/parse.ts";
 import { cityFare, computeQuote } from "@shared/domain/quote.ts";
-import { quoteCity } from "@shared/geo/google.ts";
+import { inCaba, quoteCity } from "@shared/geo/google.ts";
 
 const PLACES: Record<string, { label: string; lat: number; lng: number }> = {
   "corrientes 1659": { label: "Av. Corrientes 1659, CABA", lat: -34.6045, lng: -58.3915 },
@@ -314,7 +314,8 @@ describe("city addresses are searched in CABA first (1 Dec 10:08: Córdoba 1280 
   const google = { async find(q: string) {
     asked.push(q);
     const t = strip(q);
-    if (t.startsWith("cordoba 1280, ciudad autonoma")) return { label: "Av. Córdoba 1280, C1055 CABA", lat: -34.5990, lng: -58.3858 };
+    // As Google answered live: only "Avenida Córdoba 1280, CABA" is the city one; "Córdoba 1280, CABA" is Sarandí.
+    if (t.startsWith("avenida cordoba 1280, ciudad autonoma")) return { label: "Av. Córdoba 1280, C1055AAP Cdad. Autónoma de Buenos Aires", lat: -34.5990, lng: -58.3858 };
     if (t.startsWith("cordoba 1280")) return { label: "Córdoba 1280, B1872BPQ Sarandí, Provincia de Buenos Aires", lat: -34.6800, lng: -58.3400 };
     if (t.startsWith("teatro colon")) return { label: "Teatro Colón, Cerrito 628, C1010 CABA", lat: -34.6012, lng: -58.3833 };
     if (t.startsWith("mitre 500, avellaneda")) return { label: "Av. Mitre 500, Avellaneda", lat: -34.6620, lng: -58.3650 };
@@ -326,7 +327,7 @@ describe("city addresses are searched in CABA first (1 Dec 10:08: Córdoba 1280 
 
   it("'Córdoba 1280' is Av. Córdoba 1280 in CABA, priced at the minimum", async () => {
     const p = await trip("Córdoba 1280", "Teatro Colón");
-    expect(p.found?.label).toContain("CABA");
+    expect(p.found?.label).toContain("Autónoma");
     expect(p.result.kind).toBe("priced");
     expect((p.result as any).fare.totalMinor).toBe(800);
   });
@@ -335,5 +336,13 @@ describe("city addresses are searched in CABA first (1 Dec 10:08: Córdoba 1280 
     const p = await trip("Mitre 500, Avellaneda", "Teatro Colón");
     expect(p.found?.label).toContain("Avellaneda");
     expect(asked).toContain("Mitre 500, Avellaneda");
+  });
+});
+
+describe("inCaba", () => {
+  it("tells the city's postcodes from the Province's", () => {
+    expect(inCaba({ label: "Av. Córdoba 1280, C1055AAP Cdad. Autónoma de Buenos Aires", lat: 0, lng: 0 })).toBe(true);
+    expect(inCaba({ label: "Córdoba 1280, B1872BPQ Sarandí, Provincia de Buenos Aires", lat: 0, lng: 0 })).toBe(false);
+    expect(inCaba(null)).toBe(false);
   });
 });

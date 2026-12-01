@@ -218,6 +218,10 @@ export async function quoteWithPlace(input: JourneyInput, cfg: OperatorConfig, o
  * can't place (or only at another house number) is reported so the caller can be asked again; without a map
  * key, or if the caller insists, it's a manual quote for the team.
  */
+/** A place in the City of Buenos Aires: its postcode starts with C ("C1055AAP"); the Province's start with B. */
+export const inCaba = (g: GeoPlace | null): g is GeoPlace =>
+  !!g && /\bC\d{4}[A-Z]{0,3}\b|aut[oó]noma de buenos aires|\bCABA\b/i.test(g.label) && !/provincia de buenos aires/i.test(g.label);
+
 /** The passenger named the city, the province or a town, so the address is searched as written. */
 const NAMES_A_PLACE = /\b(buenos aires|caba|capital federal|ciudad autonoma|provincia|argentina|tigre|olivos|vicente lopez|san isidro|martinez|acassuso|beccar|florida|munro|sarandi|avellaneda|lanus|quilmes|banfield|lomas de zamora|adrogue|ezeiza|moron|haedo|ramos mejia|san justo|castelar|ituzaingo|hurlingham|caseros|san martin|villa ballester|pilar|nordelta|escobar|la plata|bernal|wilde|temperley|burzaco|canning|monte grande)\b/;
 
@@ -232,8 +236,17 @@ export async function quoteCity(input: JourneyInput, cfg: OperatorConfig, opts: 
     if (q.length < 3) return null;
     const find = (x: string) => geo.find(x).catch(() => null);
     if (NAMES_A_PLACE.test(q.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""))) return find(q);
-    const caba = await find(`${q}, Ciudad Autónoma de Buenos Aires`);
-    return caba ?? find(`${q}, Buenos Aires`);
+    // Google ignores ", CABA" when a street of that name exists in the Province: "Córdoba 1280, CABA" still gives
+    // Calle Córdoba 1280 in Sarandí, while "Avenida Córdoba 1280, CABA" gives the city one (tested live, 1 Dec).
+    // So a result only counts if it's in the city (postcode C…), then the same as "Avenida …", then the Province.
+    const caba = `, Ciudad Autónoma de Buenos Aires`;
+    const first = await find(`${q}${caba}`);
+    if (inCaba(first)) return first;
+    if (!/^(av\.?|avda\.?|avenida|calle|pasaje|pje\.?|bv\.?|boulevard|bulevar|diagonal|diag\.?)\s/i.test(q)) {
+      const avenida = await find(`Avenida ${q}${caba}`);
+      if (inCaba(avenida)) return avenida;
+    }
+    return first ?? find(`${q}, Buenos Aires`);
   };
   // A point the passenger already gave (a shared location 📍) is used as it is; only typed addresses go to the map.
   const given = (p: JourneyInput["place"] | null | undefined): GeoPlace | null =>
