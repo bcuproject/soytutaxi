@@ -450,7 +450,52 @@ var PLACE_TYPES = [
   "stadium",
   "lodging",
   "shopping_mall",
-  "tourist_attraction"
+  "tourist_attraction",
+  // City trips go to squares, parks, theatres, restaurants… (1 Dec: "Plaza Serrano" wasn't accepted).
+  "park",
+  "plaza",
+  "square",
+  "historical_landmark",
+  "monument",
+  "museum",
+  "art_gallery",
+  "church",
+  "place_of_worship",
+  "performing_arts_theater",
+  "movie_theater",
+  "cultural_center",
+  "restaurant",
+  "bar",
+  "cafe",
+  "night_club",
+  "food",
+  "store",
+  "market",
+  "library",
+  "school",
+  "embassy",
+  "city_hall",
+  "local_government_office",
+  "casino",
+  "zoo",
+  "amusement_park",
+  "gym",
+  "event_venue",
+  "convention_center",
+  "hotel"
+];
+var BROAD_TYPES = [
+  "route",
+  "locality",
+  "sublocality",
+  "sublocality_level_1",
+  "neighborhood",
+  "political",
+  "administrative_area_level_1",
+  "administrative_area_level_2",
+  "country",
+  "postal_code",
+  "colloquial_area"
 ];
 function looksLikePlace(q) {
   const s = q.trim();
@@ -519,7 +564,8 @@ function googleGeocoder(key2, fetchImpl = fetch) {
       const other = list.find((x) => (x.types ?? []).some((t) => PLACE_TYPES.includes(t)));
       return other ? tidy(other, true) : null;
     }
-    const p = list.find((x) => (x.types ?? []).some((t) => PLACE_TYPES.includes(t)));
+    const p = list.find((x) => (x.types ?? []).some((t) => PLACE_TYPES.includes(t))) ?? list.find((x) => (x.types ?? []).length > 0 && !(x.types ?? []).every((t) => BROAD_TYPES.includes(t)));
+    if (!p) console.log(JSON.stringify({ geo: "places_miss", q: q.slice(0, 80), got: list.slice(0, 3).map((x) => ({ name: x.displayName?.text ?? "", types: (x.types ?? []).slice(0, 5) })) }));
     return p ? tidy(p) : null;
   }
   async function geocode(q) {
@@ -534,6 +580,7 @@ function googleGeocoder(key2, fetchImpl = fetch) {
     if (!r?.ok) warn("geocode", String(r?.status ?? "no answer"));
     else if (j?.status && j.status !== "OK" && j.status !== "ZERO_RESULTS") warn("geocode", j.status, j.error_message);
     const top = j?.results?.[0];
+    if (top && !isPrecise(q, top)) console.log(JSON.stringify({ geo: "geocode_imprecise", q: q.slice(0, 80), types: (top.types ?? []).slice(0, 5) }));
     if (!top || !isPrecise(q, top)) return null;
     return { label: placeLabel("", top.formatted_address), lat: top.geometry.location.lat, lng: top.geometry.location.lng };
   }
