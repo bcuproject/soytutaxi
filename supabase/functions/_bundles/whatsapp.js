@@ -1378,9 +1378,17 @@ async function quoteWithPlace(input, cfg, opts, geo, zoneName, keepZone = false)
   }
   return { result, found, zoneChangedTo, outsideZones };
 }
+var NAMES_A_PLACE = /\b(buenos aires|caba|capital federal|ciudad autonoma|provincia|argentina|tigre|olivos|vicente lopez|san isidro|martinez|acassuso|beccar|florida|munro|sarandi|avellaneda|lanus|quilmes|banfield|lomas de zamora|adrogue|ezeiza|moron|haedo|ramos mejia|san justo|castelar|ituzaingo|hurlingham|caseros|san martin|villa ballester|pilar|nordelta|escobar|la plata|bernal|wilde|temperley|burzaco|canning|monte grande)\b/;
 async function quoteCity(input, cfg, opts, geo, confirmed = false) {
   if (!geo) return { result: computeQuote(input, cfg, opts), found: null, dropoffFound: null, zoneChangedTo: null, outsideZones: false };
-  const look = (t) => t.trim().length >= 3 ? geo.find(/buenos aires|caba|argentina/i.test(t) ? t : `${t}, Buenos Aires`).catch(() => null) : Promise.resolve(null);
+  const look = async (t) => {
+    const q = t.trim();
+    if (q.length < 3) return null;
+    const find = (x) => geo.find(x).catch(() => null);
+    if (NAMES_A_PLACE.test(q.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""))) return find(q);
+    const caba = await find(`${q}, Ciudad Aut\xF3noma de Buenos Aires`);
+    return caba ?? find(`${q}, Buenos Aires`);
+  };
   const given = (p) => p && typeof p.lat === "number" && typeof p.lng === "number" ? { label: String(p.text ?? ""), lat: p.lat, lng: p.lng } : null;
   const ga = given(input.place), gb = given(input.dropoff);
   const [a, b] = await Promise.all([ga ?? look(String(input.place?.text ?? "")), gb ?? look(String(input.dropoff?.text ?? ""))]);
@@ -4800,6 +4808,7 @@ ${lines.join("\n\n")}`);
     if (e.direction === "city") {
       delete this.draft.airport;
       delete this.draft.flight;
+      delete this.draft.zoneCode;
     }
     if (e.dateOptions) {
       this.draft.dateOptions = e.dateOptions;
@@ -4881,6 +4890,7 @@ ${lines.join("\n\n")}`);
           if (val === "city") {
             delete this.draft.airport;
             delete this.draft.flight;
+            delete this.draft.zoneCode;
           } else delete this.draft.dropoffText;
           this.draft.direction = val;
           this.clearQuote();
@@ -5273,7 +5283,7 @@ ${this.t("flowHint")}`,
     const placed = await quoteCity({
       direction: "city",
       airport: "",
-      zoneCode: d.zoneCode ?? "",
+      zoneCode: "",
       place: { text: d.placeText, lat: d.lat ?? null, lng: d.lng ?? null },
       dropoff: { text: d.dropoffText, lat: d.dropLat ?? null, lng: d.dropLng ?? null },
       date: d.date,
@@ -5410,7 +5420,7 @@ ${this.t("flowHint")}`,
     const zone = cfg.zones.find((z) => z.code === d.zoneCode)?.name ?? "";
     const typed = d.geoLabel ?? d.placeText ?? "";
     const checked = !!d.geoLabel || d.lat != null;
-    const place = `${typed}${zone && !typed.includes(zone) ? ` (${zone})` : ""} ${checked ? "\u2705" : this.t("unverified")}`;
+    const place = `${typed}${zone && d.direction !== "city" && !typed.includes(zone) ? ` (${zone})` : ""} ${checked ? "\u2705" : this.t("unverified")}`;
     if (d.direction === "city") {
       const to2 = d.dropGeoLabel ?? d.dropoffText ?? "";
       return { from: place, to: `${to2} ${d.dropGeoLabel ? "\u2705" : this.t("unverified")}` };

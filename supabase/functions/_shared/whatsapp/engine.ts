@@ -684,7 +684,7 @@ class Turn {
     if (!city) set("zoneCode", e.zoneCode);
     if (e.placeText && this.step !== "address" && this.step !== "dropoff") set("placeText", e.placeText);
     if (e.dropoffText && this.step !== "dropoff" && e.dropoffText !== this.draft.dropoffText) { set("dropoffText", e.dropoffText); delete this.draft.dropGeoLabel; delete this.draft.dropLat; delete this.draft.dropLng; }
-    if (e.direction === "city") { delete this.draft.airport; delete this.draft.flight; }
+    if (e.direction === "city") { delete this.draft.airport; delete this.draft.flight; delete this.draft.zoneCode; }
     if (e.dateOptions) { this.draft.dateOptions = e.dateOptions; changed = true; }
     set("date", e.date);
     set("time", e.time);
@@ -733,7 +733,7 @@ class Turn {
     switch (kind) {
       case "dir":
         if (val === "from_airport" || val === "to_airport" || val === "city") {
-          if (val === "city") { delete this.draft.airport; delete this.draft.flight; } else delete this.draft.dropoffText;
+          if (val === "city") { delete this.draft.airport; delete this.draft.flight; delete this.draft.zoneCode; } else delete this.draft.dropoffText;
           this.draft.direction = val; this.clearQuote();
         }
         break;
@@ -1037,7 +1037,7 @@ class Turn {
     const geo = this.deps.geocoder ?? null;
     delete d.geoLabel; delete d.dropGeoLabel;
     const placed = await quoteCity({
-      direction: "city", airport: "", zoneCode: d.zoneCode ?? "", place: { text: d.placeText!, lat: d.lat ?? null, lng: d.lng ?? null },
+      direction: "city", airport: "", zoneCode: "", place: { text: d.placeText!, lat: d.lat ?? null, lng: d.lng ?? null },
       dropoff: { text: d.dropoffText!, lat: d.dropLat ?? null, lng: d.dropLng ?? null }, date: d.date!, time: d.time!, passengers: d.passengers!, largeBags: d.largeBags!,
       carryOn: d.carryOn!, vehicleClass: d.vehicleClass ?? null, locale: this.locale,
     }, cfg, { now: this.deps.now }, geo, !!d.geoAsked && !!d.dropGeoAsked);
@@ -1125,7 +1125,8 @@ class Turn {
     const zone = cfg.zones.find((z) => z.code === d.zoneCode)?.name ?? "";
     const typed = d.geoLabel ?? d.placeText ?? "";
     const checked = !!d.geoLabel || d.lat != null;
-    const place = `${typed}${zone && !typed.includes(zone) ? ` (${zone})` : ""} ${checked ? "✅" : this.t("unverified")}`;
+    // City trips show the address as found (the zone is only an airport-fare area, and may be left from an old chat).
+    const place = `${typed}${zone && d.direction !== "city" && !typed.includes(zone) ? ` (${zone})` : ""} ${checked ? "✅" : this.t("unverified")}`;
     if (d.direction === "city") {
       const to = d.dropGeoLabel ?? d.dropoffText ?? "";
       return { from: place, to: `${to} ${d.dropGeoLabel ? "✅" : this.t("unverified")}` };

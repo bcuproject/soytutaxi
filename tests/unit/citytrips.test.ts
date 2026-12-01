@@ -307,3 +307,33 @@ describe("one passenger said in words", () => {
     expect(e).toMatchObject({ direction: "city", placeText: "Córdoba 1280", dropoffText: "Teatro Colón", date: "2026-12-02", time: "14:00", passengers: 1 });
   });
 });
+
+describe("city addresses are searched in CABA first (1 Dec 10:08: Córdoba 1280 went to Sarandí)", () => {
+  // What Google does: "…, Buenos Aires" can land in the Province; "…, Ciudad Autónoma de Buenos Aires" is the city.
+  const asked: string[] = [];
+  const google = { async find(q: string) {
+    asked.push(q);
+    const t = strip(q);
+    if (t.startsWith("cordoba 1280, ciudad autonoma")) return { label: "Av. Córdoba 1280, C1055 CABA", lat: -34.5990, lng: -58.3858 };
+    if (t.startsWith("cordoba 1280")) return { label: "Córdoba 1280, B1872BPQ Sarandí, Provincia de Buenos Aires", lat: -34.6800, lng: -58.3400 };
+    if (t.startsWith("teatro colon")) return { label: "Teatro Colón, Cerrito 628, C1010 CABA", lat: -34.6012, lng: -58.3833 };
+    if (t.startsWith("mitre 500, avellaneda")) return { label: "Av. Mitre 500, Avellaneda", lat: -34.6620, lng: -58.3650 };
+    return null;
+  } };
+  const trip = (from: string, to: string) => quoteCity({ direction: "city", airport: "", zoneCode: "", place: { text: from }, dropoff: { text: to },
+    date: "2026-12-02", time: "14:00", passengers: 1, largeBags: 0, carryOn: 1, vehicleClass: null, locale: "es-AR" } as never,
+    demoOperatorConfig(), { now: new Date("2026-12-01T13:00:00Z") }, google as never, true);
+
+  it("'Córdoba 1280' is Av. Córdoba 1280 in CABA, priced at the minimum", async () => {
+    const p = await trip("Córdoba 1280", "Teatro Colón");
+    expect(p.found?.label).toContain("CABA");
+    expect(p.result.kind).toBe("priced");
+    expect((p.result as any).fare.totalMinor).toBe(800);
+  });
+  it("a town the passenger names is searched as written", async () => {
+    asked.length = 0;
+    const p = await trip("Mitre 500, Avellaneda", "Teatro Colón");
+    expect(p.found?.label).toContain("Avellaneda");
+    expect(asked).toContain("Mitre 500, Avellaneda");
+  });
+});
