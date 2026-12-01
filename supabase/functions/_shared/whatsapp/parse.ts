@@ -462,6 +462,17 @@ function namedPlace(seg: string): string | null {
  */
 export function parseCityTrip(text: string): { from: string; to: string } | null {
   if (parseAirport(text) || /\baeropuerto\b/i.test(strip(text))) return null;
+  // "Vamos de Gorriti 4300 a Recoleta", "de Plaza Italia al Obelisco": the last such pair in the message wins.
+  const plain = text.split(CORRECTION).at(-1)!;
+  // A bare "de … a …" only counts with a house number in the start ("silla de ruedas … pasar al asiento" isn't a trip);
+  // "desde …" or a going verb ("vamos de", "salgo de") is enough on its own. The first such pair is the trip.
+  for (const m of plain.matchAll(/(?:^|[\s,.;:¿¡])((?:vamos|voy|ir|salgo|salimos|quiero ir|vengo|venimos) )?(de|desde|del)\s+([^.,;!?¿]+?)\s+(?:a|al|hasta|hacia)\s+(?!las?\b|eso\b|ese\b|esa\b|partir\b|que\b)([^.;!?¿]+)/gi)) {
+    const fromSeg = m[3].trim(), toSeg = m[4];
+    if (!m[1] && m[2].toLowerCase() !== "desde" && !/\d/.test(fromSeg)) continue;
+    const from = parsePlaceOnce(` en ${fromSeg}`) ?? (/\d/.test(fromSeg) ? null : namedPlace(fromSeg));
+    const to = parsePlaceOnce(` a ${toSeg}`) ?? namedPlace(toSeg);
+    if (from && to && strip(from) !== strip(to) && !/^(manana|hoy|las?|lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b/.test(strip(from))) return { from, to };
+  }
   const parts = text.split(CORRECTION);
   for (let i = parts.length - 1; i >= 0; i--) {
     const seg = parts[i];
@@ -521,9 +532,13 @@ export function extractAll(text: string, zones: Zone[], today: string, locale: L
   const c = parseCount(text, "carry"); if (c !== null) e.carryOn = c;
   // "sin valijas", "sin equipaje", "no luggage": zero (only when no number was given).
   const st = strip(text);
-  const noLuggage = /\b(?:sin (?:equipaje|nada de equipaje)|no (?:luggage|bags)|without (?:luggage|bags))\b/.test(st);
-  if (e.largeBags === undefined && (noLuggage || /\bsin (?:valijas?|maletas?|valija grande)\b/.test(st))) e.largeBags = 0;
-  if (e.carryOn === undefined && (noLuggage || /\b(?:sin|ni) (?:bolsos?|bolsitos?|mochilas?|equipaje de mano)\b/.test(st))) e.carryOn = 0;
+  const NEG = "(?:sin|no (?:llevo|llevamos|tengo|tenemos|traigo|traemos|hay|vamos con|voy con))";
+  const noLuggage = new RegExp(`\\b(?:${NEG} (?:nada de )?equipajes?|no (?:luggage|bags)|without (?:luggage|bags)|no (?:llevamos|llevo|tenemos|tengo) nada)\\b`).test(st);
+  if (e.largeBags === undefined && (noLuggage || new RegExp(`\\b${NEG} (?:valijas?|maletas?|valija grande)\\b`).test(st))) e.largeBags = 0;
+  if (e.carryOn === undefined && (noLuggage || new RegExp(`\\b(?:${NEG}|ni) (?:bolsos?|bolsitos?|mochilas?|equipaje de mano)\\b`).test(st))) e.carryOn = 0;
+  // Only one kind of luggage said ("voy sola con una mochila", "dos valijas grandes"): none of the other kind.
+  if (e.carryOn !== undefined && e.largeBags === undefined && e.carryOn > 0) e.largeBags = 0;
+  if (e.largeBags !== undefined && e.carryOn === undefined && e.largeBags > 0) e.carryOn = 0;
   const lang = detectLanguage(text); if (lang) e.language = lang;
   if (wantsStaff(text)) e.wantsStaff = true;
   Object.assign(e, parseSpecial(text));
