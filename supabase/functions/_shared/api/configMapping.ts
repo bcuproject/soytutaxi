@@ -37,6 +37,8 @@ export function rowsToConfig(op: Row, vc: Row[], ap: Row[], zn: Row[], fr: Row[]
         rank: f.rank, amountMinor: Number(f.amount_minor), taxesMinor: Number(f.taxes_minor), currency: f.currency,
         estDurationMin: f.est_duration_min, effectiveFrom: eff.from, effectiveTo: eff.to, version: f.version,
         active: f.active, isDemo: f.is_demo,
+        perKmMinor: f.per_km_minor == null ? null : Number(f.per_km_minor),
+        minTotalMinor: f.min_total_minor == null ? null : Number(f.min_total_minor),
       };
     }),
     policy: { id: pol.id, version: pol.version, label: pol.label, isDemo: pol.is_demo, config: pol.config },

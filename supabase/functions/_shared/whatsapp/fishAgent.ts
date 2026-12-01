@@ -23,10 +23,11 @@ export const TOOLS: ToolDef[] = [
   { name: "stt_get_quote", action: "quote", timeout: 15,
     description: "Price a SoyTuTaxi airport transfer. Call it once you have all the trip details. Returns the price, the address found on the map, payment options and quoteId.",
     params: {
-      direction: S('"from_airport" (arriving, going into the city) or "to_airport" (catching a flight).', ["from_airport", "to_airport"]),
-      airport: S('"EZE" (Ezeiza) or "AEP" (Aeroparque).', ["EZE", "AEP"]),
-      zone: S("City zone name from the facts list."),
-      address: S("Street and number, or hotel name."),
+      direction: S('"from_airport" (arriving, going into the city), "to_airport" (catching a flight) or "city" (a ride between two addresses in the city, no airport).', ["from_airport", "to_airport", "city"]),
+      airport: S('"EZE" (Ezeiza) or "AEP" (Aeroparque); empty for "city".', ["EZE", "AEP", ""]),
+      zone: S("City zone or neighbourhood the caller named (pickup area for \"city\")."),
+      address: S("Street and number, or hotel/place name. For \"city\": the PICKUP address."),
+      dropoff_address: S('Only for "city": the DROP-OFF address (street and number, or place name); empty otherwise.'),
       date: S("YYYY-MM-DD."),
       time: S("HH:MM 24h. For arrivals, the flight's SCHEDULED landing time; otherwise the pickup time."),
       passengers: S("Number of people, digits only (e.g. \"2\")."),
@@ -35,13 +36,21 @@ export const TOOLS: ToolDef[] = [
       flight: S("Flight number for arrivals, e.g. AR1303; empty otherwise."),
       vehicle: S("Optional vehicle code from otherVehicles of a previous quote; empty otherwise."),
       address_confirmed: S('"true" only if the caller insisted on an address the map did not find; else "false".', ["true", "false"]),
+      asap: S('"true" if they want it now / as soon as possible: the earliest time is used and returned; else "false".', ["true", "false"]),
+      vehicles: S('How many cars they want, digits ("1" normally).'),
+      wheelchair: S('"folding" or "not_folding" if someone uses a wheelchair ("yes" if not said); empty if none.', ["", "folding", "not_folding", "yes"]),
+      wheelchair_transfer: S('"yes" / "no": can the wheelchair user move to the car seat; empty if not said.', ["", "yes", "no"]),
+      child_seat: S('"true" if they ask for a child or baby seat; else "false".', ["true", "false"]),
       language: LANG,
     },
-    required: ["direction", "airport", "zone", "address", "date", "time", "passengers", "large_bags", "carry_on", "language"] },
+    required: ["direction", "address", "date", "time", "passengers", "large_bags", "carry_on", "language"] },
   { name: "stt_book_trip", action: "book",
     description: "Register the booking. ONLY after the caller clearly said yes to the price read-back.",
     params: { quote_id: S("quoteId from stt_get_quote."), name: S("Name for the booking."), payment_mode: S("One of the paymentModes codes from stt_get_quote."),
-      notes: S("Short note for the driver, or empty."), language: LANG },
+      notes: S("Short note for the driver, or empty."),
+      wheelchair: S('Same as in stt_get_quote; empty if none.', ["", "folding", "not_folding", "yes"]),
+      wheelchair_transfer: S('Same as in stt_get_quote; empty if not said.', ["", "yes", "no"]),
+      child_seat: S('Same as in stt_get_quote.', ["true", "false"]), language: LANG },
     required: ["quote_id", "name", "payment_mode", "language"] },
   { name: "stt_my_bookings", action: "bookings", description: "List the caller's upcoming bookings (for the number they are calling from).",
     params: { language: LANG }, required: ["language"] },
@@ -91,8 +100,11 @@ export function fishArgs(action: string, raw: Record<string, unknown>): Record<s
   switch (action) {
     case "quote": return { direction: s("direction"), airport: s("airport"), zone: s("zone"), address: s("address"), date: s("date"), time: s("time"),
       passengers: n("passengers"), largeBags: n("large_bags"), carryOn: n("carry_on"), flight: s("flight"), vehicleClass: s("vehicle"),
-      addressConfirmed: b("address_confirmed") };
-    case "book": return { quoteId: s("quote_id"), name: s("name"), paymentMode: s("payment_mode"), notes: s("notes") };
+      dropoffAddress: s("dropoff_address"),
+      addressConfirmed: b("address_confirmed"), asap: b("asap"), vehicles: n("vehicles") || 1,
+      wheelchair: s("wheelchair"), wheelchairTransfer: s("wheelchair_transfer"), childSeat: b("child_seat") };
+    case "book": return { quoteId: s("quote_id"), name: s("name"), paymentMode: s("payment_mode"), notes: s("notes"),
+      wheelchair: s("wheelchair"), wheelchairTransfer: s("wheelchair_transfer"), childSeat: s("child_seat") === "true" };
     case "cancel": return { reference: s("reference"), confirm: b("confirm") };
     case "change": return { reference: s("reference"), quoteId: s("quote_id"), confirm: b("confirm") };
     case "note": return { note: s("note"), callback: b("callback") };

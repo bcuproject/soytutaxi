@@ -46,7 +46,7 @@ describe("WhatsApp booking — guided buttons", () => {
     const hello = all(await send("hola"));
     expect(hello).toContain("asistente de traslados");
     expect(hello).not.toContain("SoyTuTaxi");
-    expect(ids(await send({ reply: "menu:book" }))).toEqual(["dir:from_airport", "dir:to_airport", "menu:staff"]);
+    expect(ids(await send({ reply: "menu:book" }))).toEqual(["dir:from_airport", "dir:to_airport", "dir:city"]);
     expect(ids(await send({ reply: "dir:from_airport" }))).toEqual(["ap:EZE", "ap:AEP"]);
     expect(ids(await send({ reply: "ap:EZE" }))).toContain("zone:palermo");
     expect(all(await send({ reply: "zone:palermo" }))).toContain("dirección o el hotel en *Palermo*");
@@ -130,9 +130,9 @@ describe("WhatsApp booking — guided buttons", () => {
 
   it("typed 'quiero hacer una reserva' or '1' at the menu starts the booking", async () => {
     await send("hola");
-    expect(ids(await send("quiero hacer una reserva"))).toEqual(["dir:from_airport", "dir:to_airport", "menu:staff"]);
+    expect(ids(await send("quiero hacer una reserva"))).toEqual(["dir:from_airport", "dir:to_airport", "dir:city"]);
     await send("cancelar");
-    expect(ids(await send("1"))).toEqual(["dir:from_airport", "dir:to_airport", "menu:staff"]);
+    expect(ids(await send("1"))).toEqual(["dir:from_airport", "dir:to_airport", "dir:city"]);
   });
 
   it("reads typed payment choices", () => {
@@ -169,7 +169,7 @@ describe("WhatsApp booking — free text", () => {
   it("with AI, extracts the address too and goes straight to the price", async () => {
     const ai: Extractor = { extract: async () => ({ direction: "from_airport", airport: "EZE", zone: "palermo", address: "Hotel Fierro, Soler 5862", date: "2026-11-28", time: "10:30", flight: "AR1303", passengers: 2, large_bags: 2, carry_on: 2, language: "es" }) };
     deps.ai = ai;
-    const r = all(await send("necesito un taxi mañana desde ezeiza al hotel fierro, llego en el AR1303 a las 10:30, somos dos con 2 valijas y 2 de mano"));
+    const r = all(await send("necesito un taxi mañana desde ezeiza al hotel fierro, soler 5862, llego en el AR1303 a las 10:30, somos dos con 2 valijas y 2 de mano"));
     expect(r).toContain("Resumen de tu reserva");
     expect(r).toContain("Hotel Fierro, Soler 5862");
     expect(r).toContain("Hotel Fierro, Soler 5862");

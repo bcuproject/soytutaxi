@@ -70,7 +70,7 @@ export interface DispatchRow {
   reference: string;
   source: BookingSource;
   state: BookingState;
-  direction: "from_airport" | "to_airport";
+  direction: "from_airport" | "to_airport" | "city";
   airport: string;
   zoneName: string | null;
   pickupPlace: { label: string; originalText?: string };

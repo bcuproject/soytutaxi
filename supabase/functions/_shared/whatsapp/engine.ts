@@ -5,8 +5,9 @@
 import { canonicalJson, deriveStatusToken, sessionHash, sha256Hex } from "../domain/crypto.ts";
 import { formatMoney } from "../domain/fare.ts";
 import { zoneFor } from "../domain/geo.ts";
-import { quoteWithPlace, type Geocoder } from "../geo/google.ts";
+import { quoteCity, quoteWithPlace, type Geocoder } from "../geo/google.ts";
 import { addDaysLocal, addMinutes, utcToLocalDate } from "../domain/time.ts";
+import { earliestPickup, needsAdaptedVehicle, needsText } from "../domain/special.ts";
 import type { Direction, Locale, OperatorConfig, PaymentMode, VehicleOption } from "../domain/types.ts";
 import { ApiError, type CancelTerms, type Store } from "../api/store.ts";
 import type { Assistant, Extractor } from "./ai.ts";
@@ -19,7 +20,7 @@ import {
 } from "./parse.ts";
 
 export type Step =
-  | "menu" | "direction" | "airport" | "zone" | "address" | "date" | "date_pick" | "time" | "flight"
+  | "menu" | "direction" | "airport" | "zone" | "address" | "dropoff" | "date" | "date_pick" | "time" | "flight"
   | "passengers" | "bags" | "carry" | "review" | "change" | "vehicle" | "name" | "payment" | "done" | "handoff" | "rate_comment" | "arrival_door";
 
 export interface Draft {
@@ -29,6 +30,19 @@ export interface Draft {
   placeText?: string;
   lat?: number;
   lng?: number;
+  /** City trips: where to (address or place), and what the map found for it. */
+  dropoffText?: string;
+  dropGeoLabel?: string;
+  dropGeoAsked?: boolean;
+  dropLat?: number;
+  dropLng?: number;
+  /** "para ahora": the earliest time is filled in (and said) before pricing. */
+  asap?: boolean;
+  /** Special requests passed to the driver: wheelchair (folding? can move to the seat?), child seat. */
+  needs?: { wheelchair?: { folding?: boolean; transfer?: boolean }; childSeat?: boolean };
+  /** More than one car (and how people split between them): a person arranges it. */
+  vehicles?: number;
+  split?: number[];
   /** Google confirmed the address (label shown in the review); geoAsked = we already asked again once. */
   geoLabel?: string;
   geoAsked?: boolean;
@@ -132,8 +146,10 @@ export interface EngineResult {
   bookingId?: string;
 }
 
-const FIELD_ORDER = ["direction", "airport", "zoneCode", "placeText", "date", "time", "flight", "passengers", "largeBags", "carryOn"] as const;
-const QUOTE_FIELDS: (keyof Draft)[] = ["direction", "airport", "zoneCode", "placeText", "lat", "lng", "date", "time", "flight", "passengers", "largeBags", "carryOn", "vehicleClass"];
+const FIELD_ORDER = ["direction", "airport", "zoneCode", "placeText", "dropoffText", "date", "time", "flight", "passengers", "largeBags", "carryOn"] as const;
+/** City trips (no airport): pickup, drop-off, day and time, people and bags. */
+const CITY_ORDER: readonly (typeof FIELD_ORDER)[number][] = ["direction", "placeText", "dropoffText", "date", "time", "passengers", "largeBags", "carryOn"];
+const QUOTE_FIELDS: (keyof Draft)[] = ["direction", "airport", "zoneCode", "placeText", "dropoffText", "lat", "lng", "date", "time", "flight", "passengers", "largeBags", "carryOn", "vehicleClass"];
 /** "pago online", "efectivo", "tarjeta", "1"… → one of the allowed payment modes, or null. */
 export function typedPayment(text: string, allowed: readonly string[]): PaymentMode | null {
   const p = strip(text);
@@ -395,7 +411,7 @@ class Turn {
     });
   }
 
-  private handoff(key: "staffOn" | "manual" | "noVehicle", vars: Record<string, string | number> = {}) {
+  private handoff(key: "staffOn" | "manual" | "noVehicle" | "twoCars" | "wheelchairStaff", vars: Record<string, string | number> = {}) {
     this.step = "handoff";
     this.needsStaff = true;
     this.draft.staffNotified = true;
@@ -539,8 +555,16 @@ class Turn {
     if (!e.direction && (ai.direction === "from_airport" || ai.direction === "to_airport")) e.direction = ai.direction;
     if (!e.airport && (ai.airport === "EZE" || ai.airport === "AEP")) e.airport = ai.airport;
     if (!e.zoneCode && ai.zone && cfg.zones.some((z) => z.active && z.code === ai.zone)) e.zoneCode = ai.zone;
+    // The AI must say which words each place came from: a place it can't point to in the message, or whose house
+    // number differs from those words, is dropped (it never invents or "fixes" an address).
+    const grounded = (v: unknown, quote: unknown) => {
+      const val = typeof v === "string" ? v.trim() : "", q = typeof quote === "string" && quote.trim() ? quote.trim() : val;
+      if (val.length < 3 || q.length < 3 || !strip(this.text).includes(strip(q))) return "";
+      const nums = (x: string) => (x.match(/\d+/g) ?? []).join(",");
+      return nums(val) === nums(q) ? val : "";
+    };
     // The AI's address wins when it's the fuller version of what the parser read ("Hotel Fierro, Soler 5862" vs "Hotel Fierro").
-    const aiAddr = ai.address ? String(ai.address).trim() : "";
+    const aiAddr = grounded(ai.address, ai.address_quote);
     if (aiAddr.length >= 3 && (!e.placeText || (aiAddr.length > e.placeText.length && strip(aiAddr).includes(strip(e.placeText))))) e.placeText = aiAddr.slice(0, 200);
     // The AI may fill in today when no day was said: only take its date when the message mentions a day.
     if (!e.date && !e.dateOptions && ai.date && mentionsDay(this.text) && parseDate(String(ai.date), this.today, "es-AR")?.date) e.date = parseDate(String(ai.date), this.today, "es-AR")!.date;
@@ -552,6 +576,18 @@ class Turn {
     if (e.carryOn === undefined && n(ai.carry_on, 60) !== undefined) e.carryOn = n(ai.carry_on, 60);
     if (!e.language && (ai.language === "en" || ai.language === "es")) e.language = ai.language === "en" ? "en" : "es-AR";
     if (ai.wants_staff === true) e.wantsStaff = true;
+    // City trip the parser missed ("…y de ahí me llevás hasta lo de mi tía en Caballito 1234").
+    const aiDrop = grounded(ai.dropoff, ai.dropoff_quote);
+    if (!e.direction && !e.airport && ai.direction === "city" && aiAddr && aiDrop) { e.direction = "city"; e.placeText = aiAddr.slice(0, 200); e.dropoffText = aiDrop.slice(0, 200); delete e.zoneCode; }
+    else if (!e.dropoffText && aiDrop && (e.direction ?? "") === "city") e.dropoffText = aiDrop.slice(0, 200);
+    // Special requests: the parser's reading wins; the AI fills what it missed.
+    if (!e.asap && ai.asap === true && !e.time) e.asap = true;
+    if (!e.wheelchair && ai.wheelchair === true) e.wheelchair = {
+      ...(typeof ai.wheelchair_folding === "boolean" ? { folding: ai.wheelchair_folding } : {}),
+      ...(typeof ai.wheelchair_transfer === "boolean" ? { transfer: ai.wheelchair_transfer } : {}) };
+    if (!e.childSeat && ai.child_seat === true) e.childSeat = true;
+    if (e.vehicles === undefined && n(ai.vehicles, 6) && (ai.vehicles as number) >= 2) e.vehicles = ai.vehicles as number;
+    if (!e.split && Array.isArray(ai.split) && ai.split.length >= 2 && ai.split.every((x) => n(x, 20) && x >= 1)) e.split = ai.split as number[];
     return e;
   }
 
@@ -565,6 +601,12 @@ class Turn {
         if (e.placeText && hasTripDetails({ ...e, placeText: undefined })) { this.draft.placeText = e.placeText; this.clearQuote(); return true; }
         if (hasTripDetails(e) && !e.placeText) return false;
         if (t.length >= 3) { this.draft.placeText = t.slice(0, 200); this.clearQuote(); return true; }
+        return false;
+      case "dropoff":
+        // Where to on a city trip: a sentence gives the place it names, a short answer is taken as written.
+        if (e.dropoffText) { this.draft.dropoffText = e.dropoffText; delete this.draft.dropGeoLabel; delete this.draft.dropLat; delete this.draft.dropLng; this.clearQuote(); return true; }
+        if (e.placeText && hasTripDetails({ ...e, placeText: undefined, zoneCode: undefined })) { this.draft.dropoffText = e.placeText; this.clearQuote(); return true; }
+        if (t.length >= 3 && !hasTripDetails({ ...e, placeText: undefined, zoneCode: undefined })) { this.draft.dropoffText = t.slice(0, 200); delete this.draft.dropGeoLabel; delete this.draft.dropLat; delete this.draft.dropLng; this.clearQuote(); return true; }
         return false;
       case "name":
         if (t.length >= 2) { this.draft.name = t.slice(0, 120); return true; }
@@ -617,9 +659,13 @@ class Turn {
     };
     set("direction", e.direction);
     set("airport", e.airport);
-    if (e.zoneCode && e.zoneCode !== this.draft.zoneCode) { delete this.draft.lat; delete this.draft.lng; }
-    set("zoneCode", e.zoneCode);
-    if (e.placeText && this.step !== "address") set("placeText", e.placeText);
+    // City trips find the zone from the pickup on the map; a neighbourhood name in a message is just a place.
+    const city = (e.direction ?? this.draft.direction) === "city";
+    if (!city && e.zoneCode && e.zoneCode !== this.draft.zoneCode) { delete this.draft.lat; delete this.draft.lng; }
+    if (!city) set("zoneCode", e.zoneCode);
+    if (e.placeText && this.step !== "address" && this.step !== "dropoff") set("placeText", e.placeText);
+    if (e.dropoffText && this.step !== "dropoff" && e.dropoffText !== this.draft.dropoffText) { set("dropoffText", e.dropoffText); delete this.draft.dropGeoLabel; delete this.draft.dropLat; delete this.draft.dropLng; }
+    if (e.direction === "city") { delete this.draft.airport; delete this.draft.flight; }
     if (e.dateOptions) { this.draft.dateOptions = e.dateOptions; changed = true; }
     set("date", e.date);
     set("time", e.time);
@@ -629,11 +675,29 @@ class Turn {
     set("largeBags", e.largeBags);
     set("carryOn", e.carryOn);
     if (e.wantsStaff) { this.needsStaff = true; }
+    if (e.time) delete this.draft.asap;
+    else if (e.asap && !this.draft.time) { this.draft.asap = true; changed = true; }
+    if (e.wheelchair || e.childSeat) {
+      const n = this.draft.needs ?? {};
+      if (e.wheelchair) n.wheelchair = { ...n.wheelchair, ...e.wheelchair };
+      if (e.childSeat) n.childSeat = true;
+      this.draft.needs = n; changed = true;
+    }
+    if (e.vehicles) { this.draft.vehicles = e.vehicles; changed = true; }
+    if (e.split) { this.draft.split = e.split; changed = true; }
     return changed;
   }
 
   private applyLocation() {
     const { lat, lng, name, address } = this.msg.location!;
+    const label = [name, address].filter(Boolean).join(", ").slice(0, 200) || (this.locale === "en" ? "📍 Shared location" : "📍 Ubicación enviada");
+    if (this.draft.direction === "city") {
+      // City trip: the location answers the question asked (destination when asking where to, else the pickup).
+      if (this.step === "dropoff") { this.draft.dropoffText = label; this.draft.dropLat = lat; this.draft.dropLng = lng; this.draft.dropGeoLabel = label; }
+      else { this.draft.placeText = label; this.draft.lat = lat; this.draft.lng = lng; this.draft.geoLabel = label; }
+      this.clearQuote();
+      return this.next();
+    }
     const z = zoneFor(lng, lat, this.deps.cfg.zones);
     if (!z) { this.textOut(this.t("outside")); this.step = "zone"; return this.next(); }
     this.draft.zoneCode = z.code;
@@ -648,7 +712,12 @@ class Turn {
     const [kind, val] = [this.id.split(":")[0], this.id.slice(this.id.indexOf(":") + 1)];
     const cfg = this.deps.cfg;
     switch (kind) {
-      case "dir": if (val === "from_airport" || val === "to_airport") { this.draft.direction = val; this.clearQuote(); } break;
+      case "dir":
+        if (val === "from_airport" || val === "to_airport" || val === "city") {
+          if (val === "city") { delete this.draft.airport; delete this.draft.flight; } else delete this.draft.dropoffText;
+          this.draft.direction = val; this.clearQuote();
+        }
+        break;
       case "ap": if (cfg.airports.some((a) => a.active && a.iata === val)) { this.draft.airport = val; this.clearQuote(); } break;
       case "zone":
         if (cfg.zones.some((z) => z.active && z.code === val)) {
@@ -672,7 +741,7 @@ class Turn {
         if (val === "change") return this.askChange();
         break;
       case "change":
-        if (val === "route") { for (const k of ["direction", "airport", "zoneCode", "placeText", "lat", "lng", "flight"] as const) delete this.draft[k]; }
+        if (val === "route") { for (const k of ["direction", "airport", "zoneCode", "placeText", "lat", "lng", "flight", "dropoffText", "dropGeoLabel", "dropGeoAsked", "geoAsked", "dropLat", "dropLng"] as const) delete this.draft[k]; }
         if (val === "when") { delete this.draft.date; delete this.draft.time; this.draft.previewed = this.routeKey(); }   // 📅 → straight to the picker
         if (val === "flight") delete this.draft.flight;
         if (val === "people") { delete this.draft.passengers; delete this.draft.largeBags; delete this.draft.carryOn; delete this.draft.vehicleClass; }
@@ -708,6 +777,20 @@ class Turn {
   private async next(): Promise<void> {
     const d = this.draft;
     this.validateDate();
+    // Two or more cars, or a wheelchair that doesn't fold / a passenger who can't move to the seat: a person
+    // arranges it (the bot books one ordinary car). Everything said so far is in the chat for them.
+    if (!d.staffNotified && (d.vehicles ?? 1) >= 2) {
+      const split = d.split && d.split.length === d.vehicles ? ` (${d.split.join(" + ")})` : "";
+      return this.handoff("twoCars", { n: d.vehicles!, split });
+    }
+    if (!d.staffNotified && needsAdaptedVehicle(d.needs)) return this.handoff("wheelchairStaff");
+    // "Para ahora": the earliest time we can take (now + the booking notice, rounded up to 5 minutes).
+    if (d.asap && !d.time) {
+      const cfg = this.deps.cfg, lead = cfg.policy.config.lead_time_minutes;
+      Object.assign(d, earliestPickup(this.deps.now, lead, cfg.timezone)); delete d.asap;
+      const day = d.date === this.today ? "" : this.t("asapTomorrow");
+      this.textOut(lead > 60 ? this.t("asapLater", { time: d.time!, day, hours: Math.round(lead / 60) }) : this.t("asapNow", { time: d.time!, day }));
+    }
     if (d.dateOptions?.length && !d.date) {
       const max = addDaysLocal(this.today, this.deps.cfg.policy.config.max_advance_days);
       const ok = d.dateOptions.filter((o) => o >= this.today && o <= max);
@@ -717,7 +800,7 @@ class Turn {
     }
     // The hotel or address is known but not its zone ("…hasta el hotel familiar Gorriti"): find the zone on the
     // map instead of asking. Only a place at the same house number counts; otherwise the zone question stays.
-    if (!d.zoneCode && d.placeText && this.deps.geocoder && d.zoneLooked !== d.placeText) {
+    if (d.direction !== "city" && !d.zoneCode && d.placeText && this.deps.geocoder && d.zoneLooked !== d.placeText) {
       d.zoneLooked = d.placeText;
       const hit = await this.deps.geocoder.find(d.placeText).catch(() => null);
       const z = hit && !hit.differs ? zoneFor(hit.lng, hit.lat, this.deps.cfg.zones) : undefined;
@@ -725,10 +808,11 @@ class Turn {
     }
     // Price first (like the BCU chat): once the route is known, show the fixed fare with a 📅 button; the passenger
     // picks the day and time after. Fares don't depend on the time, so the price shown is the price booked.
-    if (!d.date && !d.dateOptions && d.direction && d.airport && d.zoneCode && d.placeText
+    if (d.direction !== "city" && !d.date && !d.dateOptions && d.direction && d.airport && d.zoneCode && d.placeText
         && d.previewed !== this.routeKey() && await this.preview()) return;
-    for (const f of FIELD_ORDER) {
+    for (const f of d.direction === "city" ? CITY_ORDER : FIELD_ORDER) {
       if (f === "flight" && d.direction !== "from_airport") continue;
+      if (f === "dropoffText" && d.direction !== "city") continue;
       if (d[f] === undefined || d[f] === "") return this.ask(f);
     }
     if (!d.quoteId || this.quoteExpired()) return this.quote(!!d.quoteId);
@@ -746,7 +830,7 @@ class Turn {
       case "direction":
         this.step = "direction";
         this.replies.push({ type: "buttons", text: this.t("askDirection"), buttons: [
-          { id: "dir:from_airport", title: this.t("btnFrom") }, { id: "dir:to_airport", title: this.t("btnTo") }, { id: "menu:staff", title: this.t("btnStaff") }] });
+          { id: "dir:from_airport", title: this.t("btnFrom") }, { id: "dir:to_airport", title: this.t("btnTo") }, { id: "dir:city", title: this.t("btnCity") }] });
         return;
       case "airport":
         this.step = "airport";
@@ -760,7 +844,11 @@ class Turn {
         return;
       case "placeText":
         this.step = "address";
-        this.textOut(this.t("askAddress", { zone: cfg.zones.find((z) => z.code === d.zoneCode)?.name ?? "" }));
+        this.textOut(d.direction === "city" ? this.t("askPickupCity") : this.t("askAddress", { zone: cfg.zones.find((z) => z.code === d.zoneCode)?.name ?? "" }));
+        return;
+      case "dropoffText":
+        this.step = "dropoff";
+        this.textOut(this.t("askDropoff"));
         return;
       case "date":
         this.step = "date";
@@ -856,6 +944,7 @@ class Turn {
   // ------------------------------------------------------------------------------- quote & review
   private async quote(repriced: boolean) {
     const d = this.draft, cfg = this.deps.cfg;
+    if (d.direction === "city") return this.quoteCityTrip(repriced);
     const input = {
       direction: d.direction!, airport: d.airport!, zoneCode: d.zoneCode!, place: { text: d.placeText!, lat: d.lat ?? null, lng: d.lng ?? null },
       date: d.date!, time: d.time!, flightDesignator: d.direction === "from_airport" ? d.flight : null,
@@ -911,9 +1000,55 @@ class Turn {
     return this.showReview();
   }
 
+  /** City trip: both addresses on the map (each asked again once if not found), priced by road distance. */
+  private async quoteCityTrip(repriced: boolean) {
+    const d = this.draft, cfg = this.deps.cfg;
+    const geo = this.deps.geocoder ?? null;
+    delete d.geoLabel; delete d.dropGeoLabel;
+    const placed = await quoteCity({
+      direction: "city", airport: "", zoneCode: d.zoneCode ?? "", place: { text: d.placeText!, lat: d.lat ?? null, lng: d.lng ?? null },
+      dropoff: { text: d.dropoffText!, lat: d.dropLat ?? null, lng: d.dropLng ?? null }, date: d.date!, time: d.time!, passengers: d.passengers!, largeBags: d.largeBags!,
+      carryOn: d.carryOn!, vehicleClass: d.vehicleClass ?? null, locale: this.locale,
+    }, cfg, { now: this.deps.now }, geo, !!d.geoAsked && !!d.dropGeoAsked);
+    if (geo && !placed.found && !d.geoAsked) {
+      d.geoAsked = true; delete d.placeText; this.textOut(this.t("addrNotFound")); return this.next();
+    }
+    if (geo && !placed.dropoffFound && !d.dropGeoAsked) {
+      d.dropGeoAsked = true; delete d.dropoffText; this.textOut(this.t("addrNotFoundDrop")); return this.next();
+    }
+    if (placed.found) d.geoLabel = placed.found.label;
+    if (placed.dropoffFound) d.dropGeoLabel = placed.dropoffFound.label;
+    const r = placed.result;
+    if (r.kind === "invalid") {
+      const e = r.errors[0];
+      if (e.field === "time" || e.field === "date") {
+        delete d.time;
+        if (e.code === "too_far_ahead") { delete d.date; this.textOut(this.t("tooFar", { days: cfg.policy.config.max_advance_days })); }
+        else this.textOut(cfg.policy.config.lead_time_minutes > 0 ? this.t("tooSoon", { hours: Math.round(cfg.policy.config.lead_time_minutes / 60) }) : this.t("timePassed"));
+      } else if (e.field.startsWith("dropoff")) { delete d.dropoffText; this.textOut(this.t("outside")); }
+      else if (e.field.startsWith("place")) { delete d.placeText; delete d.lat; delete d.lng; this.textOut(this.t("outside")); }
+      else if (e.field === "vehicleClass") { delete d.vehicleClass; }
+      else if (["passengers", "largeBags", "carryOn"].includes(e.field)) { delete (d as Record<string, unknown>)[e.field]; }
+      else return this.handoff("staffOn");
+      return this.next();
+    }
+    if (r.kind === "manual") return r.reasons.includes("no_vehicle_fits") ? this.handoff("noVehicle", { pax: d.passengers! }) : this.handoff("manual");
+    const expiresAt = addMinutes(this.deps.now, cfg.policy.config.quote_expiry_minutes).toISOString();
+    const { id } = await this.deps.store.insertQuote({
+      operatorId: cfg.operatorId, sessionHash: await sessionHash(`wa:${this.conv.waId}`), source: "whatsapp", kind: "priced",
+      journey: r.journey, vehicleClass: r.vehicleClass, fare: r.fare, policyId: cfg.policy.id, manualReasons: [], expiresAt,
+    });
+    d.quoteId = id; d.quoteExpiresAt = expiresAt; d.vehicleClass = r.vehicleClass; d.options = r.options;
+    (d as Record<string, unknown>).fare = { total: r.fare.totalMinor, currency: r.fare.currency, demo: r.fare.isDemo };
+    (d as Record<string, unknown>).pickupAt = r.journey.pickupAt;
+    (d as Record<string, unknown>).buffer = null;
+    if (repriced) this.textOut(this.t("repriced"));
+    return this.showReview();
+  }
+
   private routeKey() {
     const d = this.draft;
-    return [d.direction, d.airport, d.zoneCode, d.placeText, d.passengers ?? "", d.largeBags ?? ""].join("|");
+    return [d.direction, d.airport, d.zoneCode, d.placeText, d.dropoffText ?? "", d.passengers ?? "", d.largeBags ?? ""].join("|");
   }
 
   /** The price card before the day and time. False if it can't be priced yet (the normal questions go on). */
@@ -960,6 +1095,10 @@ class Turn {
     const typed = d.geoLabel ?? d.placeText ?? "";
     const checked = !!d.geoLabel || d.lat != null;
     const place = `${typed}${zone && !typed.includes(zone) ? ` (${zone})` : ""} ${checked ? "✅" : this.t("unverified")}`;
+    if (d.direction === "city") {
+      const to = d.dropGeoLabel ?? d.dropoffText ?? "";
+      return { from: place, to: `${to} ${d.dropGeoLabel ? "✅" : this.t("unverified")}` };
+    }
     const ap = cfg.airports.find((a) => a.iata === d.airport);
     const airport = `${ap?.name ?? d.airport} (${d.airport}) ✅`;
     const [from, to] = d.direction === "from_airport" ? [airport, place] : [place, airport];
@@ -987,11 +1126,21 @@ class Turn {
         people: this.t("reviewPeople", { pax: d.passengers!, bags: d.largeBags!, carry: d.carryOn! }),
         vehicle: this.vehicleLabel(d.vehicleClass!), price: formatMoney(d.fare!.total, d.fare!.currency, this.locale),
         demo: d.fare!.demo ? this.t("demo") : "", mins, pay,
-      }) + (d.buffer ? this.t("pickupNote", { buffer: d.buffer }) : "") + this.t("reviewStaff"),
+      }) + (d.buffer ? this.t("pickupNote", { buffer: d.buffer }) : "") + this.needsLine() + this.t("reviewStaff"),
       footer: this.t("reviewFooter", { brand }),
       // WhatsApp allows 3 buttons: 📅 opens the date & time picker straight away; a person is one word away ("staff").
       buttons: [{ id: "review:confirm", title: this.t("btnConfirm") }, { id: "change:when", title: this.t("btnWhen") }, { id: "review:change", title: this.t("btnChange") }],
     });
+  }
+
+  /** Special requests in words, for the summary and the booking notes the driver sees. */
+  private needsText(lang: "es" | "en" = this.locale === "en" ? "en" : "es"): string {
+    return needsText(this.draft.needs, lang);
+  }
+
+  private needsLine() {
+    const txt = this.needsText();
+    return txt ? this.t("reviewNeeds", { needs: txt }) : "";
   }
 
   // ------------------------------------------------------------------------------- booking
@@ -1044,11 +1193,13 @@ class Turn {
     const idempotencyKey = `wa:${this.msg.id}`;
     const contact = { name: d.name!, phone: this.phone, email: null, locale: this.locale };
     const token = await deriveStatusToken(this.deps.statusTokenSecret, cfg.operatorId, idempotencyKey);
+    // Drivers read Spanish: special requests go into the notes in Spanish, after "Vuelta de …" for a return.
+    const notes = [d.returnOf ? `Vuelta de ${d.returnOf}` : "", this.needsText("es")].filter(Boolean).join(" · ") || null;
     try {
       const r = await this.deps.store.createBooking({
         operatorId: cfg.operatorId, quoteId: d.quoteId!, sessionHash: await sessionHash(`wa:${this.conv.waId}`),
-        idempotencyKey, requestHash: await sha256Hex(canonicalJson({ quoteId: d.quoteId, contact, paymentMode: d.paymentMode, notes: d.returnOf ? `Vuelta de ${d.returnOf}` : null, flightExceptionReason: null })),
-        contact, paymentMode: d.paymentMode!, notes: d.returnOf ? `Vuelta de ${d.returnOf}` : null, statusTokenHash: await sha256Hex(token),
+        idempotencyKey, requestHash: await sha256Hex(canonicalJson({ quoteId: d.quoteId, contact, paymentMode: d.paymentMode, notes, flightExceptionReason: null })),
+        contact, paymentMode: d.paymentMode!, notes, statusTokenHash: await sha256Hex(token),
         actorId: null, flightExceptionReason: null, requestId: `wa-${this.msg.id}`,
       });
       const url = this.statusUrl(r.reference, token);

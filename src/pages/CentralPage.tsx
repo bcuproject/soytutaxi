@@ -1,6 +1,7 @@
 // Central de reservas (booking desk): where every booking arrives (web, WhatsApp bot, calls, staff),
 // where agents answer WhatsApp calls and chats, take bookings by phone, and hand bookings to dispatch.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { routeLabel } from "@shared/domain/route.ts";
 import { Link } from "react-router-dom";
 import { Badge, Button, Logo } from "../components/ui";
 import { CallPanel, useCalls } from "../components/CallPanel";
@@ -196,7 +197,7 @@ function Central({ session, onSignOut }: { session: StaffSession; onSignOut: () 
                         <span className="ml-auto text-sm font-semibold tabular-nums">{r.amountMinor !== null && r.currency ? formatMoney(r.amountMinor, r.currency, "es-AR") : "a cotizar"}</span>
                       </div>
                       <div className="mt-2 text-sm">
-                        <div className="font-semibold text-white">{fmtDateTime(r.agreedPickupAt)} · {r.direction === "from_airport" ? `${r.airport} → ${r.dropoffPlace.label}` : `${r.pickupPlace.label} → ${r.airport}`}</div>
+                        <div className="font-semibold text-white">{fmtDateTime(r.agreedPickupAt)} · {r.direction === "city" ? routeLabel({ direction: "city", pickup: r.pickupPlace.label, dropoff: r.dropoffPlace.label }) : r.direction === "from_airport" ? `${r.airport} → ${r.dropoffPlace.label}` : `${r.pickupPlace.label} → ${r.airport}`}</div>
                         <div className="text-ink-300">{r.passengerName} · {r.passengerPhone ?? "sin teléfono"} · {r.passengers} pax · {r.largeBags} valijas{r.flightDesignator ? ` · ✈️ ${r.flightDesignator}` : ""}</div>
                         {r.notes && <div className="mt-1 text-xs text-amber-200">📝 {r.notes}</div>}
                       </div>
@@ -230,7 +231,7 @@ function Central({ session, onSignOut }: { session: StaffSession; onSignOut: () 
                         <td className="px-3 py-2 font-mono font-semibold">{r.reference}</td>
                         <td className="px-3 py-2"><Badge tone={SOURCE[r.source]?.tone}>{SOURCE[r.source]?.label ?? r.source}</Badge></td>
                         <td className="px-3 py-2">{r.passengerName}<div className="text-xs text-ink-400">{r.passengerPhone}</div></td>
-                        <td className="px-3 py-2">{r.direction === "from_airport" ? `${r.airport} → ${r.zoneName ?? ""}` : `${r.zoneName ?? ""} → ${r.airport}`}</td>
+                        <td className="px-3 py-2">{routeLabel({ ...r, zone: r.zoneName })}</td>
                         <td className="px-3 py-2 tabular-nums">{fmtDateTime(r.agreedPickupAt)}</td>
                         <td className="px-3 py-2"><Badge tone={r.state}>{STATE[r.state] ?? r.state}</Badge>{r.driverName && <div className="text-xs text-ink-400">{r.driverName}</div>}</td>
                         <td className="px-3 py-2 text-xs text-ink-300">{r.deskMethod ? `${METHOD[r.deskMethod].icon} ${METHOD[r.deskMethod].label}` : "Directo"}</td>

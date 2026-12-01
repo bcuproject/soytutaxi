@@ -4,6 +4,8 @@
 // The caller's phone number always comes from the call record, never from the AI.
 
 import { canonicalJson, deriveStatusToken, hmacBase64Url, sessionHash, sha256Hex } from "../domain/crypto.ts";
+import { routeLabel } from "../domain/route.ts";
+import { earliestPickup, needsAdaptedVehicle, needsText, type Needs } from "../domain/special.ts";
 import { formatMoney } from "../domain/fare.ts";
 import { addMinutes } from "../domain/time.ts";
 import type { Direction, Locale, OperatorConfig, PaymentMode } from "../domain/types.ts";
@@ -11,7 +13,7 @@ import { ApiError, type CancelTerms, type Store } from "../api/store.ts";
 import type { BookingSummary } from "./engine.ts";
 import type { Outbound } from "./meta.ts";
 import { customerFacts, operatorFacts, type CustomerContext } from "./facts.ts";
-import { quoteWithPlace, type Geocoder } from "../geo/google.ts";
+import { quoteCity, quoteWithPlace, type Geocoder } from "../geo/google.ts";
 
 // ------------------------------------------------------------------------------------------ tokens
 export const voiceToken = (secret: string, providerCallId: string) => hmacBase64Url(secret, `voice:${providerCallId}`);
@@ -209,6 +211,19 @@ const PROBLEM: Record<string, [string, string]> = {
   vehicle_not_eligible: ["ese vehículo no alcanza para el grupo", "that vehicle is too small for the group"],
 };
 
+/** wheelchair: "folding" | "not_folding" | "yes"; wheelchairTransfer: "yes" | "no"; childSeat: true. */
+function needsFromArgs(args: Record<string, unknown>): Needs {
+  const n: Needs = {}, w = String(args.wheelchair ?? "").toLowerCase(), t = String(args.wheelchairTransfer ?? "").toLowerCase();
+  if (["folding", "not_folding", "yes", "true"].includes(w) || ["yes", "no", "true", "false"].includes(t)) {
+    n.wheelchair = {
+      ...(w === "folding" ? { folding: true } : w === "not_folding" ? { folding: false } : {}),
+      ...(t === "yes" || t === "true" ? { transfer: true } : t === "no" || t === "false" ? { transfer: false } : {}),
+    };
+  }
+  if (args.childSeat === true || args.childSeat === "true") n.childSeat = true;
+  return n;
+}
+
 export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>): Promise<VoiceResult> {
   const callId = str(input.callId, 300);
   const token = str(input.token, 200);
@@ -237,7 +252,7 @@ export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>)
         // Only bookings still ahead and active: old test bookings stuck in "finding a driver" aren't "upcoming".
         upcomingBookings: bookings.filter((b) => ["requested", "needs_driver", "held", "confirmed"].includes(b.state)
           && new Date(b.pickupAt).getTime() > deps.now.getTime() - 30 * 60_000).map((b) => ({ reference: b.reference, spoken: spellReference(b.reference), state: b.state,
-          pickup: when(b.pickupAt, cfg.timezone, "es-AR"), route: b.direction === "from_airport" ? `${b.airport} → ${b.zone ?? ""}` : `${b.zone ?? ""} → ${b.airport}` })),
+          pickup: when(b.pickupAt, cfg.timezone, "es-AR"), route: routeLabel(b) })),
         customer: customerFacts(memory, cfg, "es-AR"),
       } };
     }
@@ -256,24 +271,58 @@ export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>)
     }
 
     case "quote": {
-      const direction = args.direction === "from_airport" || args.direction === "to_airport" ? (args.direction as Direction) : null;
+      // More than one car, or a wheelchair that needs an adapted vehicle: a person arranges it (same as WhatsApp).
+      const cars = int(args.vehicles ?? 1);
+      if (cars >= 2) {
+        return { status: 200, body: { ok: false, staff: true, say: L(
+          `Para ${cars} autos lo organiza una persona del equipo. Ofrecé pasarle con una persona (transfer_to_person) o dejar una nota con callback que diga cuántos autos, cuántas personas en cada uno, el recorrido, el día y la hora.`,
+          `${cars} cars are arranged by a team member. Offer to put them through to a person (transfer_to_person) or leave a note with callback saying how many cars, how many people in each, the route, day and time.`) } };
+      }
+      const voiceNeeds = needsFromArgs(args);
+      if (needsAdaptedVehicle(voiceNeeds)) {
+        return { status: 200, body: { ok: false, staff: true, say: L(
+          "Una silla de ruedas que no se pliega, o un pasajero que no puede pasar al asiento, necesita un vehículo adaptado: lo organiza una persona. Ofrecé pasarle con una persona (transfer_to_person) o dejar nota con callback.",
+          "A wheelchair that doesn't fold, or a passenger who can't move to the seat, needs an adapted vehicle: a team member arranges it. Offer transfer_to_person or a note with callback.") } };
+      }
+      // "Ahora" / "lo antes posible": the earliest time that can be booked replaces the date and time.
+      const asap = args.asap === true || args.asap === "true";
+      if (asap) Object.assign(args, earliestPickup(deps.now, pc.lead_time_minutes, cfg.timezone));
+      // City trips (two addresses, priced by road distance) or airport transfers (airport + zone).
+      const city = args.direction === "city";
+      const direction = city ? "city" : args.direction === "from_airport" || args.direction === "to_airport" ? (args.direction as Direction) : null;
       const zone = cfg.zones.find((z) => z.active && (z.code === str(args.zone) || z.name.toLowerCase() === str(args.zone).toLowerCase()));
-      if (!direction) return { status: 200, body: { ok: false, problems: [L("falta saber si es desde o hacia el aeropuerto", "need to know if it's from or to the airport")] } };
+      if (!direction) return { status: 200, body: { ok: false, problems: [L("falta saber si es desde o hacia el aeropuerto, o un viaje dentro de la ciudad", "need to know if it's from or to the airport, or a trip within the city")] } };
       const geo = deps.geocoder ?? null;
-      const placed = await quoteWithPlace({
-        direction, airport: str(args.airport, 3).toUpperCase(), zoneCode: zone?.code ?? str(args.zone, 40),
+      const journey = {
+        direction, airport: city ? "" : str(args.airport, 3).toUpperCase(), zoneCode: zone?.code ?? str(args.zone, 40),
         place: { text: str(args.address), lat: null, lng: null }, date: str(args.date, 10), time: str(args.time, 5),
+        ...(city ? { dropoff: { text: str(args.dropoffAddress) } } : {}),
         flightDesignator: direction === "from_airport" ? str(args.flight, 10) || null : null,
         passengers: int(args.passengers), largeBags: int(args.largeBags), carryOn: int(args.carryOn ?? 0),
         vehicleClass: str(args.vehicleClass, 30) || null, locale: lang,
-      }, cfg, { now: deps.now }, geo, zone?.name);
+      };
+      const placed = city
+        ? await quoteCity(journey, cfg, { now: deps.now }, geo, !!args.addressConfirmed)
+        : await quoteWithPlace(journey, cfg, { now: deps.now }, geo, zone?.name);
+      if (city && geo && !args.addressConfirmed) {
+        const end = !placed.found ? "address" : !(placed as { dropoffFound?: unknown }).dropoffFound ? "dropoff_address" : null;
+        const sug = end === "address" ? placed.suggestion : end ? (placed as { dropoffSuggestion?: string | null }).dropoffSuggestion : null;
+        if (end) {
+          const which = end === "address" ? L("la dirección de origen", "the pickup address") : L("la dirección de destino", "the drop-off address");
+          return { status: 200, body: { ok: false, addressNotFound: true, which: end, ...(sug ? { didYouMean: sug } : {}), problems: [sug
+            ? L(`${which}: esa altura no figura en el mapa, pero está «${sug}». Preguntá «¿Quisiste decir ${sug}?»; si dice que sí, llamá a get_quote con esa dirección.`,
+                `${which}: that number isn't on the map, but "${sug}" is. Ask "Did you mean ${sug}?"; if yes, call get_quote with that address.`)
+            : L(`no encontré ${which} en el mapa: pedí calle y altura (o el nombre del lugar) y el barrio. Si insiste, volvé a llamar con address_confirmed=true (lo cotiza el equipo).`,
+                `couldn't find ${which} on the map: ask for the street and number (or the place's name) and the area. If they insist, call again with address_confirmed=true (the team will price it).`)] } };
+        }
+      }
       // Not on the map: ask for street and number (or hotel name) once; if the caller insists, price it as said.
-      if (geo && !placed.found && placed.suggestion && !args.addressConfirmed) {
+      if (!city && geo && !placed.found && placed.suggestion && !args.addressConfirmed) {
         return { status: 200, body: { ok: false, addressNotFound: true, didYouMean: placed.suggestion, problems: [L(
           `esa altura no figura en el mapa, pero está «${placed.suggestion}». Preguntá «¿Quisiste decir ${placed.suggestion}?». Si dice que sí, llamá a get_quote con esa dirección; si no, pedí la calle y la altura de nuevo, número por número. Si insiste en lo que dijo, address_confirmed=true`,
           `that house number isn't on the map, but "${placed.suggestion}" is. Ask "Did you mean ${placed.suggestion}?". If yes, call get_quote with that address; if not, ask for the street and number again, digit by digit. If they insist on what they said, address_confirmed=true`)] } };
       }
-      if (geo && !placed.found && !args.addressConfirmed) {
+      if (!city && geo && !placed.found && !args.addressConfirmed) {
         return { status: 200, body: { ok: false, addressNotFound: true, problems: [L(
           "no encontré esa dirección en el mapa: pedí calle y altura (o el nombre del hotel) y el barrio. Si el pasajero insiste en esa dirección, volvé a llamar a get_quote con address_confirmed=true",
           "couldn't find that address on the map: ask for the street and number (or the hotel's name) and the area. If the caller insists on it, call get_quote again with address_confirmed=true")] } };
@@ -302,6 +351,8 @@ export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>)
         ok: true, quoteId: id, price: formatMoney(r.fare.totalMinor, r.fare.currency, lang), demoFare: r.fare.isDemo,
         // What Google found: read it back so the caller confirms the exact place.
         address: placed.found?.label ?? null,
+        ...(city ? { dropoffAddress: (placed as { dropoffFound?: { label: string } | null }).dropoffFound?.label ?? null,
+          distanceKm: r.journey.distanceKm ?? null } : {}),
         zone: placed.zoneChangedTo ? cfg.zones.find((z) => z.code === placed.zoneChangedTo)?.name ?? null : undefined,
         zoneNote: placed.zoneChangedTo ? L("La dirección queda en otra zona: el precio es el de esa zona; decíselo al pasajero.",
           "The address is in another area: the price is for that area; tell the caller.") : undefined,
@@ -311,6 +362,12 @@ export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>)
         otherVehicles: r.options.filter((o) => o.eligible && o.amountMinor !== null && o.code !== r.vehicleClass)
           .map((o) => ({ code: o.code, vehicle: label(o.code), price: formatMoney(o.amountMinor!, o.currency!, lang) })),
         validMinutes: pc.quote_expiry_minutes,
+        ...(asap ? { asapNote: pc.lead_time_minutes > 60
+          ? L(`Es lo antes posible: pedimos ${Math.round(pc.lead_time_minutes / 60)} h de anticipación. Decíselo; si lo necesita ya, ofrecé pasarle con una persona.`,
+              `That's the earliest possible: we need ${Math.round(pc.lead_time_minutes / 60)} h notice. Tell them; if they need it right now, offer a person.`)
+          : L("Es lo antes posible. Decí la hora.", "That's the earliest possible. Say the time.") } : {}),
+        ...(needsText(voiceNeeds) ? { specialRequests: needsText(voiceNeeds, lang === "en" ? "en" : "es"),
+          specialNote: L("Leé los pedidos especiales en el resumen y pasalos a book_trip.", "Read the special requests back and pass them to book_trip.") } : {}),
         paymentModes: pc.allowed_payment_modes.map((m) => ({ code: m, say: PAY_ES[m][lang === "en" ? 1 : 0] })),
       } };
     }
@@ -324,7 +381,8 @@ export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>)
       }
       const idempotencyKey = `voice:${callId}:${quoteId}`;
       const contact = { name, phone: call.phone, email: null, locale: lang };
-      const notes = str(args.notes, 300) || null;
+      // Special requests go to the driver in Spanish, whatever the call's language, before Sofía's own note.
+      const notes = [needsText(needsFromArgs(args), "es"), str(args.notes, 300)].filter(Boolean).join(" · ").slice(0, 400) || null;
       const statusToken = await deriveStatusToken(deps.statusTokenSecret, cfg.operatorId, idempotencyKey);
       try {
         const b = await deps.store.createBooking({
@@ -393,7 +451,7 @@ export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>)
         confirmed: ["confirmada", "confirmed"], cancelled: ["cancelada", "cancelled"], requested: ["solicitada", "requested"], closed: ["finalizada", "completed"] };
       return { status: 200, body: { bookings: list.map((b) => ({ reference: b.reference, spoken: spellReference(b.reference),
         state: (ST[b.state] ?? [b.state, b.state])[lang === "en" ? 1 : 0], pickup: when(b.pickupAt, cfg.timezone, lang),
-        route: b.direction === "from_airport" ? `${b.airport} → ${b.zone ?? ""}` : `${b.zone ?? ""} → ${b.airport}` })) } };
+        route: routeLabel(b) })) } };
     }
 
     case "cancel": {

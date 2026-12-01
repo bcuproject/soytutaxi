@@ -34,7 +34,7 @@ describe("Spanish WhatsApp bookings, as people really type them", () => {
 
   it("lower-case streets, corrections and airport typos", () => {
     expect(x("Salgo de corrientes 1659 y voy a puerto madero").placeText).toBe("Corrientes 1659");
-    expect(x("Salgo de corrientes 1659 y voy a puerto madero").direction).toBeUndefined();   // no airport: not "to the airport"
+    expect(x("Salgo de corrientes 1659 y voy a puerto madero")).toMatchObject({ direction: "city", dropoffText: "Puerto Madero" });   // no airport: a city trip
     expect(x("me buscas mañana a las 8 en san martin 850 y me llebas a ezeisa?")).toMatchObject({ placeText: "San Martin 850", airport: "EZE", direction: "to_airport" });
     expect(x("desde Av. Córdoba 1200 hasta el Obelisco. Perdón, me equivoqué: buscame en Córdoba 1280").placeText).toBe("Córdoba 1280");
     expect(x("a las 8. Bah, a las 8 y media mejor.").time).toBe("08:30");

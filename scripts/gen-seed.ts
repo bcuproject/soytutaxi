@@ -27,16 +27,16 @@ for (const v of DEMO_VEHICLE_CLASSES) {
 values (${OP}, ${q(v.code)}, ${q(v.labelEs)}, ${q(v.labelEn)}, ${v.maxPassengers}, ${v.maxLargeBags}, ${v.maxCarryOn}, ${q(v.maxBagUnits)}, ${v.sortOrder}, ${v.active}) on conflict do nothing;`);
 }
 for (const a of DEMO_AIRPORTS) {
-  out.push(`insert into public.airports (id, operator_id, iata, name, meeting_point_es, meeting_point_en, lat, lng)
-values (${q(a.id)}, ${OP}, ${q(a.iata)}, ${q(a.name)}, ${q(a.meetingPointEs)}, ${q(a.meetingPointEn)}, ${a.lat}, ${a.lng}) on conflict do nothing;`);
+  out.push(`insert into public.airports (id, operator_id, iata, name, meeting_point_es, meeting_point_en, lat, lng, active)
+values (${q(a.id)}, ${OP}, ${q(a.iata)}, ${q(a.name)}, ${q(a.meetingPointEs)}, ${q(a.meetingPointEn)}, ${a.lat}, ${a.lng}, ${a.active}) on conflict do nothing;`);
 }
 for (const z of DEMO_ZONES) {
   out.push(`insert into public.zones (id, operator_id, code, name, polygon) values (${q(z.id)}, ${OP}, ${q(z.code)}, ${q(z.name)}, ${j(z.polygon)}) on conflict do nothing;`);
 }
 out.push(`insert into public.policies (id, operator_id, version, label, is_demo, config, effective_from)
 values (${q(DEMO_POLICY.id)}, ${OP}, ${DEMO_POLICY.version}, ${q(DEMO_POLICY.label)}, true, ${j(DEMO_POLICY.config)}, '2026-01-01T00:00:00Z') on conflict do nothing;`);
-out.push(`insert into public.fare_rules (id, operator_id, direction, airport_id, zone_id, vehicle_class, rank, amount_minor, taxes_minor, currency, est_duration_min, effective, is_demo, version) values
-${DEMO_FARE_RULES.map((f) => `(${q(f.id)}, ${OP}, ${q(f.direction)}, ${q(f.airportId)}, ${q(f.zoneId)}, ${q(f.vehicleClass)}, ${f.rank}, ${f.amountMinor}, ${f.taxesMinor}, ${q(f.currency)}, ${f.estDurationMin}, daterange(${q(f.effectiveFrom)}, ${q(f.effectiveTo)}, '[)'), true, ${f.version})`).join(",\n")}
+out.push(`insert into public.fare_rules (id, operator_id, direction, airport_id, zone_id, vehicle_class, rank, amount_minor, taxes_minor, currency, est_duration_min, effective, is_demo, version, per_km_minor, min_total_minor) values
+${DEMO_FARE_RULES.map((f) => `(${q(f.id)}, ${OP}, ${q(f.direction)}, ${q(f.airportId)}, ${q(f.zoneId)}, ${q(f.vehicleClass)}, ${f.rank}, ${f.amountMinor}, ${f.taxesMinor}, ${q(f.currency)}, ${f.estDurationMin}, daterange(${q(f.effectiveFrom)}, ${q(f.effectiveTo)}, '[)'), true, ${f.version}, ${f.perKmMinor ?? "null"}, ${f.minTotalMinor ?? "null"})`).join(",\n")}
 on conflict do nothing;`);
 for (const v of DEMO_VEHICLES) {
   out.push(`insert into public.vehicles (id, operator_id, vehicle_class, plate, description) values (${q(v.id)}, ${OP}, ${q(v.vehicleClass)}, ${q(v.plate)}, ${q(v.description)}) on conflict do nothing;`);
@@ -45,8 +45,8 @@ for (const d of DEMO_DRIVERS) {
   out.push(`insert into public.drivers (id, operator_id, full_name, whatsapp_e164, whatsapp_verified_at, approval_status) values (${q(d.id)}, ${OP}, ${q(d.fullName)}, ${q(d.whatsappE164)}, ${d.approvalStatus === "approved" ? "now()" : "null"}, ${q(d.approvalStatus)}) on conflict do nothing;`);
   if (d.vehicleId) {
     out.push(`insert into public.driver_vehicle_allocations (operator_id, driver_id, vehicle_id, period) select ${OP}, ${q(d.id)}, ${q(d.vehicleId)}, tstzrange('2026-01-01T00:00:00Z', null, '[)') where not exists (select 1 from public.driver_vehicle_allocations where driver_id = ${q(d.id)});`);
-    // Demo shift: every day 05:00–23:00 local.
-    out.push(`insert into public.driver_availability (operator_id, driver_id, kind, weekday, start_local, end_local, effective) select ${OP}, ${q(d.id)}, 'recurring_shift', wd, '05:00', '23:00', daterange('2026-01-01', null, '[)') from generate_series(0,6) wd where not exists (select 1 from public.driver_availability where driver_id = ${q(d.id)});`);
+    // Demo shift: every day 05:00–23:59 local.
+    out.push(`insert into public.driver_availability (operator_id, driver_id, kind, weekday, start_local, end_local, effective) select ${OP}, ${q(d.id)}, 'recurring_shift', wd, '05:00', '23:59', daterange('2026-01-01', null, '[)') from generate_series(0,6) wd where not exists (select 1 from public.driver_availability where driver_id = ${q(d.id)});`);
   }
 }
 

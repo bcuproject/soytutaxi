@@ -19,8 +19,44 @@ export interface Extracted {
   carryOn?: number;
   language?: Locale;
   wantsStaff?: boolean;
+  /** City trips (no airport): where to. With a pickup place and no airport, direction becomes "city". */
+  dropoffText?: string;
   /** "el vuelo sale a las 10:20": the flight's take-off time, NOT the pickup time (the pickup is earlier). */
   flightDeparts?: string;
+  /** "para ahora", "lo antes posible", "ya mismo": the first time we can do. */
+  asap?: boolean;
+  /** Things the driver must know: wheelchair (folding? can move to the seat?), child seat. */
+  wheelchair?: { folding?: boolean; transfer?: boolean };
+  childSeat?: boolean;
+  /** "dos taxis", "cuatro en un auto y tres en el otro". */
+  vehicles?: number;
+  split?: number[];
+}
+
+// ------------------------------------------------------------------------------------------ special requests
+const ASAP = /\b(?:(?:para|tazi|taxi|auto|remis|uno|un auto)\s+(?:ahora|aora|ahorita)\b|(?:ahora|aora) mismo|ya mismo|lo antes posible|lo mas pronto posible|cuanto antes|lo antes que se pueda|asap|as soon as possible|right now|right away)/;
+const SMALL_NUM: Record<string, number> = { un: 1, uno: 1, una: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6, siete: 7, ocho: 8, nueve: 9, diez: 10,
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8 };
+const numWord = (w: string) => (/^\d{1,2}$/.test(w) ? +w : SMALL_NUM[w] ?? null);
+
+/** Wheelchair, child seat, more than one car and how people split between them; and "as soon as possible". */
+export function parseSpecial(text: string): Pick<Extracted, "asap" | "wheelchair" | "childSeat" | "vehicles" | "split"> {
+  const t = strip(text), out: Pick<Extracted, "asap" | "wheelchair" | "childSeat" | "vehicles" | "split"> = {};
+  if (ASAP.test(t)) out.asap = true;
+  if (/silla de ruedas|sillas de ruedas|wheel ?chair/.test(t)) {
+    const w: { folding?: boolean; transfer?: boolean } = {};
+    if (/no (?:es )?plegable|not fold|doesn'?t fold|no se pliega/.test(t)) w.folding = false;
+    else if (/plegable|se pliega|folding|folds/.test(t)) w.folding = true;
+    if (/no puede (?:pasar(?:se)?|subir(?:se)?) al asiento|can'?t (?:transfer|move) to|cannot (?:transfer|move) to/.test(t)) w.transfer = false;
+    else if (/(?:puede|pueden) (?:pasar(?:se)?|subir(?:se)?) al asiento|transfer to (?:a |the )?seat|move to (?:a |the )?seat/.test(t)) w.transfer = true;
+    out.wheelchair = w;
+  }
+  if (/\bsillita|silla (?:de |para )?(?:bebe|nene|nena|chico|auto|infantil|nino)|butaca|booster|huevito|child ?seat|baby ?seat|car ?seat/.test(t)) out.childSeat = true;
+  const v = /\b(\d|dos|tres|cuatro|two|three|four)\s+(?:taxis|tazis|autos|coches|remises|remis|vehiculos|cars|cabs|camionetas|vans)\b/.exec(t);
+  if (v && (numWord(v[1]) ?? 0) >= 2) out.vehicles = numWord(v[1])!;
+  const sp = /\b(\w+)\s+(?:en|in)\s+(?:un|uno|one|el primer|the first)\s*(?:auto|taxi|car|coche)?\b[^.?!]*?\b(?:y|and)\s+(\w+)\s+(?:en|in)\s+(?:el otro|otro|the other|another)/.exec(t);
+  if (sp && numWord(sp[1]) && numWord(sp[2])) { out.split = [numWord(sp[1])!, numWord(sp[2])!]; out.vehicles ??= 2; }
+  return out;
 }
 
 export const strip = (s: string) =>
@@ -388,6 +424,56 @@ export const wantsBooking = (text: string) => {
 
 export const wantsStatus = (text: string) => /\b(mi reserva|estado|status|my booking|check booking|consultar)\b/.test(strip(text));
 
+// ------------------------------------------------------------------------------------------ city trips
+/** Words that introduce where the passenger is going ("hasta", "llevame a", "y voy a"…), typos included. */
+const TO_WORDS = String.raw`(?:hasta|asta|hacia|llevame|llebame|llevarme|me llevas|me llebas|me llevás|llevanos|vamos|voy|vamos al|voy al|destino)`;
+const FROM_WORDS = String.raw`(?:desde|dsd|de|del|buscame|buscanos|pasame a buscar|retirame|me buscas|me buscás|salgo|salimos|retiro)`;
+
+/** A place said without a house number ("Plaza Italia", "el Obelisco", "la terminal de micros de Retiro"). */
+function namedPlace(seg: string): string | null {
+  const m = /^\s*(?:a|al|en|por|de|del|el|la|los|las|a la|al restaurante|en el|en la|por el|por la)?\s*([^.,;!?¿]+)/iu.exec(seg);
+  if (!m) return null;
+  let p = m[1].replace(/\s+(?:y|para|somos|con|a las|el (?:lunes|martes|miercoles|miércoles|jueves|viernes|sabado|sábado|domingo)|mañana|manana|hoy|que|porque)\b.*$/iu, "").trim();
+  p = p.replace(/^(?:el|la|los|las)\s+/i, "").trim();
+  if (p.length < 3 || p.length > 80 || /^(aeropuerto|ezeiza|aeroparque|vuelo|hotel)$/i.test(p)) return null;
+  return p.replace(/(?<![\p{L}\p{N}'])\p{L}/gu, (c) => c.toUpperCase()).replace(/ (En|De|Del|La|Las|Los|El|Y) /g, (w) => w.toLowerCase());
+}
+
+/**
+ * Pickup and drop-off of a trip with no airport ("desde Av. Córdoba 1280 hasta el Teatro Colón", "de cabildo 2200
+ * asta plaza serrano"). Corrections win: the part after "perdón, me equivoqué…" is read first. Null if it isn't
+ * a two-place trip or an airport is mentioned.
+ */
+export function parseCityTrip(text: string): { from: string; to: string } | null {
+  if (parseAirport(text) || /\baeropuerto\b/i.test(strip(text))) return null;
+  const parts = text.split(CORRECTION);
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const seg = parts[i];
+    const m = new RegExp(String.raw`\b${TO_WORDS}\s+(?:a\s+|al\s+|hasta\s+)?`, "iu").exec(seg);
+    if (!m) continue;
+    // The destination is what follows "hasta…" in this part; a later correction is read on its own below.
+    const before = seg.slice(0, m.index), after = seg.slice(m.index + m[0].length);
+    const to = parsePlaceOnce(` a ${after}`) ?? namedPlace(after);
+    let from = parsePlaceOnce(before);
+    if (!from) {
+      const f = new RegExp(String.raw`\b${FROM_WORDS}\s+(?:en\s+|por\s+)?`, "iu").exec(before);
+      if (f) from = parsePlaceOnce(before.slice(f.index)) ?? namedPlace(before.slice(f.index + f[0].length));
+    }
+    // A later correction that only gives a new pickup ("…perdón: buscame en Córdoba 1280") replaces it.
+    for (let j = parts.length - 1; j > i && to; j--) {
+      const p = parsePlaceOnce(parts[j]);
+      if (p && strip(p) !== strip(to)) { from = p; break; }
+    }
+    if (to && from && strip(to) !== strip(from)) return { from, to };
+    if (to && i > 0) {
+      // "…perdón: buscame en Córdoba 1280 y llevame al Teatro Colón": the pickup may be before the correction.
+      const earlier = parseCityTrip(parts.slice(0, i).join(" "));
+      if (earlier) return { from: from ?? earlier.from, to };
+    }
+  }
+  return null;
+}
+
 /** Everything that can be read from one message without AI. */
 export function extractAll(text: string, zones: Zone[], today: string, locale: Locale): Extracted {
   const e: Extracted = {};
@@ -409,10 +495,21 @@ export function extractAll(text: string, zones: Zone[], today: string, locale: L
   if (tm && !/^\s*\d{1,2}\s*$/.test(text)) e.time = tm;
   const f = parseFlight(text); if (f) e.flight = f;
   const place = parsePlace(text); if (place) e.placeText = place;
+  // Two places and no airport: a city trip (pickup → drop-off).
+  if (!e.direction && !e.airport) {
+    const trip = parseCityTrip(text);
+    if (trip) { e.direction = "city"; e.placeText = trip.from; e.dropoffText = trip.to; delete e.zoneCode; }
+  }
   const p = parseCount(text, "passengers"); if (p !== null) e.passengers = p;
   const l = parseCount(text, "large"); if (l !== null) e.largeBags = l;
   const c = parseCount(text, "carry"); if (c !== null) e.carryOn = c;
+  // "sin valijas", "sin equipaje", "no luggage": zero (only when no number was given).
+  const st = strip(text);
+  const noLuggage = /\b(?:sin (?:equipaje|nada de equipaje)|no (?:luggage|bags)|without (?:luggage|bags))\b/.test(st);
+  if (e.largeBags === undefined && (noLuggage || /\bsin (?:valijas?|maletas?|valija grande)\b/.test(st))) e.largeBags = 0;
+  if (e.carryOn === undefined && (noLuggage || /\b(?:sin|ni) (?:bolsos?|bolsitos?|mochilas?|equipaje de mano)\b/.test(st))) e.carryOn = 0;
   const lang = detectLanguage(text); if (lang) e.language = lang;
   if (wantsStaff(text)) e.wantsStaff = true;
+  Object.assign(e, parseSpecial(text));
   return e;
 }

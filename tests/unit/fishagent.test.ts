@@ -22,7 +22,7 @@ describe("Sofía on a Fish agent", () => {
       .toMatchObject({ direction: "to_airport", passengers: 2, largeBags: 1, carryOn: 0, addressConfirmed: false, vehicleClass: "" });
     expect(fishArgs("cancel", { reference: "STT-AB12CD", confirm: "true" })).toEqual({ reference: "STT-AB12CD", confirm: true });
     expect(fishArgs("note", { note: "x", callback: "sí" })).toEqual({ note: "x", callback: true });
-    expect(fishArgs("book", { quote_id: "q", name: "Ana", payment_mode: "prepaid", notes: "" })).toEqual({ quoteId: "q", name: "Ana", paymentMode: "prepaid", notes: "" });
+    expect(fishArgs("book", { quote_id: "q", name: "Ana", payment_mode: "prepaid", notes: "" })).toMatchObject({ quoteId: "q", name: "Ana", paymentMode: "prepaid", notes: "" });
   });
 
   it("copies the source agent's voice and conversation, without its phone transfers, with our tools and hang-up", () => {

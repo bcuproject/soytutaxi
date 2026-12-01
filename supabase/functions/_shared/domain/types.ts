@@ -1,6 +1,7 @@
 // Shared domain types. Runs unchanged in Deno (Edge Functions), the browser and Node (tests).
 
-export type Direction = "from_airport" | "to_airport";
+/** "city": a ride between two addresses in the city, priced by road distance (1 Dec). */
+export type Direction = "from_airport" | "to_airport" | "city";
 export type Locale = "es-AR" | "en";
 export type PaymentMode = "prepaid" | "pay_on_pickup_cash" | "pay_on_pickup_card" | "account";
 export type BookingSource = "web" | "whatsapp" | "staff" | "phone" | "voice";
@@ -65,6 +66,9 @@ export interface FareRule {
   version: number;
   active: boolean;
   isDemo: boolean;
+  /** City trips (direction "city"): amountMinor is the flagfall, plus this per road km, never below minTotalMinor. */
+  perKmMinor?: number | null;
+  minTotalMinor?: number | null;
 }
 
 export interface PolicyConfig {
@@ -139,6 +143,10 @@ export interface JourneyInput {
   /** Local time HH:mm. from_airport: scheduled arrival; to_airport: pickup time. */
   time: string;
   flightDesignator?: string | null;
+  /** City trips: the drop-off address, and the road distance / time between the two (from the map). */
+  dropoff?: PlaceInput | null;
+  distanceKm?: number | null;
+  durationMin?: number | null;
   passengers: number;
   largeBags: number;
   carryOn: number;
@@ -160,7 +168,8 @@ export interface NormalizedJourney {
   direction: Direction;
   airportIata: string;
   airportId: string;
-  zoneId: string;
+  /** City trips: the pickup's zone if it's in one, else null. */
+  zoneId: string | null;
   zoneCode: string;
   pickup: Place;
   dropoff: Place;
@@ -179,6 +188,8 @@ export interface NormalizedJourney {
   largeBags: number;
   carryOn: number;
   locale: Locale;
+  /** City trips: road distance used for the price. */
+  distanceKm?: number | null;
 }
 
 export interface FieldError {

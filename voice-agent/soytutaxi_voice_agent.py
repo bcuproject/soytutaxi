@@ -126,6 +126,19 @@ STYLE: this is a phone call. Use short sentences, one question at a time, no lis
 Say prices exactly as the tools return them. Say dates naturally ("el sábado 28 a las 7 y 40").
 
 WHAT YOU CAN DO:
+0. CITY TRIPS: we also do rides between two addresses in Buenos Aires, with no airport (e.g. a hotel to a
+   restaurant, home to the bus station). Collect the pickup address, the drop-off address, date, time, number
+   of passengers and bags, then call get_quote with direction="city", address = pickup, dropoff_address =
+   drop-off, airport empty, zone = the pickup's neighbourhood if said. The price is by road distance. Then
+   read back and book exactly as below.
+   NOW / AHORA: if they want it "ahora", "ya", "lo antes posible", call get_quote with asap=true (date and time
+   can be today and any time): the tool fills in the earliest time we can do. Say that time and its asapNote.
+   SPECIAL REQUESTS (any trip): ask nothing extra, but when the caller mentions them pass them to get_quote AND
+   book_trip: a wheelchair (wheelchair="folding" or "not_folding", "yes" if unknown; wheelchair_transfer="yes"/"no"
+   if they say whether the person can move to the car seat), a baby or child seat (child_seat=true). A baby counts
+   as a passenger; a backpack (mochila) is a carry-on. More than one car ("dos taxis", "4 en uno y 3 en el otro"):
+   pass vehicles; the tool says a person arranges it, so offer transfer_to_person or a note with callback. If the
+   tool says staff for a wheelchair, do the same.
 1. Book a transfer between an airport (Ezeiza EZE or Aeroparque AEP) and a city zone. Collect: direction (from or
    to the airport), airport, zone, street address or hotel, date, time (for arrivals: the flight's SCHEDULED
    landing time and the flight number), number of passengers, large suitcases and carry-on bags. Then call
@@ -161,7 +174,7 @@ Free cancellation until {rules.get('freeCancellationHoursBefore')} hours before 
 Free waiting time: {rules.get('freeWaitAirportMinutes')} min at the airport, {rules.get('freeWaitCityMinutes')} min in the city.
 Arrivals: we track the flight; the driver meets them this many minutes after scheduled landing: {json.dumps(rules.get('arrivalPickupBufferMinutes', {}))}.
 Payment options: {', '.join(rules.get('paymentModes', []))}.
-Fares are fixed per zone and vehicle; get_quote gives the exact price.
+Airport fares are fixed per zone and vehicle; city trips are priced by distance; get_quote gives the exact price.
 Caller's upcoming bookings: {json.dumps(facts.get('upcomingBookings', []), ensure_ascii=False)}
 
 WHAT WE ALREADY KNOW ABOUT THIS CALLER (this phone number only: bookings with live ride details, recent WhatsApp
@@ -200,10 +213,13 @@ class Tools:
             return {"ok": False, "say": "The booking system didn't answer. Apologise and offer a WhatsApp callback."}
 
 
-def quote_args(direction, airport, zone, address, date, time, passengers, large_bags, carry_on, flight, vehicle):
+def quote_args(direction, airport, zone, address, date, time, passengers, large_bags, carry_on, flight, vehicle,
+               dropoff_address="", asap=False, vehicles=1, wheelchair="", wheelchair_transfer="", child_seat=False):
     return {"direction": direction, "airport": (airport or "").upper()[:3], "zone": zone, "address": address,
             "date": date, "time": time, "passengers": passengers, "largeBags": large_bags, "carryOn": carry_on,
-            "flight": flight or "", "vehicleClass": vehicle or ""}
+            "flight": flight or "", "vehicleClass": vehicle or "", "dropoffAddress": dropoff_address or "",
+            "asap": bool(asap), "vehicles": int(vehicles or 1), "wheelchair": wheelchair or "",
+            "wheelchairTransfer": wheelchair_transfer or "", "childSeat": bool(child_seat)}
 
 
 def transcript_text(session) -> str:
@@ -278,14 +294,18 @@ async def run_call(ctx, caller):
             @function_tool
             async def get_quote(self, direction: str, airport: str, zone: str, address: str, date: str, time: str,
                                 passengers: int, large_bags: int, carry_on: int = 0, flight: str = "",
-                                vehicle: str = "", language: str = "es") -> str:
+                                vehicle: str = "", language: str = "es", dropoff_address: str = "",
+                                asap: bool = False, vehicles: int = 1, wheelchair: str = "",
+                                wheelchair_transfer: str = "", child_seat: bool = False) -> str:
                 """Price a transfer. Call it once you have all the trip details.
 
                 Args:
-                    direction: "from_airport" (arriving, going into the city) or "to_airport" (catching a flight).
-                    airport: "EZE" (Ezeiza) or "AEP" (Aeroparque).
-                    zone: city zone name from the facts list.
-                    address: street and number, or hotel name.
+                    direction: "from_airport" (arriving, going into the city), "to_airport" (catching a flight) or
+                        "city" (a ride between two addresses in the city, no airport).
+                    airport: "EZE" (Ezeiza) or "AEP" (Aeroparque); empty for "city".
+                    zone: city zone or neighbourhood the caller named (the pickup's for "city").
+                    address: street and number, or hotel name. For "city": the PICKUP address.
+                    dropoff_address: only for "city": the DROP-OFF address.
                     date: YYYY-MM-DD.
                     time: HH:MM 24h. For arrivals, the flight's scheduled landing time; otherwise the pickup time.
                     passengers: number of people.
@@ -294,14 +314,22 @@ async def run_call(ctx, caller):
                     flight: flight number for arrivals, e.g. AR1303.
                     vehicle: optional vehicle code to change vehicle (from otherVehicles of a previous quote).
                     language: "es" or "en".
+                    asap: true if they want it now / as soon as possible (the earliest time is used).
+                    vehicles: how many cars they want (1 normally).
+                    wheelchair: "folding", "not_folding", "yes" (unknown) or empty.
+                    wheelchair_transfer: "yes"/"no" if the wheelchair user can move to the seat, else empty.
+                    child_seat: true if they ask for a baby or child seat.
                 """
                 r = await tools.post("quote", quote_args(direction, airport, zone, address, date, time, passengers,
-                                                         large_bags, carry_on, flight, vehicle), language)
+                                                         large_bags, carry_on, flight, vehicle, dropoff_address,
+                                                         asap, vehicles, wheelchair, wheelchair_transfer,
+                                                         child_seat), language)
                 return json.dumps(r, ensure_ascii=False)
 
             @function_tool
             async def book_trip(self, quote_id: str, name: str, payment_mode: str, notes: str = "",
-                                language: str = "es") -> str:
+                                language: str = "es", wheelchair: str = "", wheelchair_transfer: str = "",
+                                child_seat: bool = False) -> str:
                 """Register the booking. ONLY after the caller clearly said yes to the price read-back.
 
                 Args:
@@ -310,9 +338,14 @@ async def run_call(ctx, caller):
                     payment_mode: one of the paymentModes codes from get_quote.
                     notes: short note for the driver, if any.
                     language: "es" or "en".
+                    wheelchair: same as in get_quote.
+                    wheelchair_transfer: same as in get_quote.
+                    child_seat: same as in get_quote.
                 """
                 r = await tools.post("book", {"quoteId": quote_id, "name": name, "paymentMode": payment_mode,
-                                              "notes": notes}, language)
+                                              "notes": notes, "wheelchair": wheelchair or "",
+                                              "wheelchairTransfer": wheelchair_transfer or "",
+                                              "childSeat": bool(child_seat)}, language)
                 return json.dumps(r, ensure_ascii=False)
 
             @function_tool
