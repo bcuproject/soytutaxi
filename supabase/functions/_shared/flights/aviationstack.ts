@@ -2,6 +2,7 @@
 // Quirk: AviationStack writes each airport's LOCAL time with a "+00:00" suffix; the real offset comes from
 // the airport's `timezone`, so times are converted here. The free plan has no HTTPS: we try HTTPS first and
 // fall back to HTTP only when the API says HTTPS isn't in the plan.
+import type { RouteFlight } from "./search.ts";
 import type { DepartureInfo, BoardFlight, FlightInfo, FlightProvider, FlightStatus } from "./aerodatabox.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -102,6 +103,22 @@ export function parseDepartureAs(body: Any, airport: string, wantDate: string): 
   return null;
 }
 
+/** AviationStack /flights rows for one route → one entry per operated flight (no codeshares), UTC times. */
+export function parseRouteAs(body: Any): RouteFlight[] {
+  const seen = new Set<string>();
+  const out: RouteFlight[] = [];
+  for (const f of body?.data ?? []) {
+    if (f?.flight?.codeshared) continue;
+    const a = normaliseAs(f, "arr");
+    const departs = localWallToUtc(f?.departure?.scheduled, f?.departure?.timezone);
+    if (!a || !departs || seen.has(a.number)) continue;
+    seen.add(a.number);
+    out.push({ number: a.number, airline: a.airline, from: String(f?.departure?.iata ?? ""), to: String(f?.arrival?.iata ?? ""),
+      departs, arrives: a.scheduled });
+  }
+  return out.sort((x, y) => x.arrives.localeCompare(y.arrives));
+}
+
 export function aviationStack(cfg: { key: string }, fetchImpl: typeof fetch = fetch, now = () => Date.now()): FlightProvider {
   let scheme: "https" | "http" = "https";
   async function get(path: string, params: Record<string, string>) {
@@ -134,6 +151,11 @@ export function aviationStack(cfg: { key: string }, fetchImpl: typeof fetch = fe
       } catch {
         return [];
       }
+    },
+    async route(dep, arr) {
+      // Live flights on a route (today's and tomorrow's on our plan). Codeshares are left out: one row per real flight.
+      const body = await get("flights", { dep_iata: dep.toUpperCase(), arr_iata: arr.toUpperCase(), limit: "100" });
+      return parseRouteAs(body);
     },
     async departure(number, airport, date) {
       const code = number.toUpperCase().replace(/\s+/g, "");

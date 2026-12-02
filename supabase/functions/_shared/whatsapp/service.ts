@@ -1,6 +1,7 @@
 // Orchestration for the whatsapp Edge Function, independent of Deno: webhook processing (dedupe,
 // conversation state with optimistic locking, staff takeover, replies) and the notification outbox.
 
+import type { FlightDeps } from "./flightsChat.ts";
 import type { OperatorConfig } from "../domain/types.ts";
 import type { CancelTerms, Store } from "../api/store.ts";
 import type { Assistant, Extractor } from "./ai.ts";
@@ -100,6 +101,8 @@ export interface ServiceDeps {
   driverLine?: { phoneId: string; sender: Sender } | null;
   /** Google Maps address check; returns null while GOOGLE_MAPS_API_KEY isn't set. */
   geocoder?(): Geocoder | null;
+  /** Flights on WhatsApp (find my flight, status, demo tickets) for this operator. */
+  flights?(cfg: OperatorConfig, waId: string): FlightDeps | null;
   /** Answers free questions from the facts and the customer's memory (needs AI_API_KEY). */
   assistant?: Assistant | null;
   now?: () => Date;
@@ -238,6 +241,7 @@ async function handleOne(msg: InboundMessage, cfg: OperatorConfig, deps: Service
       customerContext: deps.db.customerContext ? (phone) => deps.db.customerContext!(cfg.operatorId, phone) : undefined,
       dateFlowId: deps.templates?.["flow.datetime"]?.name ?? null,
       geocoder: deps.geocoder?.() ?? null,
+      flights: deps.flights?.(cfg, conv.waId) ?? null,
       reviewImage: deps.reviewImage ?? null,
     });
     const saved = await deps.db.saveConversation(row.id, row.version, r.step, r.draft, r.locale, r.bookingId ?? null, r.needsStaff ? true : null);

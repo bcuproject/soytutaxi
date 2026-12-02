@@ -27,6 +27,8 @@ export interface FlightProvider {
   flight(number: string, localDate: string): Promise<FlightInfo[]>;
   /** A flight leaving `airport` on a local date (for the to-airport pickup suggestion). Optional per provider. */
   departure?(number: string, airport: string, localDate: string): Promise<DepartureInfo | null>;
+  /** Live flights from `dep` to `arr` (WhatsApp "find my flight"). Optional per provider. */
+  route?(dep: string, arr: string): Promise<import("./search.ts").RouteFlight[]>;
 }
 
 export interface DepartureInfo {

@@ -36,6 +36,9 @@ import { googleGeocoder, type Geocoder } from "../_shared/geo/google.ts";
 import { withKnownPlaces } from "../_shared/geo/known.ts";
 import { aeroDataBox, type FlightProvider } from "../_shared/flights/aerodatabox.ts";
 import { aviationStack } from "../_shared/flights/aviationstack.ts";
+import { cityByIata, localParts, simulatedStatus, tzOf } from "../_shared/flights/search.ts";
+import type { FlightDeps } from "../_shared/whatsapp/flightsChat.ts";
+import type { OperatorConfig } from "../_shared/domain/types.ts";
 import { callAction, fishAttrs, processOutbox, processWebhook, sendAndRecord, type CallRow, type ConversationRow, type ServiceDeps, type WaDb } from "../_shared/whatsapp/service.ts";
 
 function serviceKey(): string {
@@ -262,6 +265,46 @@ async function flightStatus(flight: string, date: string, tz: string, ours: stri
   };
 }
 
+// Flights on WhatsApp (2 Dec): find my flight, any flight's status, demo tickets. Answers are cached for a few
+// minutes: each AviationStack request counts against the plan (it already answered "rate limit" today).
+const flightCache = new Map<string, { at: number; v: unknown }>();
+async function cachedFor<T>(key: string, ms: number, fn: () => Promise<T>): Promise<T> {
+  const hit = flightCache.get(key);
+  if (hit && Date.now() - hit.at < ms) return hit.v as T;
+  const v = await fn();
+  if (flightCache.size > 500) flightCache.clear();
+  flightCache.set(key, { at: Date.now(), v });
+  return v;
+}
+function waFlights(cfg: OperatorConfig, waId: string): FlightDeps {
+  const p = flightsNow();
+  const ours = offeredAirports(cfg).map((a) => a.iata);
+  return {
+    route: p?.route ? (dep, arr) => cachedFor(`route:${dep}:${arr}`, 15 * 60_000, () => p.route!(dep, arr)) : undefined,
+    async status(flight, date) {
+      try {
+        if (!p) throw new Error("no_flight_provider");
+        const list = await cachedFor(`status:${flight}:${date}`, 5 * 60_000, () => p.flight(flight, date));
+        const f = list.find((x) => ours.includes(x.airport)) ?? list[0];
+        if (!f) return null;
+        const tz = tzOf(cityByIata(f.airport) ?? cityByIata("EZE")!);
+        const hm = (iso: string | null) => (iso ? localParts(iso, tz).time : null);
+        return { flight: f.number, airline: f.airline || null, from: f.other.iata, to: f.airport || null, date: f.date, status: f.status,
+          scheduled: hm(f.scheduled), estimated: hm(f.estimated), landed: hm(f.actual), terminal: f.terminal, belt: f.belt };
+      } catch (e) {
+        log({ level: "warn", where: "wa-flight-status", flight, error: String((e as Error)?.message ?? e).slice(0, 200) });
+        return cfg.demoMode ? simulatedStatus(flight, date, new Date()) : null;      // demo: say it's simulated
+      }
+    },
+    order: async (o) => {
+      const r = await rpc<{ pnr: string }>("wa_flight_order_demo", { p_operator: cfg.operatorId, p_wa_id: waId, p_order: {
+        name: o.name, passengers: o.passengers, from: o.from, to: o.to, flight: o.offer.number, airline: o.offer.airline,
+        departs: o.offer.departs, arrives: o.offer.arrives, totalMinor: o.totalMinor, currency: o.currency } });
+      return { pnr: r.pnr };
+    },
+  };
+}
+
 const deps: ServiceDeps = {
   db: waDb, store, sender, log, statusTokenSecret: STATUS_SECRET, publicAppUrl: PUBLIC_APP_URL,
   get templates() { return RT.templates; },
@@ -275,6 +318,7 @@ const deps: ServiceDeps = {
       : undefined;
   },
   geocoder: () => geocoderNow(),
+  flights: (cfg, waId) => waFlights(cfg, waId),
   // The SoyTuTaxi banner on top of the booking summary (WA_REVIEW_IMAGE to use another; "off" for none).
   reviewImage: env("WA_REVIEW_IMAGE") === "off" ? null : env("WA_REVIEW_IMAGE") || "https://raw.githubusercontent.com/bcuproject/soytutaxi/main/public/wa-header-traslados.jpg",
   // Voice notes on either number: same WhatsApp token downloads them; Fish Audio turns them into text.

@@ -17,6 +17,7 @@ import { ApiError, type CancelTerms, type Store } from "../api/store.ts";
 import type { Assistant, Extractor } from "./ai.ts";
 import { customerFacts, operatorFacts, type CustomerContext } from "./facts.ts";
 import { say } from "./copy.ts";
+import { flightChat, type FlightDeps, type FlightDraft } from "./flightsChat.ts";
 import type { InboundMessage, Outbound } from "./meta.ts";
 import {
   extractAll, mentionsDay, noFlight, saysNoFlightNumber, parseCount, parseDate, parseFlight, parseTime, strip, wantsBooking, wantsCancel, wantsMenu, wantsStaff, wantsStatus,
@@ -25,9 +26,11 @@ import {
 
 export type Step =
   | "menu" | "direction" | "airport" | "zone" | "address" | "dropoff" | "pick" | "date" | "date_pick" | "time" | "flight"
-  | "passengers" | "bags" | "carry" | "review" | "change" | "vehicle" | "name" | "payment" | "done" | "handoff" | "rate_comment" | "arrival_door" | "amend";
+  | "passengers" | "bags" | "carry" | "review" | "change" | "vehicle" | "name" | "payment" | "done" | "handoff" | "rate_comment" | "arrival_door" | "amend"
+  // Flights (flightsChat.ts): find my flight, and tickets (demo).
+  | "fs_origin" | "fs_pick" | "tk_route" | "tk_date" | "tk_pick" | "tk_name" | "tk_confirm";
 
-export interface Draft {
+export interface Draft extends FlightDraft {
   direction?: Direction;
   airport?: string;
   zoneCode?: string;
@@ -177,6 +180,8 @@ export interface EngineDeps {
   dateFlowId?: string | null;
   /** Google Maps address check (GOOGLE_MAPS_API_KEY). Absent → addresses are taken as typed. */
   geocoder?: Geocoder | null;
+  /** Flights on WhatsApp: find my flight, any flight's status, tickets (demo). Absent → only the parts that need no data. */
+  flights?: FlightDeps | null;
 }
 
 export interface EngineResult {
@@ -326,6 +331,19 @@ class Turn {
       this.textOut(this.t("cancelled"));
       return this.menu(false);
     }
+    // Flights: find my flight (arrivals), a flight's status, tickets (demo).
+    if (this.msg.type === "text" || this.msg.type === "reply") {
+      const turn = this;
+      const fc = {
+        get step() { return turn.step; }, set step(v: string) { turn.step = v as Step; },
+        get draft() { return turn.draft; },
+        get locale() { return turn.locale; }, set locale(v: Locale) { turn.locale = v; }, replies: this.replies, text: this.text, id: this.id, today: this.today, cfg: this.deps.cfg,
+        flights: this.deps.flights ?? undefined, profileName: this.conv.profileName, phone: this.phone,
+        next: () => turn.next(), resetDraft: () => turn.resetDraft(),
+      };
+      if (await flightChat(fc)) return;
+    }
+
     if (this.id === "menu:check" || (this.text && wantsStatus(this.text) && ["menu", "done", "handoff"].includes(this.step)
         && !(this.canAmend() && AMEND_WORDS.test(strip(this.text))))) return this.listBookings();
     if (this.step === "handoff" && !this.id.startsWith("menu:") && !wantsMenu(this.text)) {
@@ -1038,7 +1056,10 @@ class Turn {
         return;
       case "flight":
         this.step = "flight";
-        this.textOut(this.t("askFlight"));
+        // 🔎 Find my flight (2 Dec): the passenger who doesn't know the number picks it from that day's arrivals.
+        this.replies.push({ type: "buttons", text: this.t("askFlight"), buttons: [
+          { id: "fl:search", title: this.locale === "en" ? "🔎 Find my flight" : "🔎 Buscar mi vuelo" },
+          { id: "fl:none", title: this.locale === "en" ? "I don't have it" : "No lo tengo" }] });
         return;
       case "passengers":
         this.step = "passengers";

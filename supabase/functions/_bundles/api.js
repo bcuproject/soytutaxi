@@ -1757,6 +1757,26 @@ function parseDepartureAs(body, airport, wantDate) {
   }
   return null;
 }
+function parseRouteAs(body) {
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const f of body?.data ?? []) {
+    if (f?.flight?.codeshared) continue;
+    const a = normaliseAs(f, "arr");
+    const departs = localWallToUtc(f?.departure?.scheduled, f?.departure?.timezone);
+    if (!a || !departs || seen.has(a.number)) continue;
+    seen.add(a.number);
+    out.push({
+      number: a.number,
+      airline: a.airline,
+      from: String(f?.departure?.iata ?? ""),
+      to: String(f?.arrival?.iata ?? ""),
+      departs,
+      arrives: a.scheduled
+    });
+  }
+  return out.sort((x, y) => x.arrives.localeCompare(y.arrives));
+}
 function aviationStack(cfg, fetchImpl = fetch, now = () => Date.now()) {
   let scheme = "https";
   async function get(path, params) {
@@ -1791,6 +1811,10 @@ function aviationStack(cfg, fetchImpl = fetch, now = () => Date.now()) {
       } catch {
         return [];
       }
+    },
+    async route(dep, arr) {
+      const body = await get("flights", { dep_iata: dep.toUpperCase(), arr_iata: arr.toUpperCase(), limit: "100" });
+      return parseRouteAs(body);
     },
     async departure(number, airport, date) {
       const code = number.toUpperCase().replace(/\s+/g, "");

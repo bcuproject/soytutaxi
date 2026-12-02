@@ -25,10 +25,10 @@ function airportSpokenName(a) {
   const short = a.shortName?.replace(/\s*\([A-Z]{3}\)\s*$/, "").trim();
   return short || (a.iata === "EZE" ? "Ezeiza" : a.iata === "AEP" ? "Aeroparque" : a.name);
 }
-function airportsSentence(cfg, lang) {
+function airportsSentence(cfg, lang2) {
   const names = offeredAirports(cfg).map(airportSpokenName);
   if (names.length <= 1) return names.join("");
-  return `${names.slice(0, -1).join(", ")} ${lang === "en" ? "or" : "o"} ${names[names.length - 1]}`;
+  return `${names.slice(0, -1).join(", ")} ${lang2 === "en" ? "or" : "o"} ${names[names.length - 1]}`;
 }
 function departureLeadMinutes(a) {
   if (a?.departureLeadMin) return a.departureLeadMin;
@@ -36,8 +36,8 @@ function departureLeadMinutes(a) {
 }
 var norm = (s) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/\s+/g, " ").trim();
 var escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-function airportFromAliases(text, airports) {
-  const t = norm(text);
+function airportFromAliases(text2, airports) {
+  const t = norm(text2);
   const pairs = airports.filter((a) => a.active && a.iata !== CITY_PLACE_IATA).flatMap((a) => (a.aliases ?? []).map((al) => [norm(al), a.iata])).filter(([al]) => al.length >= 3).sort((a, b) => b[0].length - a[0].length);
   for (const [alias, iata] of pairs) if (new RegExp(`\\b${escape(alias)}\\b`).test(t)) return iata;
   return null;
@@ -325,9 +325,9 @@ import { createClient as createClient2 } from "npm:@supabase/supabase-js@2";
 
 // supabase/functions/_shared/api/store.ts
 var ApiError = class extends Error {
-  constructor(status2, code, message, fields, extra) {
+  constructor(status3, code, message, fields, extra) {
     super(message ?? code);
-    this.status = status2;
+    this.status = status3;
     this.code = code;
     this.fields = fields;
     this.extra = extra;
@@ -525,8 +525,8 @@ var SupabaseStore = class {
     if (error) throw mapPgError(error);
     return data;
   }
-  async arrivalUpdate(reference, tokenHash, status2, door) {
-    const { data, error } = await this.db.rpc("passenger_arrival", { p_reference: reference, p_token_hash: tokenHash, p_status: status2, p_door: door });
+  async arrivalUpdate(reference, tokenHash, status3, door) {
+    const { data, error } = await this.db.rpc("passenger_arrival", { p_reference: reference, p_token_hash: tokenHash, p_status: status3, p_door: door });
     if (error) throw mapPgError(error);
     return data;
   }
@@ -540,8 +540,8 @@ var SupabaseStore = class {
 };
 function mapPgError(e) {
   if (e.code === "P0001" && e.message) {
-    const status2 = Number(e.details) || 422;
-    return new ApiError(status2, e.message, e.hint ?? e.message);
+    const status3 = Number(e.details) || 422;
+    return new ApiError(status3, e.message, e.hint ?? e.message);
   }
   if (e.code === "23P01") return new ApiError(409, "schedule_conflict", "Driver or vehicle already has an overlapping job.");
   return new Error(`db_error:${e.code ?? "unknown"}`);
@@ -562,7 +562,7 @@ function aiRoute(cfg) {
 function makeExtractor(cfg, fetchImpl = fetch) {
   const { provider, base, model, headers } = aiRoute(cfg);
   return {
-    async extract(text, ctx) {
+    async extract(text2, ctx) {
       const system = [
         "You extract booking details for a taxi/transfer service in Argentina (mostly Buenos Aires) from one WhatsApp message (Rioplatense Spanish, often with typos, or English).",
         `Today is ${ctx.weekday} ${ctx.today} (America/Argentina/Buenos_Aires). The bot is currently asking for: ${ctx.awaiting}.`,
@@ -586,7 +586,7 @@ function makeExtractor(cfg, fetchImpl = fetch) {
             model,
             temperature: 0,
             response_format: { type: "json_object" },
-            messages: [{ role: "system", content: system }, { role: "user", content: text.slice(0, 800) }]
+            messages: [{ role: "system", content: system }, { role: "user", content: text2.slice(0, 800) }]
           })
         });
         if (!r.ok) {
@@ -808,9 +808,9 @@ function zoneFor(lng, lat, zones, maxKm = 1.5) {
   let best, bestKm = Infinity;
   for (const z of zones) {
     if (!z.active || !z.polygon.length) continue;
-    const km = kmToZone(lng, lat, z);
-    if (km < bestKm) {
-      bestKm = km;
+    const km2 = kmToZone(lng, lat, z);
+    if (km2 < bestKm) {
+      bestKm = km2;
       best = z;
     }
   }
@@ -915,9 +915,9 @@ function computeQuote(input, cfg, opts) {
   const zone = cfg.zones.find((z) => z.active && z.code === input.zoneCode);
   if (!zone) errors.push({ field: "zoneCode", code: "outside_service_area" });
   else if (airport && cityOfZone(zone) !== cityOfAirport(airport)) errors.push({ field: "zoneCode", code: "zone_not_served_from_airport" });
-  const text = String(input.place?.text ?? "").trim();
-  if (text.length < 3) errors.push({ field: "place.text", code: "required" });
-  if (text.length > 300) errors.push({ field: "place.text", code: "too_long" });
+  const text2 = String(input.place?.text ?? "").trim();
+  if (text2.length < 3) errors.push({ field: "place.text", code: "required" });
+  if (text2.length > 300) errors.push({ field: "place.text", code: "too_long" });
   for (const [f, max] of [["passengers", 60], ["largeBags", 60], ["carryOn", 60]]) {
     const v = input[f];
     if (!int(v) || v < (f === "passengers" ? 1 : 0) || v > max) errors.push({ field: f, code: "invalid_count" });
@@ -951,8 +951,8 @@ function computeQuote(input, cfg, opts) {
     const arrival = localToUtc(input.date, input.time, tz);
     let buffer = pol.arrival_buffer_minutes[airport.iata] ?? airport.arrivalBufferMin ?? 45;
     if (input.pickupTime && isValidLocalTime(input.pickupTime)) {
-      for (const day of [input.date, addDaysLocal(input.date, 1)]) {
-        const asked = localToUtc(day, input.pickupTime, tz);
+      for (const day2 of [input.date, addDaysLocal(input.date, 1)]) {
+        const asked = localToUtc(day2, input.pickupTime, tz);
         const mins = Math.round((asked.getTime() - arrival.getTime()) / 6e4);
         if (mins >= 0 && mins <= 360) {
           buffer = mins;
@@ -979,7 +979,7 @@ function computeQuote(input, cfg, opts) {
   if (input.date > latestDate) errors.push({ field: "date", code: "too_far_ahead" });
   if (errors.length) return { kind: "invalid", errors };
   const cityPlace = {
-    label: text,
+    label: text2,
     originalText: String(input.place.text),
     lat,
     lng,
@@ -1061,8 +1061,8 @@ function kmBetween(a, b) {
   const h = Math.sin(r(b.lat - a.lat) / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(r(b.lng - a.lng) / 2) ** 2;
   return 2 * R * Math.asin(Math.sqrt(h));
 }
-function cityFare(rule, km) {
-  const ride = rule.amountMinor + Math.round((rule.perKmMinor ?? 0) * km);
+function cityFare(rule, km2) {
+  const ride = rule.amountMinor + Math.round((rule.perKmMinor ?? 0) * km2);
   return Math.max(ride, rule.minTotalMinor ?? 0) + rule.taxesMinor;
 }
 function computeCityQuote(input, cfg, opts) {
@@ -1087,8 +1087,8 @@ function computeCityQuote(input, cfg, opts) {
     if (p && kmBetween(p, CITY_CENTRE) > CITY_MAX_KM_FROM_CENTRE) errors.push({ field, code: "outside_service_area" });
   }
   const raw = typeof input.distanceKm === "number" && input.distanceKm > 0 ? input.distanceKm : input.distanceKm !== null && a && b ? kmBetween(a, b) * CITY_ROAD_FACTOR : null;
-  const km = raw !== null ? Math.round(raw * 10) / 10 : null;
-  if (km !== null && km > CITY_MAX_TRIP_KM) errors.push({ field: "dropoff.text", code: "outside_service_area" });
+  const km2 = raw !== null ? Math.round(raw * 10) / 10 : null;
+  if (km2 !== null && km2 > CITY_MAX_TRIP_KM) errors.push({ field: "dropoff.text", code: "outside_service_area" });
   if (errors.length || !city) return { kind: "invalid", errors };
   const pickupAt = localToUtc(input.date, input.time, tz);
   if (pickupAt < addMinutes(opts.now, pol.lead_time_minutes)) {
@@ -1122,7 +1122,7 @@ function computeCityQuote(input, cfg, opts) {
     largeBags: input.largeBags,
     carryOn: input.carryOn,
     locale: input.locale === "en" ? "en" : "es-AR",
-    distanceKm: km
+    distanceKm: km2
   };
   const load = { passengers: input.passengers, largeBags: input.largeBags, carryOn: input.carryOn };
   const rule = (code) => {
@@ -1136,8 +1136,8 @@ function computeCityQuote(input, cfg, opts) {
       code: vc.code,
       eligible: reasons.length === 0,
       reasons,
-      amountMinor: r2 && km !== null ? cityFare(r2, km) : null,
-      currency: r2 && km !== null ? r2.currency : null
+      amountMinor: r2 && km2 !== null ? cityFare(r2, km2) : null,
+      currency: r2 && km2 !== null ? r2.currency : null
     };
   });
   let chosen;
@@ -1150,10 +1150,10 @@ function computeCityQuote(input, cfg, opts) {
     chosen = options.find((o) => o.eligible && o.amountMinor !== null)?.code ?? options.find((o) => o.eligible)?.code ?? null;
   }
   if (!chosen) return { kind: "manual", journey, vehicleClass: null, reasons: ["no_vehicle_fits"], options };
-  if (km === null) return { kind: "manual", journey, vehicleClass: chosen, reasons: ["address_not_on_map"], options };
+  if (km2 === null) return { kind: "manual", journey, vehicleClass: chosen, reasons: ["address_not_on_map"], options };
   const r = rule(chosen);
   if (!r) return { kind: "manual", journey, vehicleClass: chosen, reasons: ["no_fare_rule"], options };
-  const total = cityFare(r, km);
+  const total = cityFare(r, km2);
   return { kind: "priced", journey, vehicleClass: chosen, options, fare: {
     baseMinor: total - r.taxesMinor,
     taxesMinor: r.taxesMinor,
@@ -1162,7 +1162,7 @@ function computeCityQuote(input, cfg, opts) {
     fareRuleId: r.id,
     fareRuleVersion: r.version,
     isDemo: r.isDemo,
-    estDurationMin: Math.max(10, Math.round(input.durationMin ?? km / 22 * 60 + 5))
+    estDurationMin: Math.max(10, Math.round(input.durationMin ?? km2 / 22 * 60 + 5))
   } };
 }
 
@@ -1238,16 +1238,16 @@ var BARRIOS = [
   "capital federal",
   "caba"
 ];
-function areaOnly(text, zoneNames = []) {
-  const t = fold(text).replace(/^(a |al |en |por |el |la |barrio (de )?)+/, "").replace(/[.,!?]+$/, "").trim();
+function areaOnly(text2, zoneNames = []) {
+  const t = fold(text2).replace(/^(a |al |en |por |el |la |barrio (de )?)+/, "").replace(/[.,!?]+$/, "").trim();
   const zone = zoneNames.find((z) => fold(z) === t);
   if (zone) return zone;
-  return BARRIOS.includes(t) ? text.trim().replace(/^(a |al |en |por |el |la )/i, "").replace(/^\p{L}/u, (c) => c.toUpperCase()) : null;
+  return BARRIOS.includes(t) ? text2.trim().replace(/^(a |al |en |por |el |la )/i, "").replace(/^\p{L}/u, (c) => c.toUpperCase()) : null;
 }
 
 // supabase/functions/_shared/whatsapp/parse.ts
-function parsePickupTime(text) {
-  const t = strip(text);
+function parsePickupTime(text2) {
+  const t = strip(text2);
   const m = /\b(?:pasa(?:me|nos)? a buscar|pasen a buscar(?:me|nos)?|busca(?:me|nos)|me busques|nos busques|me buscas|nos buscas|retira(?:me|nos)|pick (?:me|us) up)\b/.exec(t);
   if (!m) return null;
   const rest = t.slice(m.index + m[0].length).split(/[.?!;]/)[0];
@@ -1278,8 +1278,8 @@ var SMALL_NUM = {
   eight: 8
 };
 var numWord = (w) => /^\d{1,2}$/.test(w) ? +w : SMALL_NUM[w] ?? null;
-function parseSpecial(text) {
-  const t = strip(text), out = {};
+function parseSpecial(text2) {
+  const t = strip(text2), out = {};
   if (ASAP.test(t)) out.asap = true;
   if (/silla de ruedas|sillas de ruedas|wheel ?chair/.test(t)) {
     const w = {};
@@ -1368,8 +1368,8 @@ function withYear(today, m, d) {
   if (!isValidLocalDate(a)) return null;
   return a >= today ? a : isValidLocalDate(iso(y + 1, m, d)) ? iso(y + 1, m, d) : null;
 }
-function parseDate(text, today, locale) {
-  const t = strip(text);
+function parseDate(text2, today, locale) {
+  const t = strip(text2);
   if (/\bpasado manana\b|\bday after tomorrow\b/.test(t)) return { date: addDaysLocal(today, 2) };
   if (/\bmanana\b|\btomorrow\b|\btmrw\b/.test(t)) return { date: addDaysLocal(today, 1) };
   if (/\b(hoy|oy|ahora|aora|ya mismo|today|tonight|now|asap)\b|\besta noche\b/.test(t)) return { date: today };
@@ -1408,8 +1408,8 @@ function parseDate(text, today, locale) {
   }
   return null;
 }
-function parseTime(text) {
-  const t = clockWords(strip(text));
+function parseTime(text2) {
+  const t = clockWords(strip(text2));
   let m = /\b([01]?\d|2[0-3])[:.h]([0-5]\d)\s*(am|pm|a\.?m\.?|p\.?m\.?)?\b/.exec(t);
   if (m) return fmt2(+m[1], +m[2], m[3]);
   m = /\b(1[0-2]|0?[1-9])\s*(am|pm|a\.m\.|p\.m\.)\b/.exec(t);
@@ -1482,19 +1482,19 @@ function clockWords(t) {
   });
 }
 var CORRECTION = /\b(?:perd[oó]n|me equivoqu[eé]|en realidad|corrijo|correcci[oó]n|bah|mejor dicho)\b/i;
-function parsePlace(text) {
-  const parts = text.split(CORRECTION);
+function parsePlace(text2) {
+  const parts = text2.split(CORRECTION);
   for (let i = parts.length - 1; i > 0; i--) {
     const p = parsePlaceOnce(parts.slice(i).join(" "));
     if (p) return p;
   }
-  return parsePlaceOnce(text);
+  return parsePlaceOnce(text2);
 }
-function parsePlaceOnce(text) {
+function parsePlaceOnce(text2) {
   const stop = String.raw`(?=\s*(?:[.,;!?]|$|\s(?:en|de|del|para|por|somos|y|con|a las|que|mañana|manana|hoy|el|la|hasta|hacia|desde|al|a)\b))`;
-  let m = new RegExp(String.raw`\b((?:hotel|hostel|apart(?:\s*hotel)?|edificio)\s+[\p{L}\d'&-]+(?:\s+[\p{L}\d'&-]+){0,4}?)` + stop, "iu").exec(text);
+  let m = new RegExp(String.raw`\b((?:hotel|hostel|apart(?:\s*hotel)?|edificio)\s+[\p{L}\d'&-]+(?:\s+[\p{L}\d'&-]+){0,4}?)` + stop, "iu").exec(text2);
   if (m) return m[1].replace(/\s+/g, " ").trim().replace(/(?<![\p{L}\p{N}'])\p{L}/gu, (c) => c.toUpperCase()).slice(0, 120);
-  m = /\b(?:[Hh]asta|[Hh]acia|[Aa]|[Ee]n|[Pp]ara|[Dd]esde|[Pp]or)\s+(?:la\s+|el\s+)?(?:([Aa]v\.?|[Aa]venida|[Cc]alle|[Pp]asaje)\s+([\p{L}.']+(?:\s+[\p{L}.']+){0,3}?)|((?:\p{Lu}[\p{L}.']+)(?:\s+\p{Lu}[\p{L}.']+){0,3}))\s+(?:al\s+|n(?:ro|°|º|umero)?\.?\s*)?(\d{2,5})\b(?![:.]\d|\s*(?:hs|h|horas|am|pm|a\.m|p\.m)\b)/u.exec(text);
+  m = /\b(?:[Hh]asta|[Hh]acia|[Aa]|[Ee]n|[Pp]ara|[Dd]esde|[Pp]or)\s+(?:la\s+|el\s+)?(?:([Aa]v\.?|[Aa]venida|[Cc]alle|[Pp]asaje)\s+([\p{L}.']+(?:\s+[\p{L}.']+){0,3}?)|((?:\p{Lu}[\p{L}.']+)(?:\s+\p{Lu}[\p{L}.']+){0,3}))\s+(?:al\s+|n(?:ro|°|º|umero)?\.?\s*)?(\d{2,5})\b(?![:.]\d|\s*(?:hs|h|horas|am|pm|a\.m|p\.m)\b)/u.exec(text2);
   if (m) {
     const kind = (m[1] ?? "").toLowerCase();
     const name = (m[2] ?? m[3]).replace(/(?<![\p{L}\p{N}'])\p{L}/gu, (c) => c.toUpperCase());
@@ -1502,7 +1502,7 @@ function parsePlaceOnce(text) {
       return `${kind.startsWith("av") ? "Av. " : ""}${name} ${m[4]}`.trim().slice(0, 120);
     }
   }
-  m = /\b(?:de|del|en|desde|hasta|hacia|por|a)\s+((?:[a-záéíóúñü.']{2,}\s+){0,3}?[a-záéíóúñü.']{3,})\s+(?:al\s+)?(\d{3,5})\b(?![:.]\d|\s*(?:hs|h|horas|am|pm)\b)/iu.exec(text);
+  m = /\b(?:de|del|en|desde|hasta|hacia|por|a)\s+((?:[a-záéíóúñü.']{2,}\s+){0,3}?[a-záéíóúñü.']{3,})\s+(?:al\s+)?(\d{3,5})\b(?![:.]\d|\s*(?:hs|h|horas|am|pm)\b)/iu.exec(text2);
   if (m && !/^(las|los|el|la|un|una|vuelo|buelo|aeropuerto|ezeiza|aeroparque|terminal)\b/i.test(m[1])) {
     return `${m[1].replace(/(?<![\p{L}\p{N}'])\p{L}/gu, (c) => c.toUpperCase())} ${m[2]}`.slice(0, 120);
   }
@@ -1559,9 +1559,9 @@ var KNOWN_AIRLINES = /* @__PURE__ */ new Set([
   "JR",
   "5U"
 ]);
-function parseFlight(text, asked = false) {
-  const up = spokenFlight(text, asked).toUpperCase();
-  const said = asked || /\b(vuelo|buelo|flight|vuelos|flights)\b/.test(strip(text));
+function parseFlight(text2, asked = false) {
+  const up = spokenFlight(text2, asked).toUpperCase();
+  const said = asked || /\b(vuelo|buelo|flight|vuelos|flights)\b/.test(strip(text2));
   const ok = (code) => !NOT_AIRLINES.has(code) && (said || KNOWN_AIRLINES.has(code));
   for (const x of up.matchAll(/\b([A-Z][A-Z0-9]|[0-9][A-Z])([A-Z]?)(\d{1,4})([A-Z]?)\b/g)) {
     const f = normalizeFlight(x[0]);
@@ -1741,8 +1741,8 @@ function wordsToDigits(words) {
   close();
   return groups.map(String).join("");
 }
-function spokenFlight(text, asked = false) {
-  let t = strip(text).replace(/(\d)-(\d)/g, "$1 $2");
+function spokenFlight(text2, asked = false) {
+  let t = strip(text2).replace(/(\d)-(\d)/g, "$1 $2");
   for (const [re, code] of AIRLINE_NAMES) t = t.replace(re, ` ${code.toLowerCase()} `);
   t = t.replace(/\b([a-z])\.?\s+(erre|[a-z])\.?\s+(?=(\d|[a-z]+))/g, (m, a, b, _n, off, all) => {
     const rest = all.slice(off + m.length);
@@ -1762,18 +1762,18 @@ function spokenFlight(text, asked = false) {
   });
   return t;
 }
-function parseAirport(text, airports) {
-  const t = strip(text);
+function parseAirport(text2, airports) {
+  const t = strip(text2);
   if (/\b(eze|ezeiza|ezeisa|ezeyza|esesa|eseiza|ministro pistarini)\b/.test(t)) return "EZE";
   if (/\b(aep|aeroparque|aeroparqe|aeroparke|jorge newbery|newbery)\b/.test(t)) return "AEP";
-  return airports ? airportFromAliases(text, airports) : null;
+  return airports ? airportFromAliases(text2, airports) : null;
 }
-function parseDirection(text) {
-  const t = strip(text);
+function parseDirection(text2) {
+  const t = strip(text2);
   if (/\b(llego|llegamos|llega|aterrizo|aterrizamos|aterriza|arrive|arriving|arrival|landing|land at|i land|we land)\b/.test(t)) return "from_airport";
   if (/\b(al aeropuerto|hacia el aeropuerto|hasta el aeropuerto|a ezeiza|a aeroparque|al aeroparque|para ezeiza|para aeroparque|hasta ezeiza|hasta aeroparque|hacia ezeiza|hacia aeroparque|to the airport|to eze|to aep|to ezeiza|to aeroparque|mi vuelo sale|el vuelo sale|vuelo sale|el buelo sale|sale mi vuelo|sale el vuelo|tomo el vuelo|tengo que tomar un vuelo|my flight leaves|flight leaves|catch (a|my) flight|departure|departing)\b/.test(t)) return "to_airport";
   if (/\b(a|al|para|para el|hasta|hasta el|hacia|hacia el)\s+(ezeiza|ezeisa|ezeyza|eseiza|esesa|aeroparque|aeroparqe|aeroparke|aep|eze)\b/.test(t) && !/\b(desde|de)\s+(el\s+)?(ezeiza|ezeisa|aeroparque|aeropuerto)\b/.test(t)) return "to_airport";
-  if (/\b(salgo|me voy|voy al|voy a)\b/.test(t) && parseAirport(text) && !/\b(desde|de) (ezeiza|aeroparque|el aeropuerto)\b/.test(t)) return "to_airport";
+  if (/\b(salgo|me voy|voy al|voy a)\b/.test(t) && parseAirport(text2) && !/\b(desde|de) (ezeiza|aeroparque|el aeropuerto)\b/.test(t)) return "to_airport";
   if (/\b(desde el aeropuerto|del aeropuerto|desde ezeiza|desde aeroparque|de ezeiza|de aeroparque|from the airport|from eze|from aep|from ezeiza|from aeroparque|llego|aterrizo|aterriza|arrive|arriving|arrival|landing|land at|pick me up at (the )?airport|recoger en)\b/.test(t)) return "from_airport";
   return null;
 }
@@ -1785,16 +1785,16 @@ var ZONE_ALIASES = {
   belgrano: ["belgrano", "nunez", "colegiales"],
   tigre: ["tigre", "nordelta"]
 };
-function parseZone(text, zones) {
-  const t = strip(text);
+function parseZone(text2, zones) {
+  const t = strip(text2);
   const active = zones.filter((z) => z.active);
   const pairs = active.flatMap((z) => [...ZONE_ALIASES[z.code] ?? [], strip(z.name)].map((a) => [a, z.code])).sort((a, b) => b[0].length - a[0].length);
-  const text2 = t.replace(/\b(retiro|retiramos|retirame|retirenme)\s+(en|de|del|por|a)\b/g, " ");
-  for (const [alias, code] of pairs) if (new RegExp(`\\b${alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(text2)) return code;
+  const text22 = t.replace(/\b(retiro|retiramos|retirame|retirenme)\s+(en|de|del|por|a)\b/g, " ");
+  for (const [alias, code] of pairs) if (new RegExp(`\\b${alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(text22)) return code;
   return null;
 }
-function parseCount(text, kind) {
-  const t = strip(text);
+function parseCount(text2, kind) {
+  const t = strip(text2);
   const words = { un: 1, una: 1, uno: 1, one: 1, dos: 2, two: 2, tres: 3, three: 3, cuatro: 4, four: 4, cinco: 5, five: 5, seis: 6, six: 6, siete: 7, seven: 7, ocho: 8, eight: 8, nueve: 9, nine: 9, diez: 10, ten: 10 };
   const num = "(\\d{1,2}|" + Object.keys(words).join("|") + ")";
   const nouns = kind === "passengers" ? "(?:pasajeros?|personas?|people|persons?|pax|adults?|adultos?|passengers?)" : kind === "large" ? "(?:valijas?|maletas?|suitcases?|bags?|luggage|equipajes? grandes?)" : "(?:(?:equipajes? |bolsos? )?de mano|carry[- ]?ons?|hand luggage|mochilas?|backpacks?)";
@@ -1806,32 +1806,32 @@ function parseCount(text, kind) {
   const v = /^\d+$/.test(m[1]) ? +m[1] : words[m[1]];
   return v >= 0 && v <= 60 ? v : null;
 }
-function mentionsDay(text) {
-  const t = strip(text);
+function mentionsDay(text2) {
+  const t = strip(text2);
   return /\b(hoy|manana|pasado manana|lunes|martes|miercoles|jueves|viernes|sabado|domingo|today|tonight|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|esta noche|este finde|fin de semana|next week|semana que viene|proxima semana)\b/.test(t) || /\b\d{1,2}\s*[/.-]\s*\d{1,2}\b/.test(t) || new RegExp(`\\b\\d{1,2}\\s*(de\\s+)?(${Object.keys(MONTHS).join("|")})\\b|\\b(${Object.keys(MONTHS).join("|")})\\s+\\d{1,2}\\b`).test(t);
 }
-function detectLanguage(text) {
-  const t = strip(text);
+function detectLanguage(text2) {
+  const t = strip(text2);
   const en2 = (t.match(/\b(hi|hello|hey|please|airport|tomorrow|today|from|to the|flight|pick|need|want|book|taxi to|people|bags|thanks|thank you|english)\b/g) ?? []).length;
   const es2 = (t.match(/\b(hola|buen[oa]s|aeropuerto|manana|hoy|desde|hacia|vuelo|quiero|necesito|reservar|personas|valijas|gracias|por favor|espanol)\b/g) ?? []).length;
   if (en2 > es2) return "en";
   if (es2 > en2) return "es-AR";
   return null;
 }
-var wantsStaff = (text) => /\b(humano|persona real|hablar con (una )?persona|operador|operadora|agente|hablar con alguien|atencion humana|staff|human|agent|real person|a person|speak to someone|talk to someone)\b/.test(strip(text));
-var noFlight = (text) => {
-  const p = strip(text).replace(/[!.?¿¡,]/g, " ").replace(/\s+/g, " ").trim();
+var wantsStaff = (text2) => /\b(humano|persona real|hablar con (una )?persona|operador|operadora|agente|hablar con alguien|atencion humana|staff|human|agent|real person|a person|speak to someone|talk to someone)\b/.test(strip(text2));
+var noFlight = (text2) => {
+  const p = strip(text2).replace(/[!.?¿¡,]/g, " ").replace(/\s+/g, " ").trim();
   return /^(no|nop|nope|no se|ni idea|todavia no|aun no|no todavia|idk|dunno)$/.test(p) || /\b(no (lo |la )?tengo|no tengo (el |la )?(numero|nro|vuelo|pasaje|dato)|no (lo |me )?(se|acuerdo|recuerdo|encuentro)|no lo sabemos|no sabemos|(te |se )?(lo |la )?(paso|mando|envio|confirmo) (despues|mas tarde|luego)|despues (te )?(lo )?(paso|mando|envio)|mas tarde|no (lo )?tengo a mano|todavia no (lo )?(tengo|se)|aun no (lo )?(tengo|se)|(do ?n.?t|do not) (have|know|remember)|not sure|no idea|(i.?ll|will) (send|give|tell)( it| you)?( it)? later|later)\b/.test(p);
 };
-var saysNoFlightNumber = (text) => /\b(no (tengo|se|sabemos|tenemos|me acuerdo (del?|el))( (el|un|mi))? (numero|nro|n) de vuelo|no tengo (el )?vuelo|sin (el )?(numero|nro) de vuelo|todavia no (tengo|se) (el )?(numero|nro) de vuelo|(do ?n.?t|do not) (have|know) (the|my|our) flight( number)?|no flight number|without (a|the) flight number)\b/.test(strip(text).replace(/[!.?¿¡,°º]/g, " ").replace(/\s+/g, " "));
-var wantsMenu = (text) => /^(menu|menú|hola|hi|hello|hey|buenas|buen dia|buenos dias|buenas tardes|buenas noches|inicio|start|empezar)[!. ]*$/.test(strip(text));
-var wantsCancel = (text) => /^(cancelar|cancel|salir|exit|reset|empezar de nuevo|start over)[!. ]*$/.test(strip(text));
-var wantsBooking = (text) => {
-  const p = strip(text);
+var saysNoFlightNumber = (text2) => /\b(no (tengo|se|sabemos|tenemos|me acuerdo (del?|el))( (el|un|mi))? (numero|nro|n) de vuelo|no tengo (el )?vuelo|sin (el )?(numero|nro) de vuelo|todavia no (tengo|se) (el )?(numero|nro) de vuelo|(do ?n.?t|do not) (have|know) (the|my|our) flight( number)?|no flight number|without (a|the) flight number)\b/.test(strip(text2).replace(/[!.?¿¡,°º]/g, " ").replace(/\s+/g, " "));
+var wantsMenu = (text2) => /^(menu|menú|hola|hi|hello|hey|buenas|buen dia|buenos dias|buenas tardes|buenas noches|inicio|start|empezar)[!. ]*$/.test(strip(text2));
+var wantsCancel = (text2) => /^(cancelar|cancel|salir|exit|reset|empezar de nuevo|start over)[!. ]*$/.test(strip(text2));
+var wantsBooking = (text2) => {
+  const p = strip(text2);
   if (/\b(mi reserva|mis reservas|my booking|cancel)/.test(p)) return false;
   return /\b(reserv\w*|book\w*|taxi|remis\w*|traslado\w*|transfer\w*|viaje|un auto|un coche|ride|cab)\b/.test(p);
 };
-var wantsStatus = (text) => /\b(mi reserva|estado|status|my booking|check booking|consultar)\b/.test(strip(text));
+var wantsStatus = (text2) => /\b(mi reserva|estado|status|my booking|check booking|consultar)\b/.test(strip(text2));
 var TO_WORDS = String.raw`(?:hasta|asta|hacia|llevame|llebame|llevarme|me llevas|me llebas|me llevás|llevanos|vamos|voy|vamos al|voy al|destino)`;
 var FROM_WORDS = String.raw`(?:desde|dsd|de|del|buscame|buscanos|pasame a buscar|retirame|me buscas|me buscás|salgo|salimos|retiro)`;
 function namedPlace(seg) {
@@ -1842,9 +1842,9 @@ function namedPlace(seg) {
   if (p.length < 3 || p.length > 80 || /^(aeropuerto|ezeiza|aeroparque|vuelo|hotel)$/i.test(p)) return null;
   return p.replace(/(?<![\p{L}\p{N}'])\p{L}/gu, (c) => c.toUpperCase()).replace(/ (En|De|Del|La|Las|Los|El|Y)(?= )/g, (w) => w.toLowerCase());
 }
-function parseCityTrip(text) {
-  if (parseAirport(text) || /\baeropuerto\b/i.test(strip(text))) return null;
-  const plain = text.split(CORRECTION).at(-1);
+function parseCityTrip(text2) {
+  if (parseAirport(text2) || /\baeropuerto\b/i.test(strip(text2))) return null;
+  const plain = text2.split(CORRECTION).at(-1);
   for (const m of plain.matchAll(/(?:^|[\s,.;:¿¡])((?:vamos|voy|ir|salgo|salimos|quiero ir|vengo|venimos) )?(de|desde|del)\s+([^.,;!?¿]+?)\s+(?:a|al|hasta|hacia)\s+(?!las?\b|eso\b|ese\b|esa\b|partir\b|que\b)([^.;!?¿]+)/gi)) {
     const fromSeg = m[3].trim(), toSeg = m[4];
     if (!m[1] && m[2].toLowerCase() !== "desde" && !/\d/.test(fromSeg) && !areaOnly(fromSeg)) continue;
@@ -1852,7 +1852,7 @@ function parseCityTrip(text) {
     const to = parsePlaceOnce(` a ${toSeg}`) ?? namedPlace(toSeg);
     if (from && to && strip(from) !== strip(to) && !/^(manana|hoy|las?|lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b/.test(strip(from))) return { from, to };
   }
-  const parts = text.split(CORRECTION);
+  const parts = text2.split(CORRECTION);
   for (let i = parts.length - 1; i >= 0; i--) {
     const seg = parts[i];
     const m = new RegExp(String.raw`\b${TO_WORDS}\s+(?:a\s+|al\s+|hasta\s+)?`, "iu").exec(seg);
@@ -1879,31 +1879,31 @@ function parseCityTrip(text) {
   }
   return null;
 }
-function extractAll(text, zones, today, locale, airports) {
+function extractAll(text2, zones, today, locale, airports) {
   const e = {};
-  const dir = parseDirection(text);
+  const dir = parseDirection(text2);
   if (dir) e.direction = dir;
-  const ap = parseAirport(text, airports);
+  const ap = parseAirport(text2, airports);
   if (ap) e.airport = ap;
-  const z = parseZone(text, zones);
+  const z = parseZone(text2, zones);
   if (z) e.zoneCode = z;
-  const d = parseDate(text, today, locale);
+  const d = parseDate(text2, today, locale);
   if (d?.date) e.date = d.date;
   else if (d?.options) e.dateOptions = d.options;
-  const noDates = text.replace(/\b\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b/g, " ");
+  const noDates = text2.replace(/\b\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?\b/g, " ");
   const dep = /\b(?:(?:mi|el|my|the)\s+)?(?:vuelo|buelo|flight)\s+(?:sale|despega|parte|leaves|departs|takes off)\b[^.;!?]*|\b(?:sale|despega)\s+(?:mi|el)\s+(?:vuelo|buelo)\b[^.;!?]*/i.exec(noDates);
   if (dep) {
     const d2 = parseTime(dep[0]);
     if (d2) e.flightDeparts = d2;
   }
   const tm = parseTime(dep ? noDates.replace(dep[0], " ") : noDates);
-  if (tm && !/^\s*\d{1,2}\s*$/.test(text)) e.time = tm;
-  const f = parseFlight(text);
+  if (tm && !/^\s*\d{1,2}\s*$/.test(text2)) e.time = tm;
+  const f = parseFlight(text2);
   if (f) e.flight = f;
-  const place = parsePlace(text);
+  const place = parsePlace(text2);
   if (place) e.placeText = place;
   if (!e.direction && !e.airport) {
-    const trip = parseCityTrip(text);
+    const trip = parseCityTrip(text2);
     if (trip) {
       e.direction = "city";
       e.placeText = trip.from;
@@ -1911,31 +1911,31 @@ function extractAll(text, zones, today, locale, airports) {
       delete e.zoneCode;
     }
   }
-  const p = parseCount(text, "passengers");
+  const p = parseCount(text2, "passengers");
   if (p !== null) e.passengers = p;
-  const l = parseCount(text, "large");
+  const l = parseCount(text2, "large");
   if (l !== null) e.largeBags = l;
-  const c = parseCount(text, "carry");
+  const c = parseCount(text2, "carry");
   if (c !== null) e.carryOn = c;
-  const st = strip(text);
+  const st = strip(text2);
   const NEG = "(?:sin|no (?:llevo|llevamos|tengo|tenemos|traigo|traemos|hay|vamos con|voy con))";
   const noLuggage = new RegExp(`\\b(?:${NEG} (?:nada de )?equipajes?|no (?:luggage|bags)|without (?:luggage|bags)|no (?:llevamos|llevo|tenemos|tengo) nada)\\b`).test(st);
   if (e.largeBags === void 0 && (noLuggage || new RegExp(`\\b${NEG} (?:valijas?|maletas?|valija grande)\\b`).test(st))) e.largeBags = 0;
   if (e.carryOn === void 0 && (noLuggage || new RegExp(`\\b(?:${NEG}|ni) (?:bolsos?|bolsitos?|mochilas?|equipaje de mano)\\b`).test(st))) e.carryOn = 0;
   if (e.carryOn !== void 0 && e.largeBags === void 0 && e.carryOn > 0) e.largeBags = 0;
   if (e.largeBags !== void 0 && e.carryOn === void 0 && e.largeBags > 0) e.carryOn = 0;
-  const lang = detectLanguage(text);
-  if (lang) e.language = lang;
-  if (wantsStaff(text)) e.wantsStaff = true;
-  Object.assign(e, parseSpecial(text));
-  const pt = parsePickupTime(text);
+  const lang2 = detectLanguage(text2);
+  if (lang2) e.language = lang2;
+  if (wantsStaff(text2)) e.wantsStaff = true;
+  Object.assign(e, parseSpecial(text2));
+  const pt = parsePickupTime(text2);
   if (pt) e.pickupTime = pt;
   return e;
 }
 
 // supabase/functions/_shared/domain/special.ts
-function needsText(n, lang = "es") {
-  const out = [], en2 = lang === "en";
+function needsText(n, lang2 = "es") {
+  const out = [], en2 = lang2 === "en";
   if (n?.wheelchair) {
     const w = n.wheelchair;
     out.push([
@@ -2209,10 +2209,10 @@ function localPlace(q) {
 }
 function googleGeocoder(key, fetchImpl = fetch) {
   let warned = "";
-  function warn(what, status2, msg) {
-    if (warned !== `${what}:${status2}`) {
-      warned = `${what}:${status2}`;
-      console.warn(`google ${what}: ${status2}${msg ? ` (${String(msg).slice(0, 160)})` : ""}`);
+  function warn(what, status3, msg) {
+    if (warned !== `${what}:${status3}`) {
+      warned = `${what}:${status3}`;
+      console.warn(`google ${what}: ${status3}${msg ? ` (${String(msg).slice(0, 160)})` : ""}`);
     }
   }
   const bias = (near) => ({ circle: { center: near ? { latitude: near.lat, longitude: near.lng } : BA, radius: near ? 4e4 : 5e4 } });
@@ -2292,8 +2292,8 @@ function googleGeocoder(key, fetchImpl = fetch) {
   }
   return {
     route,
-    async find(text, near) {
-      const q = String(text ?? "").trim().slice(0, 200);
+    async find(text2, near) {
+      const q = String(text2 ?? "").trim().slice(0, 200);
       if (q.length < 3) return null;
       const hit = await findRaw(q, near);
       if (hit && !hit.differs && !matchesTyped(q, hit.label)) {
@@ -2313,8 +2313,8 @@ function googleGeocoder(key, fetchImpl = fetch) {
       if (!top?.geometry?.location) return null;
       return { label: `${name} (barrio)`, lat: top.geometry.location.lat, lng: top.geometry.location.lng };
     },
-    async candidates(text, near) {
-      const q = String(text ?? "").trim().slice(0, 200);
+    async candidates(text2, near) {
+      const q = String(text2 ?? "").trim().slice(0, 200);
       if (q.length < 3) return [];
       const r = await fetchImpl("https://places.googleapis.com/v1/places:searchText", {
         method: "POST",
@@ -2421,12 +2421,12 @@ async function quoteCity(input, cfg, opts, geo, confirmed = false) {
       dropoffSuggestion: b?.differs ? b.label : null
     };
   }
-  const km = pa && pb ? kmBetween(pa, pb) * CITY_ROAD_FACTOR : null, min = null;
+  const km2 = pa && pb ? kmBetween(pa, pb) * CITY_ROAD_FACTOR : null, min = null;
   const result = computeQuote({
     ...input,
     place: pa ? { text: pa.label, lat: pa.lat, lng: pa.lng } : input.place,
     dropoff: pb ? { text: pb.label, lat: pb.lat, lng: pb.lng } : input.dropoff,
-    distanceKm: km,
+    distanceKm: km2,
     durationMin: min
   }, cfg, opts);
   keepTyped(result, "pickup", String(input.place?.text ?? ""));
@@ -2517,11 +2517,11 @@ function liveKitVoiceBot(cfg, fetchImpl = fetch) {
   };
 }
 var TRIP_TALK = /aeropuerto|ezeiza|aeroparque|reserv|traslado|vuelo|aterriz|\bairport\b|\bbook|\bflight\b|\btaxi\b/i;
-function callbackFollowUp(call, lang) {
+function callbackFollowUp(call, lang2) {
   if (!call.wantsCallback || call.bookingId || call.transferRequested) return null;
   const first2 = (call.name ?? "").trim().split(/\s+/)[0] ?? "";
   const note = (call.note ?? "").replace(/\s+/g, " ").trim().slice(0, 400);
-  return lang === "en" ? `Hi${first2 ? " " + first2 : ""}! We got your request from your call with Sof\xEDa${note ? `:
+  return lang2 === "en" ? `Hi${first2 ? " " + first2 : ""}! We got your request from your call with Sof\xEDa${note ? `:
 _${note}_` : "."}
 
 A team member will message you here to finish it. If something was missing (for example the flight number), just send it in this chat.` : `\xA1Hola${first2 ? " " + first2 : ""}! Recibimos tu pedido de la llamada con Sof\xEDa${note ? `:
@@ -2533,14 +2533,14 @@ var CLOSING = /\b(chau|chao|adi[oó]s|hasta luego|buen[ao]s? (d[ií]as?|tardes?|
 var PROMISED = /\b(te (lo )?anot(o|amos|é)|lo anoto|ya (lo )?anot|qued[oó] registrad|te (contacta|contactan|escrib(e|en|imos))|nuestro equipo te|we'?ll (message|contact|text|write)|a team member will (message|contact|write)|i'?ve noted)\b/i;
 var endedWithGoodbye = (transcript) => transcript.split("\n").map((l) => l.trim()).filter(Boolean).slice(-2).some((l) => CLOSING.test(l));
 var sofiaPromisedContact = (transcript) => transcript.split("\n").some((l) => /^Sof[ií]a:/.test(l.trim()) && PROMISED.test(l));
-function hangUpFollowUp(call, transcript, lang) {
+function hangUpFollowUp(call, transcript, lang2) {
   if (call.bookingId || call.wantsCallback || call.transferRequested) return null;
   if (endedWithGoodbye(transcript)) return null;
   const lines = transcript.split("\n").map((l) => l.trim()).filter(Boolean);
   const caller = lines.filter((l) => /^(Cliente|Caller):/i.test(l));
   if (caller.length < 3 || !TRIP_TALK.test(lines.join(" "))) return null;
   const first2 = (call.name ?? "").trim().split(/\s+/)[0] ?? "";
-  return lang === "en" ? `Hi${first2 ? " " + first2 : ""}! Your call with Sof\xEDa ended before we finished your booking. Shall we finish it here? Reply to this message and we'll carry on where we left off.` : `\xA1Hola${first2 ? " " + first2 : ""}! Se cort\xF3 la llamada con Sof\xEDa antes de terminar tu reserva. \xBFLa terminamos por ac\xE1? Respond\xE9 este mensaje y seguimos donde quedamos.`;
+  return lang2 === "en" ? `Hi${first2 ? " " + first2 : ""}! Your call with Sof\xEDa ended before we finished your booking. Shall we finish it here? Reply to this message and we'll carry on where we left off.` : `\xA1Hola${first2 ? " " + first2 : ""}! Se cort\xF3 la llamada con Sof\xEDa antes de terminar tu reserva. \xBFLa terminamos por ac\xE1? Respond\xE9 este mensaje y seguimos donde quedamos.`;
 }
 var PAY_ES = {
   prepaid: ["pago online con link", "online payment link"],
@@ -2592,12 +2592,12 @@ async function voiceTool(deps2, input) {
   if (!call || call.handledBy !== "bot") return { status: 404, body: { error: { code: "call_not_found" } } };
   if (call.endedAt && deps2.now.getTime() - new Date(call.endedAt).getTime() > 10 * 6e4) return { status: 410, body: { error: { code: "call_over" } } };
   const cfg = deps2.cfg;
-  const lang = input.language === "en" ? "en" : "es-AR";
-  const L = (es2, en2) => lang === "en" ? en2 : es2;
+  const lang2 = input.language === "en" ? "en" : "es-AR";
+  const L2 = (es2, en2) => lang2 === "en" ? en2 : es2;
   const args = input.args && typeof input.args === "object" ? input.args : {};
   const pc = cfg.policy.config;
   const web = call.channel === "web";
-  const webOnly = { status: 200, body: { ok: false, say: L(
+  const webOnly = { status: 200, body: { ok: false, say: L2(
     "Desde la web s\xF3lo puedo tomar reservas nuevas. Para ver, cambiar o cancelar una reserva, que nos escriba por WhatsApp o lo paso con una persona.",
     "From the website I can only take new bookings. To see, change or cancel a booking, message us on WhatsApp, or I can put you through to a person."
   ) } };
@@ -2625,27 +2625,27 @@ async function voiceTool(deps2, input) {
       await deps2.saveTranscript?.(callId, transcript);
       const said = transcript.split("\n").filter((l) => /^Cliente:/.test(l)).join(" ");
       const english = (said.match(/\b(the|please|thanks|thank you|want|need|from|to the|I'm|my)\b/gi) ?? []).length > (said.match(/\b(quiero|por favor|gracias|desde|para|necesito|el|la|mi)\b/gi) ?? []).length;
-      const lc = lang === "en" || english ? "en" : "es-AR";
+      const lc = lang2 === "en" || english ? "en" : "es-AR";
       if (!call.bookingId && !call.wantsCallback && !call.transferRequested && sofiaPromisedContact(transcript)) {
         const said2 = transcript.split("\n").map((l) => l.trim()).filter((l) => /^Cliente:/.test(l)).map((l) => l.replace(/^Cliente:\s*/, "")).join(" \xB7 ");
         await deps2.note(callId, `Sof\xEDa le dijo que el equipo le escribe (sin nota). El cliente dijo: ${said2.slice(-380)}`.slice(0, 500), true);
         call.wantsCallback = true;
       }
-      const text = deps2.followUp ? hangUpFollowUp(call, transcript, lc) ?? callbackFollowUp(call, lc) : null;
-      const followUp = text ? await deps2.followUp(call, text).catch(() => "not_sent") : null;
+      const text2 = deps2.followUp ? hangUpFollowUp(call, transcript, lc) ?? callbackFollowUp(call, lc) : null;
+      const followUp = text2 ? await deps2.followUp(call, text2).catch(() => "not_sent") : null;
       return { status: 200, body: { ok: true, ...followUp ? { followUp } : {} } };
     }
     case "quote": {
       const cars = int2(args.vehicles ?? 1);
       if (cars >= 2) {
-        return { status: 200, body: { ok: false, staff: true, say: L(
+        return { status: 200, body: { ok: false, staff: true, say: L2(
           `Para ${cars} autos lo organiza una persona del equipo. Ofrec\xE9 pasarle con una persona (transfer_to_person) o dejar una nota con callback que diga cu\xE1ntos autos, cu\xE1ntas personas en cada uno, el recorrido, el d\xEDa y la hora.`,
           `${cars} cars are arranged by a team member. Offer to put them through to a person (transfer_to_person) or leave a note with callback saying how many cars, how many people in each, the route, day and time.`
         ) } };
       }
       const voiceNeeds = needsFromArgs(args);
       if (needsAdaptedVehicle(voiceNeeds)) {
-        return { status: 200, body: { ok: false, staff: true, say: L(
+        return { status: 200, body: { ok: false, staff: true, say: L2(
           "Una silla de ruedas que no se pliega, o un pasajero que no puede pasar al asiento, necesita un veh\xEDculo adaptado: lo organiza una persona. Ofrec\xE9 pasarle con una persona (transfer_to_person) o dejar nota con callback.",
           "A wheelchair that doesn't fold, or a passenger who can't move to the seat, needs an adapted vehicle: a team member arranges it. Offer transfer_to_person or a note with callback."
         ) } };
@@ -2655,13 +2655,13 @@ async function voiceTool(deps2, input) {
       const city = args.direction === "city";
       const direction = city ? "city" : args.direction === "from_airport" || args.direction === "to_airport" ? args.direction : null;
       const zone = cfg.zones.find((z) => z.active && (z.code === str(args.zone) || z.name.toLowerCase() === str(args.zone).toLowerCase()));
-      if (!direction) return { status: 200, body: { ok: false, problems: [L("falta saber si es desde o hacia el aeropuerto, o un viaje dentro de la ciudad", "need to know if it's from or to the airport, or a trip within the city")] } };
+      if (!direction) return { status: 200, body: { ok: false, problems: [L2("falta saber si es desde o hacia el aeropuerto, o un viaje dentro de la ciudad", "need to know if it's from or to the airport, or a trip within the city")] } };
       const geo = deps2.geocoder ?? null;
       if (city) {
-        for (const [which, text] of [["pickup", str(args.address)]]) {
-          const area = text ? areaOnly(text, cfg.zones.map((z) => z.name)) : null;
+        for (const [which, text2] of [["pickup", str(args.address)]]) {
+          const area = text2 ? areaOnly(text2, cfg.zones.map((z) => z.name)) : null;
           if (area) {
-            return { status: 200, body: { ok: false, askExactAddress: { which, area }, say: L(
+            return { status: 200, body: { ok: false, askExactAddress: { which, area }, say: L2(
               `${which === "pickup" ? "La partida" : "El destino"} es solo un barrio (${area}). Pregunt\xE1 en qu\xE9 calle y altura, o qu\xE9 lugar de ${area} (un hotel, un restaurante\u2026), y llam\xE1 a get_quote de nuevo con esa direcci\xF3n.`,
               `The ${which} is only a neighbourhood (${area}). Ask for the street and number, or which place in ${area} (a hotel, a restaurant\u2026), and call get_quote again with that address.`
             ) } };
@@ -2684,31 +2684,31 @@ async function voiceTool(deps2, input) {
         largeBags: int2(args.largeBags),
         carryOn: int2(args.carryOn ?? 0),
         vehicleClass: str(args.vehicleClass, 30) || null,
-        locale: lang
+        locale: lang2
       };
       const placed = city ? await quoteCity(journey, cfg, { now: deps2.now }, geo, !!args.addressConfirmed) : await quoteWithPlace(journey, cfg, { now: deps2.now }, geo, zone?.name);
       if (city && geo && !args.addressConfirmed) {
         const end = !placed.found ? "address" : !placed.dropoffFound ? "dropoff_address" : null;
         const sug = end === "address" ? placed.suggestion : end ? placed.dropoffSuggestion : null;
         if (end) {
-          const which = end === "address" ? L("la direcci\xF3n de origen", "the pickup address") : L("la direcci\xF3n de destino", "the drop-off address");
-          return { status: 200, body: { ok: false, addressNotFound: true, which: end, ...sug ? { didYouMean: sug } : {}, problems: [sug ? L(
+          const which = end === "address" ? L2("la direcci\xF3n de origen", "the pickup address") : L2("la direcci\xF3n de destino", "the drop-off address");
+          return { status: 200, body: { ok: false, addressNotFound: true, which: end, ...sug ? { didYouMean: sug } : {}, problems: [sug ? L2(
             `${which}: esa altura no figura en el mapa, pero est\xE1 \xAB${sug}\xBB. Pregunt\xE1 \xAB\xBFQuisiste decir ${sug}?\xBB; si dice que s\xED, llam\xE1 a get_quote con esa direcci\xF3n.`,
             `${which}: that number isn't on the map, but "${sug}" is. Ask "Did you mean ${sug}?"; if yes, call get_quote with that address.`
-          ) : L(
+          ) : L2(
             `no encontr\xE9 ${which} en el mapa: ped\xED calle y altura (o el nombre del lugar) y el barrio. Si insiste, volv\xE9 a llamar con address_confirmed=true (lo cotiza el equipo).`,
             `couldn't find ${which} on the map: ask for the street and number (or the place's name) and the area. If they insist, call again with address_confirmed=true (the team will price it).`
           )] } };
         }
       }
       if (!city && geo && !placed.found && placed.suggestion && !args.addressConfirmed) {
-        return { status: 200, body: { ok: false, addressNotFound: true, didYouMean: placed.suggestion, problems: [L(
+        return { status: 200, body: { ok: false, addressNotFound: true, didYouMean: placed.suggestion, problems: [L2(
           `esa altura no figura en el mapa, pero est\xE1 \xAB${placed.suggestion}\xBB. Pregunt\xE1 \xAB\xBFQuisiste decir ${placed.suggestion}?\xBB. Si dice que s\xED, llam\xE1 a get_quote con esa direcci\xF3n; si no, ped\xED la calle y la altura de nuevo, n\xFAmero por n\xFAmero. Si insiste en lo que dijo, address_confirmed=true`,
           `that house number isn't on the map, but "${placed.suggestion}" is. Ask "Did you mean ${placed.suggestion}?". If yes, call get_quote with that address; if not, ask for the street and number again, digit by digit. If they insist on what they said, address_confirmed=true`
         )] } };
       }
       if (!city && geo && !placed.found && !args.addressConfirmed) {
-        return { status: 200, body: { ok: false, addressNotFound: true, problems: [L(
+        return { status: 200, body: { ok: false, addressNotFound: true, problems: [L2(
           "no encontr\xE9 esa direcci\xF3n en el mapa: ped\xED calle y altura (o el nombre del hotel) y el barrio. Si el pasajero insiste en esa direcci\xF3n, volv\xE9 a llamar a get_quote con address_confirmed=true",
           "couldn't find that address on the map: ask for the street and number (or the hotel's name) and the area. If the caller insists on it, call get_quote again with address_confirmed=true"
         )] } };
@@ -2717,11 +2717,11 @@ async function voiceTool(deps2, input) {
       if (r.kind === "invalid") {
         return { status: 200, body: {
           ok: false,
-          problems: r.errors.map((e) => `${e.field}: ${(PROBLEM[e.code] ?? [e.code, e.code])[lang === "en" ? 1 : 0]}`),
-          hint: pc.lead_time_minutes > 0 ? L(
+          problems: r.errors.map((e) => `${e.field}: ${(PROBLEM[e.code] ?? [e.code, e.code])[lang2 === "en" ? 1 : 0]}`),
+          hint: pc.lead_time_minutes > 0 ? L2(
             `Record\xE1: m\xEDnimo ${Math.round(pc.lead_time_minutes / 60)} h de anticipaci\xF3n y hasta ${pc.max_advance_days} d\xEDas.`,
             `Remember: at least ${Math.round(pc.lead_time_minutes / 60)} h notice and up to ${pc.max_advance_days} days ahead.`
-          ) : L(
+          ) : L2(
             `Se puede reservar para cualquier horario desde ahora y hasta ${pc.max_advance_days} d\xEDas.`,
             `Any time from now on, up to ${pc.max_advance_days} days ahead.`
           )
@@ -2731,7 +2731,7 @@ async function voiceTool(deps2, input) {
         return { status: 200, body: {
           ok: false,
           manual: true,
-          say: L(
+          say: L2(
             "Ese viaje lo cotiza una persona del equipo. Ofrec\xE9 que lo llamen por WhatsApp y us\xE1 note con callback.",
             "A team member has to quote this trip. Offer a WhatsApp callback and use note with callback."
           )
@@ -2752,12 +2752,12 @@ async function voiceTool(deps2, input) {
       });
       const label = (code) => {
         const v = cfg.vehicleClasses.find((x) => x.code === code);
-        return v ? lang === "en" ? v.labelEn : v.labelEs : code;
+        return v ? lang2 === "en" ? v.labelEn : v.labelEs : code;
       };
       return { status: 200, body: {
         ok: true,
         quoteId: id,
-        price: formatMoney(r.fare.totalMinor, r.fare.currency, lang),
+        price: formatMoney(r.fare.totalMinor, r.fare.currency, lang2),
         demoFare: r.fare.isDemo,
         // What Google found: read it back so the caller confirms the exact place.
         address: placed.found?.label ?? null,
@@ -2766,33 +2766,33 @@ async function voiceTool(deps2, input) {
           distanceKm: r.journey.distanceKm ?? null
         } : {},
         zone: placed.zoneChangedTo ? cfg.zones.find((z) => z.code === placed.zoneChangedTo)?.name ?? null : void 0,
-        zoneNote: placed.zoneChangedTo ? L(
+        zoneNote: placed.zoneChangedTo ? L2(
           "La direcci\xF3n queda en otra zona: el precio es el de esa zona; dec\xEDselo al pasajero.",
           "The address is in another area: the price is for that area; tell the caller."
         ) : void 0,
         vehicle: label(r.vehicleClass),
-        pickup: when(r.journey.pickupAt, cfg.timezone, lang),
-        pickupNote: r.journey.flight ? L(
+        pickup: when(r.journey.pickupAt, cfg.timezone, lang2),
+        pickupNote: r.journey.flight ? L2(
           `El chofer espera ${r.journey.flight.bufferMinutes} minutos despu\xE9s del aterrizaje programado y sigue el vuelo.`,
           `The driver meets you ${r.journey.flight.bufferMinutes} minutes after the scheduled landing and tracks the flight.`
         ) : r.journey.direction === "from_airport" ? (() => {
           const mins = pc.arrival_buffer_minutes[r.journey.airportIata] ?? 45;
-          return L(
+          return L2(
             `Sin n\xFAmero de vuelo: el chofer espera ${mins} minutos despu\xE9s de la hora de aterrizaje que dijo. Decile que mande el n\xFAmero de vuelo por WhatsApp cuando lo tenga, as\xED lo seguimos.`,
             `No flight number: the driver meets them ${mins} minutes after the landing time they gave. Tell them to send the flight number on WhatsApp when they have it, so we can track it.`
           );
         })() : null,
-        otherVehicles: r.options.filter((o) => o.eligible && o.amountMinor !== null && o.code !== r.vehicleClass).map((o) => ({ code: o.code, vehicle: label(o.code), price: formatMoney(o.amountMinor, o.currency, lang) })),
+        otherVehicles: r.options.filter((o) => o.eligible && o.amountMinor !== null && o.code !== r.vehicleClass).map((o) => ({ code: o.code, vehicle: label(o.code), price: formatMoney(o.amountMinor, o.currency, lang2) })),
         validMinutes: pc.quote_expiry_minutes,
-        ...asap ? { asapNote: pc.lead_time_minutes > 60 ? L(
+        ...asap ? { asapNote: pc.lead_time_minutes > 60 ? L2(
           `Es lo antes posible: pedimos ${Math.round(pc.lead_time_minutes / 60)} h de anticipaci\xF3n. Dec\xEDselo; si lo necesita ya, ofrec\xE9 pasarle con una persona.`,
           `That's the earliest possible: we need ${Math.round(pc.lead_time_minutes / 60)} h notice. Tell them; if they need it right now, offer a person.`
-        ) : L("Es lo antes posible. Dec\xED la hora.", "That's the earliest possible. Say the time.") } : {},
+        ) : L2("Es lo antes posible. Dec\xED la hora.", "That's the earliest possible. Say the time.") } : {},
         ...needsText(voiceNeeds) ? {
-          specialRequests: needsText(voiceNeeds, lang === "en" ? "en" : "es"),
-          specialNote: L("Le\xE9 los pedidos especiales en el resumen y pasalos a book_trip.", "Read the special requests back and pass them to book_trip.")
+          specialRequests: needsText(voiceNeeds, lang2 === "en" ? "en" : "es"),
+          specialNote: L2("Le\xE9 los pedidos especiales en el resumen y pasalos a book_trip.", "Read the special requests back and pass them to book_trip.")
         } : {},
-        paymentModes: pc.allowed_payment_modes.map((m) => ({ code: m, say: PAY_ES[m][lang === "en" ? 1 : 0] }))
+        paymentModes: pc.allowed_payment_modes.map((m) => ({ code: m, say: PAY_ES[m][lang2 === "en" ? 1 : 0] }))
       } };
     }
     case "book": {
@@ -2800,10 +2800,10 @@ async function voiceTool(deps2, input) {
       const name = str(args.name, 120);
       const paymentMode = pc.allowed_payment_modes.includes(args.paymentMode) ? args.paymentMode : null;
       if (!/^[0-9a-f-]{36}$/.test(quoteId) || name.length < 2 || !paymentMode) {
-        return { status: 200, body: { ok: false, say: L("Faltan datos: necesito el precio confirmado, el nombre y la forma de pago.", "Missing details: I need the confirmed price, the name and the payment method.") } };
+        return { status: 200, body: { ok: false, say: L2("Faltan datos: necesito el precio confirmado, el nombre y la forma de pago.", "Missing details: I need the confirmed price, the name and the payment method.") } };
       }
       const idempotencyKey = `voice:${callId}:${quoteId}`;
-      const contact = { name, phone: call.phone, email: null, locale: lang };
+      const contact = { name, phone: call.phone, email: null, locale: lang2 };
       const notes = [needsText(needsFromArgs(args), "es"), str(args.notes, 300)].filter(Boolean).join(" \xB7 ").slice(0, 400) || null;
       const statusToken = await deriveStatusToken(deps2.statusTokenSecret, cfg.operatorId, idempotencyKey);
       try {
@@ -2833,7 +2833,7 @@ async function voiceTool(deps2, input) {
             if (await deps2.store.linkReturn(b.bookingId, out.reference, await sha256Hex(outTok)).catch(() => false)) returnOf = out.reference;
           }
         }
-        const sent = b.replay ? true : await deps2.sendWhatsApp(call, { type: "text", text: L(
+        const sent = b.replay ? true : await deps2.sendWhatsApp(call, { type: "text", text: L2(
           `\u2705 *Recibimos tu solicitud ${b.reference}* (por llamada)
 
 Todav\xEDa *no est\xE1 confirmada*: estamos asignando un chofer y te avisamos por ac\xE1.
@@ -2851,11 +2851,11 @@ Status: ${url}`
           spoken: spellReference(b.reference),
           whatsappSent: sent,
           ...returnOf ? { returnOf } : {},
-          say: L(
+          say: L2(
             "La solicitud qued\xF3 registrada. No est\xE1 confirmada hasta que un chofer la acepte; le avisamos por WhatsApp.",
             "The request is registered. It isn't confirmed until a driver accepts it; we'll let them know on WhatsApp."
           ),
-          next: returnOf ? L(`Es la vuelta de ${returnOf}: quedaron vinculadas.`, `This is the return of ${returnOf}: the two are linked.`) : L(
+          next: returnOf ? L2(`Es la vuelta de ${returnOf}: quedaron vinculadas.`, `This is the return of ${returnOf}: the two are linked.`) : L2(
             "Pregunt\xE1 si tambi\xE9n necesita el viaje de vuelta. Si dice que s\xED: misma direcci\xF3n, pasajeros y valijas; ped\xED la fecha y la hora (si vuelve al aeropuerto: a qu\xE9 hora sale su vuelo, y suger\xED que lo busquemos unas 3 horas antes si es internacional o 2 si es de cabotaje, m\xE1s el viaje; si vuelve desde el aeropuerto: n\xFAmero de vuelo y hora programada de llegada). Llam\xE1 a get_quote con la direcci\xF3n al rev\xE9s, le\xE9 el precio, y con un s\xED llam\xE1 a book_trip con el mismo nombre y forma de pago: se vincula sola con esta reserva.",
             "Ask if they also need the return trip. If yes: same address, passengers and bags; ask the date and time (going back to the airport: what time their flight leaves, and suggest pickup about 3 hours before for international or 2 for domestic, plus the drive; coming back from the airport: flight number and scheduled landing time). Call get_quote with the direction reversed, read back the price, and after a yes call book_trip with the same name and payment: it links itself to this booking."
           )
@@ -2868,19 +2868,19 @@ Status: ${url}`
           quote_not_found: ["No encuentro ese precio; volv\xE9 a cotizar.", "I can't find that price; quote again."],
           quote_already_used: ["Ese precio ya se us\xF3 para una reserva.", "That price was already used for a booking."]
         };
-        return { status: 200, body: { ok: false, code: e.code, say: (msg[e.code] ?? ["No se pudo registrar; ofrec\xE9 que lo llame una persona.", "It couldn't be registered; offer a callback."])[lang === "en" ? 1 : 0] } };
+        return { status: 200, body: { ok: false, code: e.code, say: (msg[e.code] ?? ["No se pudo registrar; ofrec\xE9 que lo llame una persona.", "It couldn't be registered; offer a callback."])[lang2 === "en" ? 1 : 0] } };
       }
     }
     case "flight": {
       const flight = str(args.flight, 10).toUpperCase().replace(/\s+/g, "");
-      if (!/^[A-Z0-9]{2}\d{1,4}[A-Z]?$/.test(flight)) return { status: 200, body: { ok: false, say: L("N\xFAmero de vuelo inv\xE1lido; ped\xED que lo repita (ej. AR1303).", "Invalid flight number; ask them to repeat it (e.g. AR1303).") } };
+      if (!/^[A-Z0-9]{2}\d{1,4}[A-Z]?$/.test(flight)) return { status: 200, body: { ok: false, say: L2("N\xFAmero de vuelo inv\xE1lido; ped\xED que lo repita (ej. AR1303).", "Invalid flight number; ask them to repeat it (e.g. AR1303).") } };
       const date = /^\d{4}-\d\d-\d\d$/.test(str(args.date, 10)) ? str(args.date, 10) : new Intl.DateTimeFormat("en-CA", { timeZone: cfg.timezone }).format(deps2.now);
       const info = deps2.flightStatus ? await deps2.flightStatus(flight, date).catch(() => null) : null;
-      if (!info) return { status: 200, body: { ok: false, say: L(
+      if (!info) return { status: 200, body: { ok: false, say: L2(
         "No tengo datos de ese vuelo; pedile al pasajero el aeropuerto y el horario programado de llegada. Nunca inventes datos de vuelos.",
         "No data for that flight; ask the caller for the airport and the scheduled landing time. Never invent flight data."
       ) } };
-      return { status: 200, body: { ok: true, ...info, note: L(
+      return { status: 200, body: { ok: true, ...info, note: L2(
         "Dec\xED solo lo que devolvi\xF3 la herramienta. Para reservar us\xE1 el horario PROGRAMADO de llegada.",
         "Only say what the tool returned. For booking use the SCHEDULED landing time."
       ) } };
@@ -2899,16 +2899,16 @@ Status: ${url}`
       return { status: 200, body: { bookings: list.map((b) => ({
         reference: b.reference,
         spoken: spellReference(b.reference),
-        state: (ST[b.state] ?? [b.state, b.state])[lang === "en" ? 1 : 0],
-        pickup: when(b.pickupAt, cfg.timezone, lang),
+        state: (ST[b.state] ?? [b.state, b.state])[lang2 === "en" ? 1 : 0],
+        pickup: when(b.pickupAt, cfg.timezone, lang2),
         route: routeLabel(b)
       })) } };
     }
     case "cancel": {
       if (web) return webOnly;
-      if (!deps2.cancel) return { status: 200, body: { ok: false, say: L("No puedo cancelar por tel\xE9fono; ofrec\xE9 que lo llame una persona.", "I can't cancel by phone; offer a callback.") } };
+      if (!deps2.cancel) return { status: 200, body: { ok: false, say: L2("No puedo cancelar por tel\xE9fono; ofrec\xE9 que lo llame una persona.", "I can't cancel by phone; offer a callback.") } };
       const reference = str(args.reference, 20).toUpperCase().replace(/\s+/g, "");
-      if (!/^[A-Z0-9-]{4,20}$/.test(reference)) return { status: 200, body: { ok: false, say: L("Ped\xED el c\xF3digo de la reserva.", "Ask for the booking reference.") } };
+      if (!/^[A-Z0-9-]{4,20}$/.test(reference)) return { status: 200, body: { ok: false, say: L2("Ped\xED el c\xF3digo de la reserva.", "Ask for the booking reference.") } };
       const confirm = args.confirm === true;
       const why = {
         driver_on_the_way: ["el chofer ya est\xE1 en camino", "the driver is already on the way"],
@@ -2917,7 +2917,7 @@ Status: ${url}`
         already_closed: ["el viaje ya termin\xF3", "the trip has finished"],
         booking_not_found: ["no hay una reserva con ese c\xF3digo para este n\xFAmero", "there's no booking with that reference for this number"]
       };
-      const money = (n, c) => c ? formatMoney(n, c, lang) : String(n);
+      const money = (n, c) => c ? formatMoney(n, c, lang2) : String(n);
       try {
         const t = await deps2.cancel(call.phone, reference, confirm);
         if (t.cancelled) {
@@ -2925,37 +2925,37 @@ Status: ${url}`
             ok: true,
             cancelled: true,
             refund: t.refundMinor > 0 ? money(t.refundMinor, t.currency) : null,
-            say: t.refundMinor > 0 ? L(`Listo, qued\xF3 cancelada. El reembolso de ${money(t.refundMinor, t.currency)} se procesa solo.`, `Done, it's cancelled. The ${money(t.refundMinor, t.currency)} refund is processed automatically.`) : L("Listo, qued\xF3 cancelada.", "Done, it's cancelled.")
+            say: t.refundMinor > 0 ? L2(`Listo, qued\xF3 cancelada. El reembolso de ${money(t.refundMinor, t.currency)} se procesa solo.`, `Done, it's cancelled. The ${money(t.refundMinor, t.currency)} refund is processed automatically.`) : L2("Listo, qued\xF3 cancelada.", "Done, it's cancelled.")
           } };
         }
         if (!t.allowed) {
-          const w = (why[t.reason ?? ""] ?? [String(t.reason), String(t.reason)])[lang === "en" ? 1 : 0];
-          return { status: 200, body: { ok: false, say: L(`No se puede cancelar por ac\xE1: ${w}. Ofrec\xE9 que lo llame una persona.`, `It can't be cancelled here: ${w}. Offer a callback.`) } };
+          const w = (why[t.reason ?? ""] ?? [String(t.reason), String(t.reason)])[lang2 === "en" ? 1 : 0];
+          return { status: 200, body: { ok: false, say: L2(`No se puede cancelar por ac\xE1: ${w}. Ofrec\xE9 que lo llame una persona.`, `It can't be cancelled here: ${w}. Offer a callback.`) } };
         }
-        const refund = t.paidMinor <= 0 ? L("sin cargo", "no charge") : t.refundMinor > 0 ? L(`se devuelve ${money(t.refundMinor, t.currency)} (${t.refundPercent}%)`, `${money(t.refundMinor, t.currency)} is refunded (${t.refundPercent}%)`) : L(`no hay reembolso porque faltan menos de ${t.freeUntilHoursBefore} horas`, `no refund, as it's less than ${t.freeUntilHoursBefore} hours before`);
+        const refund = t.paidMinor <= 0 ? L2("sin cargo", "no charge") : t.refundMinor > 0 ? L2(`se devuelve ${money(t.refundMinor, t.currency)} (${t.refundPercent}%)`, `${money(t.refundMinor, t.currency)} is refunded (${t.refundPercent}%)`) : L2(`no hay reembolso porque faltan menos de ${t.freeUntilHoursBefore} horas`, `no refund, as it's less than ${t.freeUntilHoursBefore} hours before`);
         return { status: 200, body: {
           ok: true,
           needsConfirm: true,
-          pickup: when(t.pickupAt, cfg.timezone, lang),
+          pickup: when(t.pickupAt, cfg.timezone, lang2),
           refund,
-          say: L(
-            `Confirm\xE1 con el cliente: cancelar ${spellReference(reference)} del ${when(t.pickupAt, cfg.timezone, lang)}; ${refund}. Si dice que s\xED, llam\xE1 de nuevo con confirm=true.`,
-            `Confirm with the caller: cancel ${spellReference(reference)} on ${when(t.pickupAt, cfg.timezone, lang)}; ${refund}. If yes, call again with confirm=true.`
+          say: L2(
+            `Confirm\xE1 con el cliente: cancelar ${spellReference(reference)} del ${when(t.pickupAt, cfg.timezone, lang2)}; ${refund}. Si dice que s\xED, llam\xE1 de nuevo con confirm=true.`,
+            `Confirm with the caller: cancel ${spellReference(reference)} on ${when(t.pickupAt, cfg.timezone, lang2)}; ${refund}. If yes, call again with confirm=true.`
           )
         } };
       } catch (e) {
         if (!(e instanceof ApiError)) throw e;
-        const w = (why[e.code] ?? [e.code, e.code])[lang === "en" ? 1 : 0];
-        return { status: 200, body: { ok: false, say: L(`No se pudo cancelar: ${w}.`, `It couldn't be cancelled: ${w}.`) } };
+        const w = (why[e.code] ?? [e.code, e.code])[lang2 === "en" ? 1 : 0];
+        return { status: 200, body: { ok: false, say: L2(`No se pudo cancelar: ${w}.`, `It couldn't be cancelled: ${w}.`) } };
       }
     }
     case "change": {
       if (web) return webOnly;
-      if (!deps2.change) return { status: 200, body: { ok: false, say: L("No puedo modificar por tel\xE9fono; ofrec\xE9 pasarlo con una persona.", "I can't change bookings by phone; offer a person.") } };
+      if (!deps2.change) return { status: 200, body: { ok: false, say: L2("No puedo modificar por tel\xE9fono; ofrec\xE9 pasarlo con una persona.", "I can't change bookings by phone; offer a person.") } };
       const reference = str(args.reference, 20).toUpperCase().replace(/\s+/g, "");
       const quoteId = str(args.quoteId, 40);
-      if (!/^[A-Z0-9-]{4,20}$/.test(reference)) return { status: 200, body: { ok: false, say: L("Ped\xED el c\xF3digo de la reserva (o us\xE1 my_bookings).", "Ask for the booking reference (or use my_bookings).") } };
-      if (!/^[0-9a-f-]{36}$/.test(quoteId)) return { status: 200, body: { ok: false, say: L("Primero cotiz\xE1 el viaje nuevo con get_quote (con todos los datos, los que cambian y los que siguen igual) y pas\xE1 su quoteId.", "First price the new trip with get_quote (all details, changed and unchanged) and pass its quoteId.") } };
+      if (!/^[A-Z0-9-]{4,20}$/.test(reference)) return { status: 200, body: { ok: false, say: L2("Ped\xED el c\xF3digo de la reserva (o us\xE1 my_bookings).", "Ask for the booking reference (or use my_bookings).") } };
+      if (!/^[0-9a-f-]{36}$/.test(quoteId)) return { status: 200, body: { ok: false, say: L2("Primero cotiz\xE1 el viaje nuevo con get_quote (con todos los datos, los que cambian y los que siguen igual) y pas\xE1 su quoteId.", "First price the new trip with get_quote (all details, changed and unchanged) and pass its quoteId.") } };
       const confirm = args.confirm === true;
       const why = {
         driver_on_the_way: ["el chofer ya est\xE1 en camino", "the driver is already on the way"],
@@ -2971,16 +2971,16 @@ Status: ${url}`
         flight_required: ["falta el n\xFAmero de vuelo", "the flight number is missing"],
         manual_quote_required: ["ese viaje lo cotiza una persona", "a person has to quote that trip"]
       };
-      const money = (n, c) => n != null && c ? formatMoney(n, c, lang) : "";
+      const money = (n, c) => n != null && c ? formatMoney(n, c, lang2) : "";
       try {
         const t = await deps2.change(call.phone, reference, quoteId, await sessionHash(`voice:${callId}`), confirm);
-        const oldWhen = when(t.old.pickupAt, cfg.timezone, lang), newWhen = when(t.new.pickupAt, cfg.timezone, lang);
+        const oldWhen = when(t.old.pickupAt, cfg.timezone, lang2), newWhen = when(t.new.pickupAt, cfg.timezone, lang2);
         const oldP = money(t.old.amountMinor, t.old.currency), newP = money(t.new.amountMinor, t.new.currency);
-        const price = oldP === newP ? L(`el precio sigue en ${newP}`, `the price stays ${newP}`) : L(`el precio pasa de ${oldP} a ${newP}`, `the price goes from ${oldP} to ${newP}`);
+        const price = oldP === newP ? L2(`el precio sigue en ${newP}`, `the price stays ${newP}`) : L2(`el precio pasa de ${oldP} a ${newP}`, `the price goes from ${oldP} to ${newP}`);
         if (t.changed) {
           const key = (await deps2.bookingsForPhone(call.phone).catch(() => [])).find((x) => x.reference === t.reference)?.idempotencyKey;
           const url = key ? `${deps2.publicAppUrl.replace(/\/$/, "")}/reserva/${t.reference}?t=${await deriveStatusToken(deps2.statusTokenSecret, cfg.operatorId, key)}` : null;
-          await deps2.sendWhatsApp(call, { type: "text", text: L(
+          await deps2.sendWhatsApp(call, { type: "text", text: L2(
             `\u270F\uFE0F *Modificamos tu reserva ${t.reference}* (por llamada)
 
 \u{1F550} ${newWhen}
@@ -2999,7 +2999,7 @@ Status: ${url}` : ""}`
             changed: true,
             reference: t.reference,
             spoken: spellReference(t.reference),
-            say: L(
+            say: L2(
               `Listo, la reserva ${spellReference(t.reference)} qued\xF3 modificada: ${newWhen}, ${price}. Le mandamos el detalle por WhatsApp.${t.driverAssigned ? " Como cambi\xF3, volvemos a confirmar el chofer." : ""}`,
               `Done, booking ${spellReference(t.reference)} is changed: ${newWhen}, ${price}. The details are on WhatsApp.${t.driverAssigned ? " As it changed, we're confirming the driver again." : ""}`
             )
@@ -3011,23 +3011,23 @@ Status: ${url}` : ""}`
           reference: t.reference,
           before: { pickup: oldWhen, price: oldP },
           after: { pickup: newWhen, price: newP },
-          say: L(
+          say: L2(
             `Confirm\xE1 con el cliente: la reserva ${spellReference(t.reference)} pasa del ${oldWhen} al ${newWhen} (y los datos nuevos que cotizaste); ${price}.${t.driverAssigned ? " Ya ten\xEDa chofer: con el cambio se vuelve a confirmar." : ""} Si dice que s\xED, llam\xE1 de nuevo con confirm=true y el mismo quoteId.`,
             `Confirm with the caller: booking ${spellReference(t.reference)} moves from ${oldWhen} to ${newWhen} (with the new details you quoted); ${price}.${t.driverAssigned ? " It had a driver: after the change it's confirmed again." : ""} If yes, call again with confirm=true and the same quoteId.`
           )
         } };
       } catch (e) {
         if (!(e instanceof ApiError)) throw e;
-        const w = (why[e.code] ?? [e.code, e.code])[lang === "en" ? 1 : 0];
-        return { status: 200, body: { ok: false, code: e.code, say: L(`No se pudo modificar: ${w}. Si hace falta, ofrec\xE9 pasarlo con una persona.`, `It couldn't be changed: ${w}. If needed, offer a person.`) } };
+        const w = (why[e.code] ?? [e.code, e.code])[lang2 === "en" ? 1 : 0];
+        return { status: 200, body: { ok: false, code: e.code, say: L2(`No se pudo modificar: ${w}. Si hace falta, ofrec\xE9 pasarlo con una persona.`, `It couldn't be changed: ${w}. If needed, offer a person.`) } };
       }
     }
     case "transfer": {
-      if (!deps2.transfer) return { status: 200, body: { ok: false, say: L("No hay transferencia disponible; ofrec\xE9 que lo llamen por WhatsApp.", "Transfer isn't available; offer a WhatsApp callback.") } };
+      if (!deps2.transfer) return { status: 200, body: { ok: false, say: L2("No hay transferencia disponible; ofrec\xE9 que lo llamen por WhatsApp.", "Transfer isn't available; offer a WhatsApp callback.") } };
       const reason = str(args.reason, 300);
       const r = await deps2.transfer(callId, reason);
       if (r.ok && deps2.ringStaff) await deps2.ringStaff(call, reason).catch(() => ({ ok: false }));
-      return { status: 200, body: r.ok ? { ok: true, waitSeconds: 45, say: L("Dec\xED que lo pas\xE1s con una persona del equipo y que aguarde un momento en l\xEDnea.", "Say you're putting them through to a team member and to hold on a moment.") } : { ok: false, say: L("No se pudo transferir; ofrec\xE9 que lo llamen por WhatsApp.", "The transfer failed; offer a WhatsApp callback.") } };
+      return { status: 200, body: r.ok ? { ok: true, waitSeconds: 45, say: L2("Dec\xED que lo pas\xE1s con una persona del equipo y que aguarde un momento en l\xEDnea.", "Say you're putting them through to a team member and to hold on a moment.") } : { ok: false, say: L2("No se pudo transferir; ofrec\xE9 que lo llamen por WhatsApp.", "The transfer failed; offer a WhatsApp callback.") } };
     }
     case "transfer_answered": {
       await deps2.transferAnswered?.(callId, str(args.by, 80));
@@ -3151,8 +3151,8 @@ var TOOLS = [
 ];
 function bodyTemplate(t) {
   const args = Object.keys(t.params).filter((k) => k !== "language").map((k) => `"${k}":"{{${k}}}"`).join(",");
-  const lang = "language" in t.params ? "{{language}}" : "es";
-  return `{"callId":"{{call_id}}","token":"{{stt_token}}","action":"${t.action}","language":"${lang}","args":{${args}}}`;
+  const lang2 = "language" in t.params ? "{{language}}" : "es";
+  return `{"callId":"{{call_id}}","token":"{{stt_token}}","action":"${t.action}","language":"${lang2}","args":{${args}}}`;
 }
 function toolPayload(t, url) {
   return {
@@ -3312,12 +3312,12 @@ async function setupFishAgent(opts) {
       body: body === void 0 ? void 0 : JSON.stringify(body),
       signal: AbortSignal.timeout(2e4)
     });
-    const text = await r.text();
+    const text2 = await r.text();
     let data = null;
     try {
-      data = text ? JSON.parse(text) : null;
+      data = text2 ? JSON.parse(text2) : null;
     } catch {
-      data = text;
+      data = text2;
     }
     if (!r.ok) throw Object.assign(new Error(`fish_${r.status}`), { status: r.status, path, data });
     return data;
@@ -3650,7 +3650,7 @@ var DATETIME_FLOW_JSON = {
   }]
 };
 async function runSetup(action, args, env2, g) {
-  const fail = (status2, code, extra = {}) => ({ ok: false, status: status2, body: { error: { code, ...extra } } });
+  const fail = (status3, code, extra = {}) => ({ ok: false, status: status3, body: { error: { code, ...extra } } });
   const str2 = (v, max = 100) => typeof v === "string" ? v.trim().slice(0, max) : "";
   const phone = str2(args.phoneNumberId, 30) || env2.phoneNumberId || "";
   const waba = str2(args.wabaId, 30) || env2.wabaId || "";
@@ -3819,7 +3819,7 @@ async function runSetup(action, args, env2, g) {
           category: t.category,
           components: [
             { type: "BODY", text: t.body, example: { body_text: [t.example] } },
-            ...t.buttons ? [{ type: "BUTTONS", buttons: t.buttons.map((text) => ({ type: "QUICK_REPLY", text })) }] : []
+            ...t.buttons ? [{ type: "BUTTONS", buttons: t.buttons.map((text2) => ({ type: "QUICK_REPLY", text: text2 })) }] : []
           ]
         });
         if (r.ok) {
@@ -3834,8 +3834,8 @@ async function runSetup(action, args, env2, g) {
 }
 
 // supabase/functions/_shared/whatsapp/webCall.ts
-function typedPhone(text) {
-  const raw = String(text ?? "").trim();
+function typedPhone(text2) {
+  const raw = String(text2 ?? "").trim();
   if (!raw || /[a-z]/i.test(raw.replace(/whats?app|wsp|tel|cel/gi, ""))) return null;
   let d = raw.replace(/\D/g, "");
   const intl = raw.startsWith("+") || raw.startsWith("00");
@@ -3906,13 +3906,13 @@ function typedName(q) {
 function withKnownPlaces(geo, lookup) {
   return {
     ...geo,
-    async find(text) {
-      const name = typedName(String(text ?? ""));
+    async find(text2) {
+      const name = typedName(String(text2 ?? ""));
       if (name.length >= 3 && !/\d/.test(name)) {
         const hit = await lookup(name).catch(() => null);
         if (hit && Number.isFinite(hit.lat) && Number.isFinite(hit.lng)) return { label: hit.label, lat: hit.lat, lng: hit.lng };
       }
-      return geo.find(text);
+      return geo.find(text2);
     }
   };
 }
@@ -4083,6 +4083,26 @@ function parseDepartureAs(body, airport, wantDate) {
   }
   return null;
 }
+function parseRouteAs(body) {
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const f of body?.data ?? []) {
+    if (f?.flight?.codeshared) continue;
+    const a = normaliseAs(f, "arr");
+    const departs = localWallToUtc(f?.departure?.scheduled, f?.departure?.timezone);
+    if (!a || !departs || seen.has(a.number)) continue;
+    seen.add(a.number);
+    out.push({
+      number: a.number,
+      airline: a.airline,
+      from: String(f?.departure?.iata ?? ""),
+      to: String(f?.arrival?.iata ?? ""),
+      departs,
+      arrives: a.scheduled
+    });
+  }
+  return out.sort((x, y) => x.arrives.localeCompare(y.arrives));
+}
 function aviationStack(cfg, fetchImpl = fetch, now = () => Date.now()) {
   let scheme = "https";
   async function get(path, params) {
@@ -4118,6 +4138,10 @@ function aviationStack(cfg, fetchImpl = fetch, now = () => Date.now()) {
         return [];
       }
     },
+    async route(dep, arr) {
+      const body = await get("flights", { dep_iata: dep.toUpperCase(), arr_iata: arr.toUpperCase(), limit: "100" });
+      return parseRouteAs(body);
+    },
     async departure(number, airport, date) {
       const code = number.toUpperCase().replace(/\s+/g, "");
       const hit = parseDepartureAs(await get("flights", { flight_iata: code, limit: "10" }), airport, date);
@@ -4131,18 +4155,260 @@ function aviationStack(cfg, fetchImpl = fetch, now = () => Date.now()) {
   };
 }
 
+// supabase/functions/_shared/flights/search.ts
+var CITIES = [
+  { iata: "EZE", name: "Buenos Aires", country: "AR", lat: -34.82, lng: -58.54, words: ["buenos aires", "bs as", "bsas", "ezeiza", "capital federal", "caba"] },
+  { iata: "AEP", name: "Buenos Aires (Aeroparque)", country: "AR", lat: -34.56, lng: -58.42, words: ["aeroparque", "jorge newbery"] },
+  { iata: "BRC", name: "Bariloche", country: "AR", lat: -41.15, lng: -71.16, words: ["bariloche", "san carlos de bariloche"] },
+  { iata: "MDZ", name: "Mendoza", country: "AR", lat: -32.83, lng: -68.79, words: ["mendoza"] },
+  { iata: "COR", name: "C\xF3rdoba", country: "AR", lat: -31.32, lng: -64.21, words: ["cordoba"] },
+  { iata: "SLA", name: "Salta", country: "AR", lat: -24.86, lng: -65.49, words: ["salta"] },
+  { iata: "IGR", name: "Iguaz\xFA", country: "AR", lat: -25.74, lng: -54.47, words: ["iguazu", "cataratas", "puerto iguazu"] },
+  { iata: "USH", name: "Ushuaia", country: "AR", lat: -54.84, lng: -68.3, words: ["ushuaia"] },
+  { iata: "FTE", name: "El Calafate", country: "AR", lat: -50.28, lng: -72.05, words: ["calafate", "el calafate"] },
+  { iata: "NQN", name: "Neuqu\xE9n", country: "AR", lat: -38.95, lng: -68.16, words: ["neuquen"] },
+  { iata: "TUC", name: "Tucum\xE1n", country: "AR", lat: -26.84, lng: -65.1, words: ["tucuman"] },
+  { iata: "MDQ", name: "Mar del Plata", country: "AR", lat: -37.93, lng: -57.57, words: ["mar del plata"] },
+  { iata: "ROS", name: "Rosario", country: "AR", lat: -32.9, lng: -60.79, words: ["rosario"] },
+  { iata: "MVD", name: "Montevideo", country: "UY", lat: -34.84, lng: -56.03, words: ["montevideo"] },
+  { iata: "PDP", name: "Punta del Este", country: "UY", lat: -34.86, lng: -55.09, words: ["punta del este"] },
+  { iata: "SCL", name: "Santiago de Chile", en: "Santiago", country: "CL", lat: -33.39, lng: -70.79, words: ["santiago de chile", "santiago", "chile"] },
+  { iata: "GRU", name: "S\xE3o Paulo", country: "BR", lat: -23.43, lng: -46.47, words: ["sao paulo", "san pablo"] },
+  { iata: "GIG", name: "R\xEDo de Janeiro", en: "Rio de Janeiro", country: "BR", lat: -22.81, lng: -43.25, words: ["rio de janeiro", "rio"] },
+  { iata: "FLN", name: "Florian\xF3polis", country: "BR", lat: -27.67, lng: -48.55, words: ["florianopolis", "floripa"] },
+  { iata: "SSA", name: "Salvador de Bah\xEDa", country: "BR", lat: -12.91, lng: -38.33, words: ["salvador de bahia", "salvador", "bahia"] },
+  { iata: "LIM", name: "Lima", country: "PE", lat: -12.02, lng: -77.11, words: ["lima", "peru"] },
+  { iata: "BOG", name: "Bogot\xE1", country: "CO", lat: 4.7, lng: -74.15, words: ["bogota", "colombia"] },
+  { iata: "ASU", name: "Asunci\xF3n", country: "PY", lat: -25.24, lng: -57.52, words: ["asuncion", "paraguay"] },
+  { iata: "PTY", name: "Panam\xE1", en: "Panama City", country: "PA", lat: 9.07, lng: -79.38, words: ["panama"] },
+  { iata: "MEX", name: "Ciudad de M\xE9xico", en: "Mexico City", country: "MX", lat: 19.44, lng: -99.07, words: ["ciudad de mexico", "mexico df", "mexico city", "mexico"] },
+  { iata: "CUN", name: "Canc\xFAn", country: "MX", lat: 21.04, lng: -86.87, words: ["cancun"] },
+  { iata: "PUJ", name: "Punta Cana", country: "DO", lat: 18.57, lng: -68.36, words: ["punta cana"] },
+  { iata: "MIA", name: "Miami", country: "US", lat: 25.79, lng: -80.29, words: ["miami"] },
+  { iata: "JFK", name: "Nueva York", en: "New York", country: "US", lat: 40.64, lng: -73.78, words: ["nueva york", "new york", "nyc", "ny"] },
+  { iata: "ATL", name: "Atlanta", country: "US", lat: 33.64, lng: -84.43, words: ["atlanta"] },
+  { iata: "DFW", name: "Dallas", country: "US", lat: 32.9, lng: -97.04, words: ["dallas"] },
+  { iata: "IAH", name: "Houston", country: "US", lat: 29.99, lng: -95.34, words: ["houston"] },
+  { iata: "MAD", name: "Madrid", country: "ES", lat: 40.49, lng: -3.57, words: ["madrid", "espana", "spain"] },
+  { iata: "BCN", name: "Barcelona", country: "ES", lat: 41.3, lng: 2.08, words: ["barcelona"] },
+  { iata: "FCO", name: "Roma", en: "Rome", country: "IT", lat: 41.8, lng: 12.25, words: ["roma", "rome", "italia", "italy"] },
+  { iata: "CDG", name: "Par\xEDs", en: "Paris", country: "FR", lat: 49.01, lng: 2.55, words: ["paris", "francia", "france"] },
+  { iata: "LHR", name: "Londres", en: "London", country: "GB", lat: 51.47, lng: -0.45, words: ["londres", "london", "inglaterra", "england"] },
+  { iata: "FRA", name: "Fr\xE1ncfort", en: "Frankfurt", country: "DE", lat: 50.03, lng: 8.57, words: ["francfort", "frankfurt", "alemania", "germany"] },
+  { iata: "AMS", name: "\xC1msterdam", en: "Amsterdam", country: "NL", lat: 52.31, lng: 4.76, words: ["amsterdam", "holanda"] },
+  { iata: "DOH", name: "Doha", country: "QA", lat: 25.27, lng: 51.61, words: ["doha", "qatar"] },
+  { iata: "DXB", name: "Dub\xE1i", en: "Dubai", country: "AE", lat: 25.25, lng: 55.36, words: ["dubai"] }
+];
+var norm2 = (s) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+var cityByIata = (iata) => CITIES.find((c) => c.iata === String(iata ?? "").toUpperCase());
+var cityName = (c, lang2) => lang2 === "en" && c.en || c.name;
+function citiesIn(text2) {
+  const t = ` ${norm2(text2)} `;
+  const hits = [];
+  for (const c of CITIES) {
+    for (const w of [...c.words, c.iata.toLowerCase()]) {
+      if (w.length < 3 && w !== c.iata.toLowerCase()) continue;
+      const i = t.indexOf(` ${w} `);
+      if (i >= 0 && (w !== c.iata.toLowerCase() || /\b[A-Z]{3}\b/.test(text2))) hits.push({ at: i, len: w.length, city: c });
+    }
+  }
+  hits.sort((a, b) => a.at - b.at || b.len - a.len);
+  const out = [];
+  let end = -1;
+  for (const h of hits) {
+    if (h.at < end) continue;
+    if (!out.some((c) => c.iata === h.city.iata)) out.push(h.city);
+    end = h.at + h.len + 1;
+  }
+  return out;
+}
+function routeIn(text2, home = "EZE") {
+  const t = norm2(text2);
+  const cities = citiesIn(text2);
+  if (!cities.length) return {};
+  const fromKw = /\b(de|desde|from|saliendo de|leaving)\s+([a-z ]+)/.exec(t);
+  const toKw = /\b(a|hacia|para|hasta|to|rumbo a)\s+([a-z ]+)/.exec(t);
+  let from, to;
+  if (cities.length >= 2) {
+    [from, to] = cities;
+    if (fromKw && toKw && toKw.index < fromKw.index) [to, from] = cities;
+  } else if (fromKw && citiesIn(fromKw[2]).length && !(toKw && citiesIn(toKw[2]).length && toKw.index < fromKw.index)) {
+    from = cities[0];
+  } else {
+    to = cities[0];
+  }
+  if (!from && to && to.iata !== home && to.iata !== "AEP") from = cityByIata(home);
+  if (!to && from && from.iata !== home && from.iata !== "AEP") to = cityByIata(home);
+  return { from, to };
+}
+var domestic = (a, b) => a.country === "AR" && b.country === "AR";
+function buenosAiresFor(other) {
+  return cityByIata(other.country === "AR" || ["MVD", "PDP"].includes(other.iata) ? "AEP" : "EZE");
+}
+function km(a, b) {
+  const r = Math.PI / 180, dLat = (b.lat - a.lat) * r, dLng = (b.lng - a.lng) * r;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLng / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.sqrt(h));
+}
+function seed(s) {
+  let h = 2166136261;
+  for (const ch of s) {
+    h ^= ch.charCodeAt(0);
+    h = Math.imul(h, 16777619);
+  }
+  return () => {
+    h = Math.imul(h ^ h >>> 15, 2246822507);
+    h = Math.imul(h ^ h >>> 13, 3266489909);
+    h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+  };
+}
+var AIRLINES = {
+  AR: [{ code: "AR", name: "Aerol\xEDneas Argentinas" }, { code: "FO", name: "Flybondi" }, { code: "WJ", name: "JetSMART" }],
+  SA: [{ code: "AR", name: "Aerol\xEDneas Argentinas" }, { code: "LA", name: "LATAM" }, { code: "G3", name: "GOL" }, { code: "H2", name: "SKY" }, { code: "JA", name: "JetSMART" }, { code: "AV", name: "Avianca" }, { code: "CM", name: "Copa Airlines" }],
+  US: [{ code: "AA", name: "American Airlines" }, { code: "DL", name: "Delta" }, { code: "UA", name: "United" }, { code: "AR", name: "Aerol\xEDneas Argentinas" }],
+  EU: [{ code: "IB", name: "Iberia" }, { code: "UX", name: "Air Europa" }, { code: "AR", name: "Aerol\xEDneas Argentinas" }, { code: "AF", name: "Air France" }, { code: "KL", name: "KLM" }, { code: "LH", name: "Lufthansa" }, { code: "BA", name: "British Airways" }, { code: "AZ", name: "ITA Airways" }],
+  ME: [{ code: "QR", name: "Qatar Airways" }, { code: "EK", name: "Emirates" }]
+};
+var region = (c) => c.country === "AR" ? "AR" : ["US"].includes(c.country) ? "US" : ["ES", "IT", "FR", "GB", "DE", "NL"].includes(c.country) ? "EU" : ["QA", "AE"].includes(c.country) ? "ME" : "SA";
+var pad = (n) => String(n).padStart(2, "0");
+function zonedToUtc(date, time, tz) {
+  const guess = /* @__PURE__ */ new Date(`${date}T${time}:00Z`);
+  const local = new Date(guess.toLocaleString("en-US", { timeZone: tz }));
+  const utcAsLocal = new Date(guess.toLocaleString("en-US", { timeZone: "UTC" }));
+  return new Date(guess.getTime() - (local.getTime() - utcAsLocal.getTime())).toISOString();
+}
+function localParts(iso2, tz) {
+  const f = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const p = Object.fromEntries(f.formatToParts(new Date(iso2)).map((x) => [x.type, x.value]));
+  return { date: `${p.year}-${p.month}-${p.day}`, time: `${p.hour}:${p.minute}` };
+}
+var TZ = {
+  AR: "America/Argentina/Buenos_Aires",
+  UY: "America/Montevideo",
+  CL: "America/Santiago",
+  BR: "America/Sao_Paulo",
+  PE: "America/Lima",
+  CO: "America/Bogota",
+  PY: "America/Asuncion",
+  PA: "America/Panama",
+  MX: "America/Mexico_City",
+  DO: "America/Santo_Domingo",
+  US: "America/New_York",
+  ES: "Europe/Madrid",
+  IT: "Europe/Rome",
+  FR: "Europe/Paris",
+  GB: "Europe/London",
+  DE: "Europe/Berlin",
+  NL: "Europe/Amsterdam",
+  QA: "Asia/Qatar",
+  AE: "Asia/Dubai"
+};
+var tzOf = (c) => c.iata === "CUN" ? "America/Cancun" : c.iata === "DFW" || c.iata === "IAH" ? "America/Chicago" : TZ[c.country] ?? "UTC";
+function simulatedRoute(from, to, date) {
+  if (from.iata === to.iata) return [];
+  const r = seed(`${from.iata}-${to.iata}-${date}`);
+  const dist = km(from, to);
+  const minutes = Math.round(dist / 820 * 60 + 35 + (dist > 3e3 ? 30 : 0));
+  const reg = region(from.country === "AR" ? to : from);
+  const lines = domestic(from, to) ? AIRLINES.AR : AIRLINES[reg];
+  const count = dist > 6e3 ? 2 + Math.floor(r() * 2) : 3 + Math.floor(r() * 3);
+  const out = [];
+  const used = /* @__PURE__ */ new Set();
+  for (let i = 0; i < count; i++) {
+    const al = lines[Math.floor(r() * lines.length)];
+    const hour = dist > 6e3 ? [9, 12, 20, 22, 23][Math.floor(r() * 5)] : 6 + Math.floor(i * 16 / count + r() * 3);
+    const min = [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55][Math.floor(r() * 12)];
+    let num = `${al.code} ${(domestic(from, to) ? 1e3 : 100) + Math.floor(r() * (domestic(from, to) ? 900 : 8900))}`;
+    while (used.has(num)) num = `${al.code} ${Number(num.split(" ")[1]) + 2}`;
+    used.add(num);
+    const departs = zonedToUtc(date, `${pad(Math.min(hour, 23))}:${pad(min)}`, tzOf(from));
+    out.push({
+      number: num,
+      airline: al.name,
+      from: from.iata,
+      to: to.iata,
+      departs,
+      arrives: new Date(new Date(departs).getTime() + minutes * 6e4).toISOString(),
+      simulated: true
+    });
+  }
+  return out.sort((a, b) => a.departs.localeCompare(b.departs));
+}
+async function arrivalsOn(from, to, date, live) {
+  const onDay = (f) => localParts(f.arrives, tzOf(to)).date === date;
+  if (live) {
+    try {
+      const got = (await live(from.iata, to.iata)).filter(onDay);
+      if (got.length) return { flights: got, simulated: false };
+    } catch {
+    }
+  }
+  const prev = /* @__PURE__ */ new Date(`${date}T12:00:00Z`);
+  prev.setUTCDate(prev.getUTCDate() - 1);
+  const flights = [...simulatedRoute(from, to, prev.toISOString().slice(0, 10)), ...simulatedRoute(from, to, date)].filter(onDay);
+  return { flights, simulated: true };
+}
+function simulatedOffers(from, to, date) {
+  const dist = km(from, to);
+  return simulatedRoute(from, to, date).map((f, i) => {
+    const r = seed(`${f.number}-${date}-fare`);
+    const base = domestic(from, to) ? 45 + dist * 0.07 : 120 + dist * 0.085;
+    const usd = Math.round(base * (0.8 + r() * 0.5) / 5) * 5;
+    return {
+      ...f,
+      id: `${f.number.replace(" ", "")}-${date}-${i}`,
+      priceMinor: usd * 100,
+      currency: "USD",
+      cabin: "economy",
+      bags: domestic(from, to) ? "equipaje de mano" : "1 valija de 23 kg"
+    };
+  }).sort((a, b) => a.priceMinor - b.priceMinor);
+}
+function demoPnr(id) {
+  const r = seed(id), abc = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  return Array.from({ length: 6 }, () => abc[Math.floor(r() * abc.length)]).join("");
+}
+function simulatedStatus(number, date, now, home = "EZE") {
+  const code = number.toUpperCase().replace(/\s+/g, "");
+  const r = seed(`${code}-${date}-status`);
+  const pool = CITIES.filter((c) => !["EZE", "AEP", home].includes(c.iata));
+  const from = pool[Math.floor(r() * pool.length)];
+  const to = cityByIata(domestic(from, cityByIata(home) ?? from) ? "AEP" : home) ?? cityByIata("EZE");
+  const time = `${pad(5 + Math.floor(r() * 18))}:${pad([0, 10, 15, 25, 30, 40, 45, 55][Math.floor(r() * 8)])}`;
+  const sched = zonedToUtc(date, time, tzOf(to));
+  const delay = r() < 0.3 ? 15 + Math.floor(r() * 60) : 0;
+  const eta = new Date(new Date(sched).getTime() + delay * 6e4).toISOString();
+  const diff = (new Date(eta).getTime() - now.getTime()) / 6e4;
+  const status3 = diff < -20 ? "landed" : diff < 240 ? "en_route" : delay ? "delayed" : "scheduled";
+  return {
+    flight: code.replace(/^([A-Z0-9]{2})(\d+)$/, "$1 $2"),
+    airline: null,
+    from: from.iata,
+    to: to.iata,
+    date,
+    status: status3,
+    scheduled: time,
+    estimated: delay ? localParts(eta, tzOf(to)).time : null,
+    landed: status3 === "landed" ? localParts(eta, tzOf(to)).time : null,
+    terminal: to.iata === "EZE" ? ["A", "B", "C"][Math.floor(r() * 3)] : null,
+    belt: status3 === "landed" ? String(1 + Math.floor(r() * 8)) : null,
+    simulated: true
+  };
+}
+
 // supabase/functions/_shared/whatsapp/driverLine.ts
 var END_RE = /^\W*(end|fin|finish|stop|salir|terminar|termin[eé]|basta|off)\W*$/i;
 var START_RE = /^\W*(start|inicio|iniciar|empezar|empiezo|comenzar|on|arranco|disponible)\W*$/i;
 var first = (name) => (name ?? "").trim().split(/\s+/)[0] ?? "";
-function isEnd(text) {
-  return END_RE.test(String(text ?? "").trim());
+function isEnd(text2) {
+  return END_RE.test(String(text2 ?? "").trim());
 }
-function isStart(text) {
-  return START_RE.test(String(text ?? "").trim());
+function isStart(text2) {
+  return START_RE.test(String(text2 ?? "").trim());
 }
 async function handleDriverLine(msg, deps2) {
-  const text = (s) => ({ type: "text", text: s });
+  const text2 = (s) => ({ type: "text", text: s });
   const app = `${deps2.appUrl.replace(/\/$/, "")}/chofer`;
   const reply = msg.type === "reply" ? String(msg.replyId ?? "") : "";
   const offer = /^offer:([0-9a-f-]{36}):(a|d)$/.exec(reply);
@@ -4150,13 +4416,13 @@ async function handleDriverLine(msg, deps2) {
   const event = loc ? "location" : isEnd(msg.text) ? "end" : isStart(msg.text) ? "start" : "message";
   const st = await deps2.event(msg.from, event, loc?.lat, loc?.lng, msg.profileName ?? void 0);
   if (!st.known) {
-    return [text(`\u{1F695} Este n\xFAmero no est\xE1 registrado como chofer.
+    return [text2(`\u{1F695} Este n\xFAmero no est\xE1 registrado como chofer.
 Anotate ac\xE1 y te avisamos cuando te aprobemos: ${app}
 
 This number isn't registered as a driver. Sign up here: ${app}`)];
   }
   if (!st.allowed) {
-    return [text(st.status === "pending" ? "\u23F3 Tu solicitud de chofer todav\xEDa est\xE1 en revisi\xF3n. Te avisamos por WhatsApp cuando te aprueben.\n\nYour driver application is still under review." : "\u26D4 Tu cuenta de chofer no est\xE1 activa. Escribile a la central.\n\nYour driver account isn't active. Please contact the office.")];
+    return [text2(st.status === "pending" ? "\u23F3 Tu solicitud de chofer todav\xEDa est\xE1 en revisi\xF3n. Te avisamos por WhatsApp cuando te aprueben.\n\nYour driver application is still under review." : "\u26D4 Tu cuenta de chofer no est\xE1 activa. Escribile a la central.\n\nYour driver account isn't active. Please contact the office.")];
   }
   const name = first(st.name);
   const welcome = st.created ? `\u{1F44B} \xA1Bienvenido${name ? ", " + name : ""}! Ya est\xE1s dado de alta como chofer.
@@ -4170,29 +4436,29 @@ This number isn't registered as a driver. Sign up here: ${app}`)];
 
 The trip is yours! It's in the drivers' app.` }];
       }
-      return [text(r.outcome === "declined" ? "Listo, rechazaste la oferta. / Offer declined." : r.outcome === "expired" ? "\u231B Esa oferta ya venci\xF3. / That offer has expired." : "Otro chofer tom\xF3 ese viaje primero. / Another driver took it first.")];
+      return [text2(r.outcome === "declined" ? "Listo, rechazaste la oferta. / Offer declined." : r.outcome === "expired" ? "\u231B Esa oferta ya venci\xF3. / That offer has expired." : "Otro chofer tom\xF3 ese viaje primero. / Another driver took it first.")];
     } catch {
-      return [text("No se pudo responder la oferta; prob\xE1 de nuevo o abr\xED la app. / Couldn't answer the offer; try again.")];
+      return [text2("No se pudo responder la oferta; prob\xE1 de nuevo o abr\xED la app. / Couldn't answer the offer; try again.")];
     }
   }
   if (event === "location") {
-    return [text(`${welcome}\u2705 \xA1Listo${name ? ", " + name : ""}! Est\xE1s *disponible para trabajar*: te mandamos las ofertas de viaje por ac\xE1.
+    return [text2(`${welcome}\u2705 \xA1Listo${name ? ", " + name : ""}! Est\xE1s *disponible para trabajar*: te mandamos las ofertas de viaje por ac\xE1.
 Mand\xE1 *FIN* cuando quieras dejar de recibir ofertas. Si te mov\xE9s mucho, mand\xE1 tu ubicaci\xF3n \u{1F4CD} de nuevo.
 
 You're *available to work*: job offers will arrive here. Send *END* to stop receiving job offers.`)];
   }
   if (event === "start") {
-    return [text(`${welcome}\u2705 \xA1Listo${name ? ", " + name : ""}! Est\xE1s *disponible para trabajar*: te mandamos las ofertas de viaje por ac\xE1.
+    return [text2(`${welcome}\u2705 \xA1Listo${name ? ", " + name : ""}! Est\xE1s *disponible para trabajar*: te mandamos las ofertas de viaje por ac\xE1.
 Para aparecer en el mapa mand\xE1 tu ubicaci\xF3n \u{1F4CD} desde el tel\xE9fono. Mand\xE1 *FIN* para dejar de recibir ofertas.
 
 You're *available to work*. Send your location \u{1F4CD} from your phone to show on the map. Send *END* to stop receiving job offers.`)];
   }
   if (event === "end") {
-    return [text(st.wasOnShift ? `\u23F8\uFE0F Listo${name ? ", " + name : ""}: ya no vas a recibir ofertas. Mand\xE1 tu ubicaci\xF3n \u{1F4CD} cuando quieras volver a trabajar.
+    return [text2(st.wasOnShift ? `\u23F8\uFE0F Listo${name ? ", " + name : ""}: ya no vas a recibir ofertas. Mand\xE1 tu ubicaci\xF3n \u{1F4CD} cuando quieras volver a trabajar.
 
 You won't receive any more job offers. Send your location \u{1F4CD} to start again.` : "Ya estabas fuera de turno. Mand\xE1 tu ubicaci\xF3n \u{1F4CD} para empezar a trabajar.\n\nYou were already off. Send your location \u{1F4CD} to start.")];
   }
-  return [text(welcome + (st.onShift ? `Est\xE1s disponible \u2705. Las ofertas llegan por ac\xE1. Mand\xE1 *FIN* para dejar de recibirlas.
+  return [text2(welcome + (st.onShift ? `Est\xE1s disponible \u2705. Las ofertas llegan por ac\xE1. Mand\xE1 *FIN* para dejar de recibirlas.
 
 You're available \u2705. Send *END* to stop receiving job offers.` : `Para empezar a trabajar mand\xE1 tu *ubicaci\xF3n* \u{1F4CD} (clip \u{1F4CE} \u2192 Ubicaci\xF3n \u2192 Enviar tu ubicaci\xF3n actual), o escrib\xED *START*.
 
@@ -4201,7 +4467,7 @@ To start working, send your *location* \u{1F4CD} (\u{1F4CE} \u2192 Location \u21
 
 // supabase/functions/_shared/whatsapp/copy.ts
 var es = {
-  welcome: '\xA1Hola{name}! \u{1F695} Soy tu asistente de traslados. Reservo traslados entre {airports} y la ciudad, con tarifa fija.\n\nPod\xE9s escribirme todo junto, por ejemplo: _"Llego a Ezeiza ma\xF1ana 10:30 en AR1303, voy a Palermo, somos 2 con 2 valijas"_.\n\nO toc\xE1 un bot\xF3n (o escrib\xED *1* reservar \xB7 *2* mi reserva \xB7 *3* hablar con alguien).',
+  welcome: '\xA1Hola{name}! \u{1F695} Soy tu asistente de traslados. Reservo traslados entre {airports} y la ciudad, con tarifa fija.\n\nPod\xE9s escribirme todo junto, por ejemplo: _"Llego a Ezeiza ma\xF1ana 10:30 en AR1303, voy a Palermo, somos 2 con 2 valijas"_.\n\nO toc\xE1 un bot\xF3n (o escrib\xED *1* reservar \xB7 *2* mi reserva \xB7 *3* hablar con alguien).\n\n\u2708\uFE0F Tambi\xE9n: escrib\xED *\xBFlleg\xF3 el AR1303?* para ver un vuelo, o *pasaje a Madrid* para buscar vuelos (demo).',
   nPayDueCta: "\u{1F695} *\xA1Tenemos chofer para {ref}!*\n\n{route}\n\u{1F5D3}\uFE0F {when}\n\nPara confirmarlo, pag\xE1 *{price}* con el bot\xF3n (el chofer queda reservado unos minutos).",
   btnPayNow: "\u{1F4B3} Pagar ahora",
   nPayDue: "\u{1F695} *\xA1Tenemos chofer para {ref}!*\n\n{route}\n\u{1F5D3}\uFE0F {when}\n\nPara confirmarlo, pag\xE1 *{price}* en este link de pago seguro (el chofer queda reservado unos minutos):\n{url}",
@@ -4438,7 +4704,9 @@ var en = {
 
 You can send everything at once, e.g. _"Landing at Ezeiza tomorrow 10:30 on AR1303, going to Palermo, 2 people with 2 suitcases"_.
 
-Or tap a button (or type *1* book \xB7 *2* my booking \xB7 *3* talk to a person).`,
+Or tap a button (or type *1* book \xB7 *2* my booking \xB7 *3* talk to a person).
+
+\u2708\uFE0F Also: type *is AR1303 on time?* to check a flight, or *flights to Madrid* to search flights (demo).`,
   nPayDueCta: "\u{1F695} *We have a driver for {ref}!*\n\n{route}\n\u{1F5D3}\uFE0F {when}\n\nTo confirm, pay *{price}* with the button (the driver is held for a few minutes).",
   btnPayNow: "\u{1F4B3} Pay now",
   nPayDue: "\u{1F695} *We have a driver for {ref}!*\n\n{route}\n\u{1F5D3}\uFE0F {when}\n\nTo confirm, pay *{price}* with this secure payment link (the driver is held for a few minutes):\n{url}",
@@ -4676,14 +4944,472 @@ function say(locale, key, vars = {}) {
   return s;
 }
 
+// supabase/functions/_shared/whatsapp/flightsChat.ts
+var STATUS_WORDS = /\b(estado|status|como viene|demorad\w*|atrasad\w*|retrasad\w*|a horario|en horario|on time|delayed|late|cancelad\w*|cancel+ed|ya (llego|aterrizo|salio|despego)|(llego|aterrizo|salio|despego|llega|sale) (ya|el (vuelo )?[a-z0-9]{2} ?\d)|did \S+ (land|arrive|leave)|has \S+ (landed|arrived|left)|is \S+ (landed|late))\b/;
+var BOOKING_HINT = /\b(voy|vamos|somos|valijas?|bags?|suitcases?|hotel|reserv\w*|traslado|taxi|remis\w*|going to|pick ?up|book\w*|personas|people|passengers?|a ezeiza|a aeroparque|al aeropuerto|to the airport|busca(me|nos)?)\b/;
+var TICKET_WORDS = /\b(pasajes?|boletos? de avion|tickets? de avion|plane tickets?|flight tickets?|comprar (un )?vuelo|sacar (un )?vuelo|reservar (un )?vuelo|book a flight|buy a flight|cotizar (un )?vuelo|flights? to)\b/;
+var TICKET_WEAK = /\b(vuelos? (baratos? )?(a|para|hacia)|volar (a|para|hacia)|fly to)\b/;
+var TRANSFER_WORDS = /\b(traslado|taxi|remis\w*|transfer|chofer|driver|llego|llegamos|aterrizo|aterrizamos|land|landing|voy a|vamos a|pick ?up|a las \d)/;
+var SEARCH_WORDS = /\b(busca\w*|buscame|search|find|look ?up|no se (cual|el numero)|no recuerdo el numero|vengo de|vengo desde|viene de|from)\b/;
+var BOOKING_STEPS = [
+  "direction",
+  "airport",
+  "zone",
+  "address",
+  "dropoff",
+  "pick",
+  "date",
+  "date_pick",
+  "time",
+  "flight",
+  "passengers",
+  "bags",
+  "carry",
+  "review",
+  "change",
+  "vehicle",
+  "name",
+  "payment",
+  "amend"
+];
+function L(c, es2, en2) {
+  return c.locale === "en" ? en2 : es2;
+}
+var lang = (c) => c.locale === "en" ? "en" : "es";
+var day = (c, date) => new Intl.DateTimeFormat(
+  c.locale === "en" ? "en-GB" : "es-AR",
+  { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }
+).format(/* @__PURE__ */ new Date(`${date}T12:00:00Z`));
+var hhmm = (iso2, tz) => localParts(iso2, tz).time;
+var cut2 = (s, n) => s.length > n ? s.slice(0, n - 1) + "\u2026" : s;
+async function flightChat(c) {
+  const t = strip(c.text);
+  if (c.id === "fl:search") return startSearch(c, "");
+  if (c.id === "fl:none" && c.step === "flight") {
+    c.draft.flightPending = true;
+    delete c.draft.flight;
+    text(c, L(
+      c,
+      `Sin problema \u{1F642} Seguimos con la hora de aterrizaje que nos diste (${c.draft.time ?? ""}). Cuando tengas el n\xFAmero de vuelo, mandalo por ac\xE1 as\xED lo seguimos y te esperamos aunque se atrase.`,
+      `No problem \u{1F642} We'll go with the landing time you gave (${c.draft.time ?? ""}). When you have the flight number, send it here so we can track it and wait for you even if it's late.`
+    ));
+    await c.next();
+    return true;
+  }
+  const fsPick = /^fs:pick:(\d)$/.exec(c.id);
+  if (fsPick && c.draft.fs) return pickFlight(c, +fsPick[1]);
+  if (c.id === "fs:none") {
+    c.step = "flight";
+    delete c.draft.fs;
+    text(c, L(
+      c,
+      "Sin problema. Escrib\xED el n\xFAmero de vuelo si lo ten\xE9s, o *no lo tengo* y seguimos con la hora de llegada.",
+      "No problem. Type the flight number if you have it, or *I don't have it* and we'll go with the landing time."
+    ));
+    return true;
+  }
+  const tkPick = /^tk:pick:(\d)$/.exec(c.id);
+  if (tkPick && c.draft.tk?.offers) return pickOffer(c, +tkPick[1]);
+  if (c.id === "tk:name:profile" && c.draft.tk && c.profileName) {
+    c.draft.tk.name = c.profileName;
+    return ticketSummary(c);
+  }
+  if (c.id === "tk:ok" && c.draft.tk?.name != null && c.draft.tk.pick != null) return ticketOrder(c);
+  if (c.id === "tk:no") {
+    delete c.draft.tk;
+    c.step = "menu";
+    text(c, L(c, "Listo, no reserv\xE9 nada. \xBFTe ayudo con algo m\xE1s?", "OK, nothing was booked. Anything else?"));
+    return true;
+  }
+  const tr = /^tk:transfer:(dep|arr)$/.exec(c.id);
+  if (tr && c.draft.tk?.done) return transferFromTicket(c, tr[1] === "dep");
+  if (c.id === "tk:skip") {
+    delete c.draft.tk;
+    c.step = "done";
+    text(c, L(c, "\xA1Buen viaje! \u2708\uFE0F", "Have a good trip! \u2708\uFE0F"));
+    return true;
+  }
+  if (c.id) return false;
+  if (!c.text) return false;
+  const lg = !BOOKING_STEPS.includes(c.step) && c.text.split(/\s+/).length >= 3 ? detectLanguage(c.text) ?? flightLanguage(t) : null;
+  const before = c.locale;
+  if (lg) c.locale = lg;
+  if (c.step === "fs_origin") {
+    const city = citiesIn(c.text).find((x) => !isOurAirport(c, x.iata));
+    if (city) return search(c, city);
+    if (parseFlight(c.text, true)) {
+      c.step = "flight";
+      return false;
+    }
+    text(c, L(
+      c,
+      "No reconoc\xED la ciudad. Escrib\xED de d\xF3nde sale el vuelo (ej. *Madrid*, *Santiago*, *C\xF3rdoba*), o el n\xFAmero de vuelo.",
+      "I didn't recognise the city. Type where the flight leaves from (e.g. *Madrid*, *Santiago*), or the flight number."
+    ));
+    return true;
+  }
+  if (c.step === "tk_route") {
+    Object.assign(c.draft.tk ??= {}, readTicketRequest(c));
+    return ticketNext(c);
+  }
+  if (c.step === "tk_date") {
+    const d = parseDate(c.text, c.today, c.locale)?.date;
+    if (!d) {
+      text(c, L(c, "No entend\xED el d\xEDa. Escribilo as\xED: *15/12* o *el viernes*.", "I didn't get the day. Type e.g. *15/12* or *Friday*."));
+      return true;
+    }
+    c.draft.tk.date = d;
+    return ticketNext(c);
+  }
+  if (c.step === "tk_name") {
+    if (c.text.trim().length < 3) {
+      text(c, L(c, "Escrib\xED nombre y apellido del pasajero.", "Type the passenger's first and last name."));
+      return true;
+    }
+    c.draft.tk.name = c.text.trim().slice(0, 80);
+    return ticketSummary(c);
+  }
+  if (c.step === "tk_pick" || c.step === "tk_confirm" || c.step === "fs_pick") {
+    text(c, L(c, "Eleg\xED una opci\xF3n de la lista \u{1F446} o escrib\xED *cancelar*.", "Pick an option from the list \u{1F446} or type *cancel*."));
+    return true;
+  }
+  if (c.step === "flight" && c.draft.direction === "from_airport" && !parseFlight(c.text, true) && SEARCH_WORDS.test(t)) return startSearch(c, c.text);
+  const flight = parseFlight(c.text, false);
+  if (flight && c.step !== "flight" && !BOOKING_HINT.test(t) && (STATUS_WORDS.test(t) || /\?/.test(c.text) && t.split(" ").length <= 6)) return status2(c, flight);
+  if (flight && !BOOKING_STEPS.includes(c.step) && /^\W*(vuelo|flight)?\s*[a-z0-9]{2}\s?\d{1,4}\W*$/i.test(c.text.trim())) return status2(c, flight);
+  const ticket = TICKET_WORDS.test(t) || TICKET_WEAK.test(t) && !!routeIn(c.text).to && !TRANSFER_WORDS.test(t);
+  if (ticket && !BOOKING_STEPS.includes(c.step) && c.step !== "handoff") {
+    c.draft.tk = readTicketRequest(c);
+    return ticketNext(c);
+  }
+  c.locale = before;
+  return false;
+}
+function flightLanguage(t) {
+  const en2 = (t.match(/\b(is|the|flights?|delayed|landed|late|on time|to|from|when|what|my|did|has|next|book|buy|tickets?|status|arrive\w*)\b/g) ?? []).length;
+  const es2 = (t.match(/\b(el|la|los|vuelos?|pasajes?|a|de|para|cuando|que|mi|llego|esta|estado|proximo|quiero|comprar)\b/g) ?? []).length;
+  return en2 >= 2 && en2 > es2 ? "en" : es2 >= 2 && es2 > en2 ? "es-AR" : null;
+}
+function text(c, s) {
+  c.replies.push({ type: "text", text: s });
+}
+var isOurAirport = (c, iata) => offeredAirports(c.cfg).some((a) => a.iata === iata);
+async function startSearch(c, said) {
+  if (c.draft.direction !== "from_airport" || !c.draft.airport || !c.draft.date) {
+    text(c, L(c, "Para buscar tu vuelo necesito primero el aeropuerto y el d\xEDa de llegada.", "To find your flight I first need the airport and the arrival day."));
+    return true;
+  }
+  const city = citiesIn(said).find((x) => !isOurAirport(c, x.iata));
+  if (city) return search(c, city);
+  c.step = "fs_origin";
+  text(c, L(c, "\u{1F50E} \xBFDesde qu\xE9 ciudad sale tu vuelo? (ej. *Madrid*, *Santiago*, *C\xF3rdoba*)", "\u{1F50E} Which city does your flight leave from? (e.g. *Madrid*, *Santiago*, *Miami*)"));
+  return true;
+}
+async function search(c, from) {
+  const to = cityByIata(c.draft.airport) ?? { iata: c.draft.airport, name: c.draft.airport, country: "AR", lat: -34.8, lng: -58.5, words: [] };
+  const { flights, simulated } = await arrivalsOn(from, to, c.draft.date, c.flights?.route);
+  const tz = tzOf(to);
+  const want = c.draft.time ? Number(c.draft.time.slice(0, 2)) * 60 + Number(c.draft.time.slice(3)) : null;
+  const mins = (f) => {
+    const [h, m] = hhmm(f.arrives, tz).split(":").map(Number);
+    return h * 60 + m;
+  };
+  const list = [...flights].sort((a, b) => want == null ? a.arrives.localeCompare(b.arrives) : Math.abs(mins(a) - want) - Math.abs(mins(b) - want)).slice(0, 9).sort((a, b) => a.arrives.localeCompare(b.arrives));
+  const fromName = cityName(from, lang(c)), toName = cityName(to, lang(c));
+  if (!list.length) {
+    c.step = "flight";
+    text(c, L(
+      c,
+      `No encontr\xE9 vuelos de ${fromName} a ${toName} el ${day(c, c.draft.date)}. Escrib\xED el n\xFAmero de vuelo, o *no lo tengo* y seguimos con la hora de llegada.`,
+      `I found no flights from ${fromName} to ${toName} on ${day(c, c.draft.date)}. Type the flight number, or *I don't have it* and we'll use the landing time.`
+    ));
+    return true;
+  }
+  c.draft.fs = list.map((f) => ({ n: f.number, a: f.airline, d: f.departs, r: f.arrives, sim: f.simulated }));
+  c.step = "fs_pick";
+  c.replies.push({
+    type: "list",
+    text: L(
+      c,
+      `\u2708\uFE0F Vuelos de *${fromName}* que llegan a *${toName}* el ${day(c, c.draft.date)}. \xBFCu\xE1l es el tuyo?`,
+      `\u2708\uFE0F Flights from *${fromName}* landing at *${toName}* on ${day(c, c.draft.date)}. Which one is yours?`
+    ) + (simulated ? L(
+      c,
+      "\n\n_\u26A0\uFE0F Horarios simulados (demo): para esa fecha todav\xEDa no tenemos datos en vivo._",
+      "\n\n_\u26A0\uFE0F Simulated times (demo): we don't have live data for that date yet._"
+    ) : ""),
+    button: L(c, "Ver vuelos", "See flights"),
+    rows: [
+      ...list.map((f, i) => ({
+        id: `fs:pick:${i}`,
+        title: cut2(`${f.number} \xB7 ${L(c, "llega", "lands")} ${hhmm(f.arrives, tz)}`, 24),
+        description: cut2(`${f.airline} \xB7 ${L(c, "sale", "leaves")} ${hhmm(f.departs, tzOf(from))} (${from.iata})`, 72)
+      })),
+      { id: "fs:none", title: L(c, "No est\xE1 en la lista", "Not in the list") }
+    ]
+  });
+  return true;
+}
+async function pickFlight(c, i) {
+  const f = c.draft.fs?.[i];
+  if (!f) return false;
+  const tz = tzOf(cityByIata(c.draft.airport) ?? cityByIata("EZE"));
+  const landing = localParts(f.r, tz);
+  c.draft.flight = f.n.replace(/\s+/g, "");
+  c.draft.time = landing.time;
+  if (landing.date !== c.draft.date) c.draft.date = landing.date;
+  delete c.draft.flightPending;
+  delete c.draft.fs;
+  delete c.draft.quoteId;
+  delete c.draft.quoteExpiresAt;
+  delete c.draft.options;
+  c.step = "flight";
+  text(c, L(
+    c,
+    `\u2708\uFE0F Listo: *${f.n}* (${f.a}), aterriza a las *${landing.time}*. Lo seguimos en vivo y el chofer te espera aunque se atrase.`,
+    `\u2708\uFE0F Done: *${f.n}* (${f.a}), landing at *${landing.time}*. We track it live and the driver waits even if it's late.`
+  ) + (f.sim ? L(c, "\n_\u26A0\uFE0F Horario simulado (demo): confirmalo con tu pasaje._", "\n_\u26A0\uFE0F Simulated time (demo): check it on your ticket._") : ""));
+  await c.next();
+  return true;
+}
+var STATUS_ES = {
+  scheduled: "Programado",
+  en_route: "En vuelo",
+  departed: "Despeg\xF3",
+  landed: "Aterriz\xF3",
+  arrived: "Aterriz\xF3",
+  delayed: "Demorado",
+  cancelled: "Cancelado",
+  diverted: "Desviado",
+  active: "En vuelo",
+  unknown: "Sin datos"
+};
+var STATUS_EN = {
+  scheduled: "Scheduled",
+  en_route: "In the air",
+  departed: "Departed",
+  landed: "Landed",
+  arrived: "Landed",
+  delayed: "Delayed",
+  cancelled: "Cancelled",
+  diverted: "Diverted",
+  active: "In the air",
+  unknown: "No data"
+};
+var ICON = { landed: "\u{1F7E2}", arrived: "\u{1F7E2}", en_route: "\u{1F7E1}", active: "\u{1F7E1}", departed: "\u{1F7E1}", delayed: "\u{1F7E0}", cancelled: "\u{1F534}", diverted: "\u{1F534}" };
+async function status2(c, flight) {
+  const date = parseDate(c.text, c.today, c.locale)?.date ?? c.today;
+  const pretty = flight.replace(/^([A-Z0-9]{2})(\d+)$/, "$1 $2");
+  if (!c.flights?.status) {
+    text(c, L(c, "Ahora no puedo consultar vuelos. Prob\xE1 m\xE1s tarde.", "I can't look up flights right now. Please try later."));
+    return true;
+  }
+  const s = await c.flights.status(flight, date).catch(() => null);
+  if (!s) {
+    text(c, L(
+      c,
+      `No encontr\xE9 el vuelo *${pretty}* para el ${day(c, date)}. Revis\xE1 el n\xFAmero o decime el d\xEDa (ej. *${flight} ma\xF1ana*).`,
+      `I couldn't find flight *${pretty}* on ${day(c, date)}. Check the number or tell me the day (e.g. *${flight} tomorrow*).`
+    ));
+    return true;
+  }
+  const names = (iata) => {
+    const x = cityByIata(iata);
+    return x ? `${cityName(x, lang(c))} (${x.iata})` : iata ?? "?";
+  };
+  const st = (c.locale === "en" ? STATUS_EN : STATUS_ES)[s.status] ?? s.status;
+  const lines = [
+    `\u2708\uFE0F *${pretty}*${s.airline ? ` \xB7 ${s.airline}` : ""}`,
+    `${names(s.from)} \u2192 ${names(s.to)} \xB7 ${day(c, s.date)}`,
+    `${ICON[s.status] ?? "\u26AA"} ${L(c, "Estado", "Status")}: *${st}*`,
+    [
+      s.scheduled && `${L(c, "Programado", "Scheduled")} ${s.scheduled}`,
+      s.estimated && `${L(c, "Estimado", "Estimated")} ${s.estimated}`,
+      s.landed && `${L(c, "Aterriz\xF3", "Landed")} ${s.landed}`
+    ].filter(Boolean).join(" \xB7 "),
+    [s.terminal && `Terminal ${s.terminal}`, s.belt && `${L(c, "Cinta", "Belt")} ${s.belt}`].filter(Boolean).join(" \xB7 ")
+  ].filter(Boolean);
+  text(c, lines.join("\n") + (s.simulated ? L(
+    c,
+    "\n\n_\u26A0\uFE0F Dato simulado (demo): ahora no hay datos en vivo de este vuelo._",
+    "\n\n_\u26A0\uFE0F Simulated (demo): no live data for this flight right now._"
+  ) : ""));
+  return true;
+}
+function readTicketRequest(c) {
+  const prev = c.draft.tk ?? {};
+  const r = routeIn(c.text);
+  const out = { ...prev };
+  if (r.from) out.from = r.from.iata;
+  if (r.to) out.to = r.to.iata;
+  const d = parseDate(c.text, c.today, c.locale)?.date;
+  if (d) out.date = d;
+  const p = parseCount(c.text, "passengers");
+  if (p) out.pax = Math.min(p, 9);
+  const from = cityByIata(out.from), to = cityByIata(out.to);
+  if (from && to) {
+    if (["EZE", "AEP"].includes(from.iata)) out.from = buenosAiresFor(to).iata;
+    if (["EZE", "AEP"].includes(to.iata)) out.to = buenosAiresFor(from).iata;
+  }
+  return out;
+}
+async function ticketNext(c) {
+  const tk = c.draft.tk ??= {};
+  if (!tk.to) {
+    c.step = "tk_route";
+    text(c, L(
+      c,
+      "\u2708\uFE0F *Pasajes (demo)* \u2014 \xBFA d\xF3nde quer\xE9s volar? (ej. *Madrid*, *de C\xF3rdoba a Buenos Aires*)",
+      "\u2708\uFE0F *Flights (demo)* \u2014 Where do you want to fly? (e.g. *Madrid*, *from C\xF3rdoba to Buenos Aires*)"
+    ));
+    return true;
+  }
+  if (!tk.from) tk.from = buenosAiresFor(cityByIata(tk.to)).iata;
+  if (tk.from === tk.to) {
+    delete tk.to;
+    return ticketNext(c);
+  }
+  if (!tk.date) {
+    c.step = "tk_date";
+    text(c, L(c, "\xBFQu\xE9 d\xEDa quer\xE9s viajar? (ej. *15/12*, *el viernes*)", "Which day do you want to fly? (e.g. *15/12*, *Friday*)"));
+    return true;
+  }
+  if (tk.date < c.today) {
+    delete tk.date;
+    text(c, L(c, "Esa fecha ya pas\xF3.", "That date has passed."));
+    return ticketNext(c);
+  }
+  const from = cityByIata(tk.from), to = cityByIata(tk.to);
+  const offers = simulatedOffers(from, to, tk.date).slice(0, 8);
+  tk.offers = offers;
+  const pax = tk.pax ?? 1;
+  c.step = "tk_pick";
+  c.replies.push({
+    type: "list",
+    text: L(c, `\u2708\uFE0F Vuelos de *${cityName(from, "es")}* a *${cityName(to, "es")}* el ${day(c, tk.date)}`, `\u2708\uFE0F Flights from *${cityName(from, "en")}* to *${cityName(to, "en")}* on ${day(c, tk.date)}`) + L(c, ` \xB7 precio por persona${pax > 1 ? ` (${pax} pasajeros)` : ""}.`, ` \xB7 price per person${pax > 1 ? ` (${pax} passengers)` : ""}.`) + L(
+      c,
+      "\n\n_\u26A0\uFE0F DEMO: vuelos y precios simulados. No se cobra ni se emite un pasaje real._",
+      "\n\n_\u26A0\uFE0F DEMO: simulated flights and prices. Nothing is charged and no real ticket is issued._"
+    ),
+    button: L(c, "Ver vuelos", "See flights"),
+    rows: offers.map((o, i) => ({
+      id: `tk:pick:${i}`,
+      title: cut2(`${o.number} ${hhmm(o.departs, tzOf(from))}\u2192${hhmm(o.arrives, tzOf(to))}`, 24),
+      description: cut2(`${o.airline} \xB7 ${formatMoney(o.priceMinor, o.currency, c.locale)} \xB7 ${c.locale === "en" ? o.bags === "equipaje de mano" ? "carry-on only" : "1 \xD7 23 kg bag" : o.bags}`, 72)
+    }))
+  });
+  return true;
+}
+function pickOffer(c, i) {
+  const tk = c.draft.tk;
+  if (!tk.offers?.[i]) return false;
+  tk.pick = i;
+  c.step = "tk_name";
+  const q = L(
+    c,
+    `\xBFNombre y apellido del pasajero${(tk.pax ?? 1) > 1 ? " principal" : ""}, como figura en el pasaporte o DNI?`,
+    `The ${(tk.pax ?? 1) > 1 ? "lead " : ""}passenger's first and last name, as on the passport or ID?`
+  );
+  if (c.profileName) c.replies.push({ type: "buttons", text: q, buttons: [{ id: "tk:name:profile", title: cut2(c.profileName, 20) }] });
+  else text(c, q);
+  return true;
+}
+function ticketSummary(c) {
+  const tk = c.draft.tk, o = tk.offers[tk.pick], pax = tk.pax ?? 1;
+  const from = cityByIata(o.from), to = cityByIata(o.to);
+  const dep = localParts(o.departs, tzOf(from)), arr = localParts(o.arrives, tzOf(to));
+  c.step = "tk_confirm";
+  c.replies.push({
+    type: "buttons",
+    text: [
+      L(c, "\u{1F9FE} *Resumen del pasaje (DEMO)*", "\u{1F9FE} *Ticket summary (DEMO)*"),
+      "",
+      `\u2708\uFE0F ${o.number} \xB7 ${o.airline}`,
+      `\u{1F6EB} ${cityName(from, lang(c))} (${from.iata}) \xB7 ${day(c, dep.date)} ${dep.time}`,
+      `\u{1F6EC} ${cityName(to, lang(c))} (${to.iata}) \xB7 ${day(c, arr.date)} ${arr.time}`,
+      `\u{1F464} ${tk.name}${pax > 1 ? ` + ${pax - 1}` : ""}`,
+      `\u{1F9F3} ${c.locale === "en" ? o.bags === "equipaje de mano" ? "carry-on only" : "1 \xD7 23 kg bag" : o.bags}`,
+      `\u{1F4B0} *${formatMoney(o.priceMinor * pax, o.currency, c.locale)}*${pax > 1 ? L(c, ` (${pax} pasajeros)`, ` (${pax} passengers)`) : ""}`,
+      "",
+      L(c, "_DEMO: no se cobra nada ni se emite un pasaje real._", "_DEMO: nothing is charged and no real ticket is issued._")
+    ].join("\n"),
+    buttons: [{ id: "tk:ok", title: L(c, "\u2705 Confirmar (demo)", "\u2705 Confirm (demo)") }, { id: "tk:no", title: L(c, "Cancelar", "Cancel") }]
+  });
+  return true;
+}
+async function ticketOrder(c) {
+  const tk = c.draft.tk, o = tk.offers[tk.pick], pax = tk.pax ?? 1;
+  const order2 = { phone: c.phone, name: tk.name, passengers: pax, offer: o, from: o.from, to: o.to, totalMinor: o.priceMinor * pax, currency: o.currency };
+  const pnr = (await c.flights?.order?.(order2).catch(() => null))?.pnr ?? demoPnr(`${c.phone}-${o.id}`);
+  tk.done = true;
+  delete tk.offers;
+  tk.offers = [o];
+  tk.pick = 0;
+  const from = cityByIata(o.from), to = cityByIata(o.to);
+  text(c, L(
+    c,
+    `\u2705 *Reserva de prueba confirmada*
+C\xF3digo: *${pnr}* \xB7 ${o.number} \xB7 ${day(c, localParts(o.departs, tzOf(from)).date)}
+
+_DEMO: no es un pasaje real._`,
+    `\u2705 *Test booking confirmed*
+Code: *${pnr}* \xB7 ${o.number} \xB7 ${day(c, localParts(o.departs, tzOf(from)).date)}
+
+_DEMO: this is not a real ticket._`
+  ));
+  const leaving = isOurAirport(c, from.iata), arriving = isOurAirport(c, to.iata);
+  c.step = "done";
+  if (leaving && arriving) {
+    c.replies.push({
+      type: "buttons",
+      text: L(
+        c,
+        `\u{1F695} \xBFQuer\xE9s un traslado para ese vuelo? Te llevamos a ${cityName(from, "es")} o te esperamos al llegar a ${cityName(to, "es")}.`,
+        `\u{1F695} Would you like a transfer for that flight? We take you to ${cityName(from, "en")} or pick you up at ${cityName(to, "en")}.`
+      ),
+      buttons: [
+        { id: "tk:transfer:dep", title: cut2(L(c, `\u{1F695} A ${from.iata}`, `\u{1F695} To ${from.iata}`), 20) },
+        { id: "tk:transfer:arr", title: cut2(L(c, `\u{1F695} Al llegar a ${to.iata}`, `\u{1F695} Arriving ${to.iata}`), 20) },
+        { id: "tk:skip", title: L(c, "No, gracias", "No, thanks") }
+      ]
+    });
+  } else if (leaving || arriving) {
+    const ap = leaving ? from : to;
+    c.replies.push({
+      type: "buttons",
+      text: leaving ? L(c, `\u{1F695} \xBFTe llevamos a ${cityName(ap, "es")} para ese vuelo? Ya cargo el vuelo y el d\xEDa.`, `\u{1F695} Shall we take you to ${cityName(ap, "en")} for that flight? I'll fill in the flight and day.`) : L(c, `\u{1F695} \xBFTe esperamos al llegar a ${cityName(ap, "es")}? Ya cargo el vuelo, el d\xEDa y la hora.`, `\u{1F695} Shall we pick you up when you land at ${cityName(ap, "en")}? I'll fill in the flight, day and time.`),
+      buttons: [{ id: leaving ? "tk:transfer:dep" : "tk:transfer:arr", title: L(c, "\u{1F695} S\xED, el traslado", "\u{1F695} Yes, transfer") }, { id: "tk:skip", title: L(c, "No, gracias", "No, thanks") }]
+    });
+  }
+  return true;
+}
+async function transferFromTicket(c, leaving) {
+  const o = c.draft.tk.offers[0], pax = c.draft.tk.pax;
+  const from = cityByIata(o.from), to = cityByIata(o.to);
+  c.resetDraft();
+  const d = c.draft;
+  const tz = c.cfg.timezone;
+  if (leaving) {
+    const dep = localParts(o.departs, tz);
+    Object.assign(d, { direction: "to_airport", airport: from.iata, date: dep.date, flight: o.number.replace(/\s+/g, ""), flightDeparts: dep.time });
+  } else {
+    const arr = localParts(o.arrives, tz);
+    Object.assign(d, { direction: "from_airport", airport: to.iata, date: arr.date, time: arr.time, flight: o.number.replace(/\s+/g, "") });
+  }
+  if (pax) Object.assign(d, { passengers: pax });
+  c.step = "direction";
+  await c.next();
+  return true;
+}
+
 // supabase/functions/_shared/whatsapp/engine.ts
 var LANDED_RE = /^(ya\s+)?(aterrice|aterrizamos|aterrizo el (vuelo|avion)|llegue|llegamos)\b|^((i|we)\s*(have|'ve|ve)?\s*)?(just\s+)?landed\b/;
 var POINT_RE = /\b(?:punto|point)\s+([a-z0-9]{6,24})\b/i;
 var FIELD_ORDER = ["direction", "airport", "zoneCode", "placeText", "dropoffText", "date", "time", "flight", "passengers", "largeBags", "carryOn"];
 var CITY_ORDER = ["direction", "placeText", "dropoffText", "date", "time", "passengers", "largeBags", "carryOn"];
 var QUOTE_FIELDS = ["direction", "airport", "zoneCode", "placeText", "dropoffText", "lat", "lng", "date", "time", "flight", "passengers", "largeBags", "carryOn", "vehicleClass"];
-function typedPayment(text, allowed) {
-  const p = strip(text);
+function typedPayment(text2, allowed) {
+  const p = strip(text2);
   const num = /^\s*([1-3])\s*$/.exec(p);
   if (num) return allowed[+num[1] - 1] ?? null;
   const want = /(online|on line|link|mercado ?pago|\bmp\b|internet|web|transfer|prepa)/.test(p) ? "prepaid" : /(efectivo|cash|plata|pesos|dolares|dollars)/.test(p) ? "pay_on_pickup_cash" : /(tarjeta|card|debito|credito|posnet)/.test(p) ? "pay_on_pickup_card" : null;
@@ -4727,8 +5453,8 @@ var Turn = class {
   t(key, vars = {}) {
     return say(this.locale, key, vars);
   }
-  textOut(text) {
-    this.replies.push({ type: "text", text });
+  textOut(text2) {
+    this.replies.push({ type: "text", text: text2 });
   }
   get phone() {
     return `+${this.conv.waId}`;
@@ -4812,6 +5538,37 @@ var Turn = class {
       this.resetDraft();
       this.textOut(this.t("cancelled"));
       return this.menu(false);
+    }
+    if (this.msg.type === "text" || this.msg.type === "reply") {
+      const turn = this;
+      const fc = {
+        get step() {
+          return turn.step;
+        },
+        set step(v) {
+          turn.step = v;
+        },
+        get draft() {
+          return turn.draft;
+        },
+        get locale() {
+          return turn.locale;
+        },
+        set locale(v) {
+          turn.locale = v;
+        },
+        replies: this.replies,
+        text: this.text,
+        id: this.id,
+        today: this.today,
+        cfg: this.deps.cfg,
+        flights: this.deps.flights ?? void 0,
+        profileName: this.conv.profileName,
+        phone: this.phone,
+        next: () => turn.next(),
+        resetDraft: () => turn.resetDraft()
+      };
+      if (await flightChat(fc)) return;
     }
     if (this.id === "menu:check" || this.text && wantsStatus(this.text) && ["menu", "done", "handoff"].includes(this.step) && !(this.canAmend() && AMEND_WORDS.test(strip(this.text)))) return this.listBookings();
     if (this.step === "handoff" && !this.id.startsWith("menu:") && !wantsMenu(this.text)) {
@@ -5125,10 +5882,10 @@ ${lines.join("\n\n")}`);
       this.textOut(c === "no_current_trip" ? this.t("noCurrentTrip") : c === "point_not_found" ? this.t("pointUnknown") : this.t("arrError", { reason: c }));
     }
   }
-  async arrival(bookingId, status2, door) {
+  async arrival(bookingId, status3, door) {
     const driver = this.locale === "en" ? "your driver" : "tu chofer";
     try {
-      await this.deps.arrival(this.phone, bookingId, status2, door);
+      await this.deps.arrival(this.phone, bookingId, status3, door);
       if (door) {
         this.textOut(this.t("arrDoorThanks", { door }));
         this.step = "done";
@@ -5141,8 +5898,8 @@ ${lines.join("\n\n")}`);
         delete this.draft.arrivalBooking;
         return;
       }
-      this.textOut(this.t(`arrThanks_${status2}`, { driver }));
-      if (status2 === "outside") {
+      this.textOut(this.t(`arrThanks_${status3}`, { driver }));
+      if (status3 === "outside") {
         this.textOut(this.t("arrAskDoor"));
         this.step = "arrival_door";
         this.draft.arrivalBooking = bookingId;
@@ -5656,8 +6413,8 @@ ${lines.join("\n\n")}`);
       const cfg = this.deps.cfg, lead = cfg.policy.config.lead_time_minutes;
       Object.assign(d, earliestPickup(this.deps.now, lead, cfg.timezone));
       delete d.asap;
-      const day = d.date === this.today ? "" : this.t("asapTomorrow");
-      this.textOut(lead > 60 ? this.t("asapLater", { time: d.time, day, hours: Math.round(lead / 60) }) : this.t("asapNow", { time: d.time, day }));
+      const day2 = d.date === this.today ? "" : this.t("asapTomorrow");
+      this.textOut(lead > 60 ? this.t("asapLater", { time: d.time, day: day2, hours: Math.round(lead / 60) }) : this.t("asapNow", { time: d.time, day: day2 }));
     }
     if (d.dateOptions?.length && !d.date) {
       const max = addDaysLocal(this.today, this.deps.cfg.policy.config.max_advance_days);
@@ -5783,7 +6540,10 @@ ${this.t("dateHint")}`,
         return;
       case "flight":
         this.step = "flight";
-        this.textOut(this.t("askFlight"));
+        this.replies.push({ type: "buttons", text: this.t("askFlight"), buttons: [
+          { id: "fl:search", title: this.locale === "en" ? "\u{1F50E} Find my flight" : "\u{1F50E} Buscar mi vuelo" },
+          { id: "fl:none", title: this.locale === "en" ? "I don't have it" : "No lo tengo" }
+        ] });
         return;
       case "passengers":
         this.step = "passengers";
@@ -5967,14 +6727,14 @@ ${this.t("flowHint")}`,
     this.draft.choices = cands.map((c) => ({ label: c.label.slice(0, 200), lat: c.lat, lng: c.lng }));
     this.draft.choiceSide = side;
     this.step = "pick";
-    const cut2 = (x, n) => x.length > n ? x.slice(0, n - 1) + "\u2026" : x;
+    const cut3 = (x, n) => x.length > n ? x.slice(0, n - 1) + "\u2026" : x;
     this.replies.push({
       type: "list",
-      text: this.t("pickWhich", { typed: cut2(typed, 60) }),
+      text: this.t("pickWhich", { typed: cut3(typed, 60) }),
       button: this.t("pickButton"),
       rows: [...this.draft.choices.map((c, i) => {
         const [name, ...rest] = c.label.split(", ");
-        return { id: `pick:${i}`, title: cut2(name, 24), description: cut2(rest.join(", "), 72) };
+        return { id: `pick:${i}`, title: cut3(name, 24), description: cut3(rest.join(", "), 72) };
       }), { id: "pick:other", title: this.t("pickOther") }]
     });
     return true;
@@ -6007,9 +6767,9 @@ ${this.t("flowHint")}`,
   async quoteCityTrip(repriced) {
     const d = this.draft, cfg = this.deps.cfg;
     for (const side of ["pickup"]) {
-      const text = side === "pickup" ? d.placeText : d.dropoffText;
+      const text2 = side === "pickup" ? d.placeText : d.dropoffText;
       const hasPoint = side === "pickup" ? d.lat != null : d.dropLat != null;
-      const area = !hasPoint && text ? areaOnly(text, cfg.zones.map((z) => z.name)) : null;
+      const area = !hasPoint && text2 ? areaOnly(text2, cfg.zones.map((z) => z.name)) : null;
       if (area) {
         if (side === "pickup") {
           d.placeArea = area;
@@ -6234,39 +6994,39 @@ ${this.t("flowHint")}`,
       });
       return;
     }
-    const seed = await this.deps.bookingForChange(this.phone, ref).catch(() => null);
-    if (!seed) {
+    const seed2 = await this.deps.bookingForChange(this.phone, ref).catch(() => null);
+    if (!seed2) {
       this.textOut(this.t("amendNone"));
       return this.menu(false);
     }
-    const place = seed.direction === "from_airport" ? seed.dropoff : seed.pickup;
-    const drop = seed.direction === "city" ? seed.dropoff : null;
-    const keep = { name: this.draft.name ?? seed.name ?? void 0, lastRef: this.draft.lastRef, lastUrl: this.draft.lastUrl };
+    const place = seed2.direction === "from_airport" ? seed2.dropoff : seed2.pickup;
+    const drop = seed2.direction === "city" ? seed2.dropoff : null;
+    const keep = { name: this.draft.name ?? seed2.name ?? void 0, lastRef: this.draft.lastRef, lastUrl: this.draft.lastUrl };
     this.draft = {
       ...keep,
-      amendRef: seed.reference,
-      amendOld: { pickupAt: seed.pickupAt, amountMinor: seed.amountMinor, currency: seed.currency },
-      direction: seed.direction,
-      airport: seed.airport ?? void 0,
-      zoneCode: seed.zoneCode ?? void 0,
+      amendRef: seed2.reference,
+      amendOld: { pickupAt: seed2.pickupAt, amountMinor: seed2.amountMinor, currency: seed2.currency },
+      direction: seed2.direction,
+      airport: seed2.airport ?? void 0,
+      zoneCode: seed2.zoneCode ?? void 0,
       placeText: place?.label ?? void 0,
       lat: place?.lat ?? void 0,
       lng: place?.lng ?? void 0,
       geoLabel: place?.label ?? void 0,
       ...drop ? { dropoffText: drop.label, dropLat: drop.lat ?? void 0, dropLng: drop.lng ?? void 0, dropGeoLabel: drop.label } : {},
-      date: seed.date,
-      time: seed.time,
-      flight: seed.flight ?? void 0,
-      passengers: seed.passengers,
-      largeBags: seed.largeBags,
-      carryOn: seed.carryOn,
-      vehicleClass: seed.vehicleClass ?? void 0,
-      paymentMode: seed.paymentMode
+      date: seed2.date,
+      time: seed2.time,
+      flight: seed2.flight ?? void 0,
+      passengers: seed2.passengers,
+      largeBags: seed2.largeBags,
+      carryOn: seed2.carryOn,
+      vehicleClass: seed2.vehicleClass ?? void 0,
+      paymentMode: seed2.paymentMode
     };
     this.draft.previewed = this.routeKey();
     if (extracted && this.applyAmendChanges(extracted)) return this.next();
     this.step = "amend";
-    this.textOut(this.t("amendWhat", { ref: seed.reference, when: this.when(seed.pickupAt) }));
+    this.textOut(this.t("amendWhat", { ref: seed2.reference, when: this.when(seed2.pickupAt) }));
   }
   /** The passenger's words on the booking being changed. Returns true if anything changed. */
   applyAmendChanges(e) {
@@ -6346,8 +7106,8 @@ ${this.t("flowHint")}`,
     this.step = "done";
   }
   /** Special requests in words, for the summary and the booking notes the driver sees. */
-  needsText(lang = this.locale === "en" ? "en" : "es") {
-    return needsText(this.draft.needs, lang);
+  needsText(lang2 = this.locale === "en" ? "en" : "es") {
+    return needsText(this.draft.needs, lang2);
   }
   needsLine() {
     const txt = this.needsText();
@@ -6388,8 +7148,8 @@ _${this.t("payNote")}_`,
   }
   /** Return trip: same airport, address, people, bags, vehicle, name and payment, the other way round. Asks only date, time (and flight). */
   startReturn(ref) {
-    const seed = this.draft.retSeed;
-    if (!seed || seed.ref !== ref) {
+    const seed2 = this.draft.retSeed;
+    if (!seed2 || seed2.ref !== ref) {
       this.textOut(this.t("returnExpired"));
       return this.menu(false);
     }
@@ -6397,22 +7157,22 @@ _${this.t("payNote")}_`,
       name: this.draft.name,
       lastRef: this.draft.lastRef,
       lastUrl: this.draft.lastUrl,
-      direction: seed.direction === "from_airport" ? "to_airport" : "from_airport",
-      airport: seed.airport,
-      zoneCode: seed.zoneCode,
-      placeText: seed.placeText,
-      lat: seed.lat,
-      lng: seed.lng,
-      passengers: seed.passengers,
-      largeBags: seed.largeBags,
-      carryOn: seed.carryOn,
-      vehicleClass: seed.vehicleClass,
-      paymentMode: seed.paymentMode,
-      returnOf: seed.ref,
-      returnOfKey: seed.key
+      direction: seed2.direction === "from_airport" ? "to_airport" : "from_airport",
+      airport: seed2.airport,
+      zoneCode: seed2.zoneCode,
+      placeText: seed2.placeText,
+      lat: seed2.lat,
+      lng: seed2.lng,
+      passengers: seed2.passengers,
+      largeBags: seed2.largeBags,
+      carryOn: seed2.carryOn,
+      vehicleClass: seed2.vehicleClass,
+      paymentMode: seed2.paymentMode,
+      returnOf: seed2.ref,
+      returnOfKey: seed2.key
     };
-    const place = seed.placeText.split(",")[0];
-    this.textOut(this.t(this.draft.direction === "to_airport" ? "returnStartTo" : "returnStartFrom", { place, airport: seed.airport, ref: seed.ref }));
+    const place = seed2.placeText.split(",")[0];
+    this.textOut(this.t(this.draft.direction === "to_airport" ? "returnStartTo" : "returnStartFrom", { place, airport: seed2.airport, ref: seed2.ref }));
     this.step = "direction";
     return this.next();
   }
@@ -6504,9 +7264,9 @@ _${this.t("payNote")}_`,
   when(iso2) {
     const lc = this.locale === "en" ? "en-GB" : "es-AR";
     const tz = this.deps.cfg.timezone;
-    const day = new Intl.DateTimeFormat(lc, { timeZone: tz, weekday: "short", day: "numeric", month: "short" }).format(new Date(iso2));
+    const day2 = new Intl.DateTimeFormat(lc, { timeZone: tz, weekday: "short", day: "numeric", month: "short" }).format(new Date(iso2));
     const time = new Intl.DateTimeFormat(lc, { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(iso2));
-    return `${day} \xB7 ${time}`;
+    return `${day2} \xB7 ${time}`;
   }
   longDate(date) {
     const [y, m, dd] = date.split("-").map(Number);
@@ -6515,10 +7275,10 @@ _${this.t("payNote")}_`,
 };
 var SMALL_TALK = /[¿]?\s*(que tal|qué tal|como estas|cómo estás|como esta|cómo está|como va|cómo va|todo bien|como andas|cómo andás|cómo andas|how are you|how's it going)\s*[?]?/gi;
 var AMEND_WORDS = /\b(cambi\w*|modific\w*|corregi\w*|correccion|al final|en vez de|en lugar de|agreg\w*|sum(a|o|ar)\w* (una|un|dos|otra|otro)|me equivoque|change|amend|modify|update my|instead of)\b/;
-function looksLikeAmend(text, e, justBooked) {
-  const p = strip(text);
+function looksLikeAmend(text2, e, justBooked) {
+  const p = strip(text2);
   if (/\b(otro viaje|otra reserva|nueva reserva|nuevo viaje|another (trip|booking)|new (trip|booking)|tambien (quiero|necesito)|ademas)\b/.test(p)) return false;
-  if (wantsCancel(text)) return false;
+  if (wantsCancel(text2)) return false;
   const fields = e.passengers !== void 0 || e.largeBags !== void 0 || e.carryOn !== void 0 || !!e.date || !!e.time || !!e.pickupTime || !!e.flight || !!e.placeText || !!e.dropoffText;
   if (AMEND_WORDS.test(p) && /\b(reserva|viaje|traslado|booking|trip|hora|horario|fecha|dia|direccion|domicilio|hotel|pasajero|persona|somos|valija|equipaje|maleta|bolso|vuelo|address|time|date|passenger|bag|flight|stt-)\w*/.test(p)) return true;
   if (/\b(cambi\w*|modific\w*|al final|ahora somos|en realidad somos)\b/.test(p) && fields) return true;
@@ -6534,8 +7294,8 @@ function routeKeyOf(x) {
 function hasTripDetails(e) {
   return !!(e.direction || e.airport || e.zoneCode || e.placeText || e.date || e.dateOptions || e.time || e.flight) || e.passengers !== void 0 || e.largeBags !== void 0 || e.carryOn !== void 0;
 }
-function looksLikeQuestion(text) {
-  const t = text.replace(SMALL_TALK, " ").replace(/^[\s,.!]*(hola|buenas|buen dia|buenos dias|buenas tardes|buenas noches|hi|hello|hey)[\s,.!]*/i, "").trim().toLowerCase();
+function looksLikeQuestion(text2) {
+  const t = text2.replace(SMALL_TALK, " ").replace(/^[\s,.!]*(hola|buenas|buen dia|buenos dias|buenas tardes|buenas noches|hi|hello|hey)[\s,.!]*/i, "").trim().toLowerCase();
   if (/[?¿]/.test(t)) return true;
   return /^(como|cómo|cuanto|cuánto|cuanta|cuánta|cuantos|cuántos|donde|dónde|cuando|cuándo|puedo|pueden|aceptan|tienen|hay|incluye|es posible|se puede|how|what|where|when|can i|can you|do you|does|is it|is there|are there|will)\b/.test(t) && t.split(/\s+/).length >= 3;
 }
@@ -6773,21 +7533,21 @@ async function composeNotification(kind, ctx, opts) {
 }
 function composeTextJob(kind, payload, lastInboundAt, opts) {
   const to = String(payload.phone ?? "").replace(/\D/g, "");
-  const text = String(payload.text ?? "").trim();
+  const text2 = String(payload.text ?? "").trim();
   if (to.length < 6) return { send: false, reason: "no_phone", final: true };
-  if (!text) return { send: false, reason: "no_text", final: true };
+  if (!text2) return { send: false, reason: "no_text", final: true };
   const age = lastInboundAt ? opts.now.getTime() - new Date(lastInboundAt).getTime() : Infinity;
   const inWindow = age < WINDOW_MS;
   if (kind === "notify.passenger.nudge") {
     if (!inWindow) return { send: false, reason: "window_closed", final: true };
     if (age < 30 * 6e4) return { send: false, reason: "passenger_active", final: true };
-    return { send: true, to, message: { type: "text", text }, conversationPhone: `+${to}` };
+    return { send: true, to, message: { type: "text", text: text2 }, conversationPhone: `+${to}` };
   }
   if (kind !== "notify.staff.alert") return { send: false, reason: "unknown_kind", final: true };
-  if (inWindow) return { send: true, to, message: { type: "text", text }, conversationPhone: `+${to}` };
+  if (inWindow) return { send: true, to, message: { type: "text", text: text2 }, conversationPhone: `+${to}` };
   const tpl = opts.templates[kind];
   if (!tpl) return { send: false, reason: "no_template", final: true };
-  const line = text.replace(/\s*\n+\s*/g, " \xB7 ").replace(/\s{2,}/g, " ").slice(0, 900);
+  const line = text2.replace(/\s*\n+\s*/g, " \xB7 ").replace(/\s{2,}/g, " ").slice(0, 900);
   return { send: true, to, message: { type: "template", name: tpl.name, language: tpl.language, params: [line] }, conversationPhone: `+${to}` };
 }
 
@@ -6929,6 +7689,7 @@ async function handleOne(msg, cfg, deps2) {
       customerContext: deps2.db.customerContext ? (phone) => deps2.db.customerContext(cfg.operatorId, phone) : void 0,
       dateFlowId: deps2.templates?.["flow.datetime"]?.name ?? null,
       geocoder: deps2.geocoder?.() ?? null,
+      flights: deps2.flights?.(cfg, conv.waId) ?? null,
       reviewImage: deps2.reviewImage ?? null
     });
     const saved = await deps2.db.saveConversation(row.id, row.version, r.step, r.draft, r.locale, r.bookingId ?? null, r.needsStaff ? true : null);
@@ -6945,8 +7706,8 @@ var VOICE_FAILED = {
 async function heard(m, line, deps2) {
   if (m.type !== "audio" || !m.audio || !deps2.transcribe) return m;
   try {
-    const text = (await deps2.transcribe(m.audio.id, line))?.replace(/\s+/g, " ").trim();
-    if (text) return { ...m, type: "text", text: text.slice(0, 2e3), voice: true };
+    const text2 = (await deps2.transcribe(m.audio.id, line))?.replace(/\s+/g, " ").trim();
+    if (text2) return { ...m, type: "text", text: text2.slice(0, 2e3), voice: true };
   } catch (e) {
     deps2.log?.({ level: "warn", where: "voice-note", msg: m.id, error: String(e?.message ?? e).slice(0, 200) });
   }
@@ -7156,7 +7917,7 @@ var WEB_CORS = {
   "access-control-allow-methods": "POST, OPTIONS",
   "access-control-max-age": "86400"
 };
-var json = (status2, body) => new Response(JSON.stringify(body), { status: status2, headers: { ...CORS, "content-type": "application/json" } });
+var json = (status3, body) => new Response(JSON.stringify(body), { status: status3, headers: { ...CORS, "content-type": "application/json" } });
 var log = (o) => console.log(JSON.stringify({ fn: "whatsapp", ...o }));
 var envTemplates = {};
 try {
@@ -7194,9 +7955,9 @@ async function rpc(fn, args) {
 var waDb = {
   openConversation: (op, wa, name) => rpc("wa_open_conversation", { p_operator: op, p_wa_id: wa, p_profile_name: name }),
   saveConversation: (id, v, step, draft, locale, lastBooking, needsStaff) => rpc("wa_save_conversation", { p_id: id, p_expected_version: v, p_step: step, p_draft: draft, p_locale: locale, p_last_booking: lastBooking, p_needs_staff: needsStaff }),
-  recordMessage: (c, dir, pid, kind, body, preview, status2, sentBy = null) => rpc("wa_record_message", { p_conversation: c, p_direction: dir, p_provider_id: pid, p_kind: kind, p_body: body, p_preview: preview, p_status: status2, p_sent_by: sentBy }),
-  markSent: (id, pid, status2, error = null) => rpc("wa_mark_sent", { p_message: id, p_provider_id: pid, p_status: status2, p_error: error }),
-  statusUpdate: (pid, status2, error = null) => rpc("wa_status_update", { p_provider_id: pid, p_status: status2, p_error: error }),
+  recordMessage: (c, dir, pid, kind, body, preview, status3, sentBy = null) => rpc("wa_record_message", { p_conversation: c, p_direction: dir, p_provider_id: pid, p_kind: kind, p_body: body, p_preview: preview, p_status: status3, p_sent_by: sentBy }),
+  markSent: (id, pid, status3, error = null) => rpc("wa_mark_sent", { p_message: id, p_provider_id: pid, p_status: status3, p_error: error }),
+  statusUpdate: (pid, status3, error = null) => rpc("wa_status_update", { p_provider_id: pid, p_status: status3, p_error: error }),
   inboxClaim: (op, key) => rpc("wa_inbox_claim", { p_operator: op, p_event_key: key }),
   inboxDone: (key) => rpc("wa_inbox_done", { p_event_key: key }),
   bookingsForPhone: (op, phone) => rpc("wa_bookings_for_phone", { p_operator: op, p_phone: phone }),
@@ -7234,7 +7995,7 @@ var waDb = {
   notificationContext: (kind, payload) => rpc("wa_notification_context", { p_kind: kind, p_payload: payload }),
   openConversationForNotify: (op, wa) => rpc("wa_open_conversation_for_notify", { p_operator: op, p_wa_id: wa }),
   callIncoming: (op, id, wa, name, sdp) => rpc("wa_call_incoming", { p_operator: op, p_call_id: id, p_wa_id: wa, p_name: name, p_sdp: sdp }),
-  callTerminated: (id, status2, duration, error) => rpc("wa_call_terminated", { p_call_id: id, p_status: status2, p_duration: duration, p_error: error }),
+  callTerminated: (id, status3, duration, error) => rpc("wa_call_terminated", { p_call_id: id, p_status: status3, p_duration: duration, p_error: error }),
   async callGet(id) {
     const { data, error } = await db.from("wa_calls").select("id, operator_id, provider_call_id, status, answered_by").eq("id", id).maybeSingle();
     if (error) throw new Error(error.message);
@@ -7244,8 +8005,8 @@ var waDb = {
     const r = await rpc("wa_call_claim", { p_call: id, p_user: user });
     return r?.id ? r : null;
   },
-  callSet: async (id, status2, error = null) => {
-    await rpc("wa_call_set", { p_call: id, p_status: status2, p_error: error });
+  callSet: async (id, status3, error = null) => {
+    await rpc("wa_call_set", { p_call: id, p_status: status3, p_error: error });
   },
   callRoute: (op) => rpc("wa_call_route", { p_operator: op }),
   deskBusy: (op) => rpc("wa_desk_busy", { p_operator: op }),
@@ -7362,7 +8123,7 @@ async function flightStatus(flight, date, tz, ours = ["EZE", "AEP"]) {
   const list = await p.flight(flight, date);
   const f = list.find((x) => ours.includes(x.airport)) ?? list[0];
   if (!f) return null;
-  const hhmm = (iso2) => iso2 ? new Intl.DateTimeFormat("es-AR", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(iso2)) : null;
+  const hhmm2 = (iso2) => iso2 ? new Intl.DateTimeFormat("es-AR", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(iso2)) : null;
   return {
     flight: f.number,
     airline: f.airline || null,
@@ -7370,11 +8131,68 @@ async function flightStatus(flight, date, tz, ours = ["EZE", "AEP"]) {
     arrivesAt: f.airport,
     date: f.date,
     status: f.status,
-    scheduledLanding: hhmm(f.scheduled),
-    estimatedLanding: hhmm(f.estimated),
-    landedAt: hhmm(f.actual),
+    scheduledLanding: hhmm2(f.scheduled),
+    estimatedLanding: hhmm2(f.estimated),
+    landedAt: hhmm2(f.actual),
     terminal: f.terminal,
     belt: f.belt
+  };
+}
+var flightCache = /* @__PURE__ */ new Map();
+async function cachedFor(key, ms, fn) {
+  const hit = flightCache.get(key);
+  if (hit && Date.now() - hit.at < ms) return hit.v;
+  const v = await fn();
+  if (flightCache.size > 500) flightCache.clear();
+  flightCache.set(key, { at: Date.now(), v });
+  return v;
+}
+function waFlights(cfg, waId) {
+  const p = flightsNow();
+  const ours = offeredAirports(cfg).map((a) => a.iata);
+  return {
+    route: p?.route ? (dep, arr) => cachedFor(`route:${dep}:${arr}`, 15 * 6e4, () => p.route(dep, arr)) : void 0,
+    async status(flight, date) {
+      try {
+        if (!p) throw new Error("no_flight_provider");
+        const list = await cachedFor(`status:${flight}:${date}`, 5 * 6e4, () => p.flight(flight, date));
+        const f = list.find((x) => ours.includes(x.airport)) ?? list[0];
+        if (!f) return null;
+        const tz = tzOf(cityByIata(f.airport) ?? cityByIata("EZE"));
+        const hm = (iso2) => iso2 ? localParts(iso2, tz).time : null;
+        return {
+          flight: f.number,
+          airline: f.airline || null,
+          from: f.other.iata,
+          to: f.airport || null,
+          date: f.date,
+          status: f.status,
+          scheduled: hm(f.scheduled),
+          estimated: hm(f.estimated),
+          landed: hm(f.actual),
+          terminal: f.terminal,
+          belt: f.belt
+        };
+      } catch (e) {
+        log({ level: "warn", where: "wa-flight-status", flight, error: String(e?.message ?? e).slice(0, 200) });
+        return cfg.demoMode ? simulatedStatus(flight, date, /* @__PURE__ */ new Date()) : null;
+      }
+    },
+    order: async (o) => {
+      const r = await rpc("wa_flight_order_demo", { p_operator: cfg.operatorId, p_wa_id: waId, p_order: {
+        name: o.name,
+        passengers: o.passengers,
+        from: o.from,
+        to: o.to,
+        flight: o.offer.number,
+        airline: o.offer.airline,
+        departs: o.offer.departs,
+        arrives: o.offer.arrives,
+        totalMinor: o.totalMinor,
+        currency: o.currency
+      } });
+      return { pnr: r.pnr };
+    }
   };
 }
 var deps = {
@@ -7406,6 +8224,7 @@ var deps = {
     }) : void 0;
   },
   geocoder: () => geocoderNow(),
+  flights: (cfg, waId) => waFlights(cfg, waId),
   // The SoyTuTaxi banner on top of the booking summary (WA_REVIEW_IMAGE to use another; "off" for none).
   reviewImage: env("WA_REVIEW_IMAGE") === "off" ? null : env("WA_REVIEW_IMAGE") || "https://raw.githubusercontent.com/bcuproject/soytutaxi/main/public/wa-header-traslados.jpg",
   // Voice notes on either number: same WhatsApp token downloads them; Fish Audio turns them into text.
@@ -7433,7 +8252,7 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: isWebCall ? WEB_CORS : CORS });
   await Promise.all([refreshRuntime(), SEC.refresh()]);
   if (isWebCall) {
-    const out = (status2, body3) => new Response(JSON.stringify(body3), { status: status2, headers: { ...WEB_CORS, "content-type": "application/json" } });
+    const out = (status3, body3) => new Response(JSON.stringify(body3), { status: status3, headers: { ...WEB_CORS, "content-type": "application/json" } });
     if (req.method !== "POST") return out(405, { error: { code: "method_not_allowed" } });
     const lk = { url: sec("LIVEKIT_URL"), apiKey: sec("LIVEKIT_API_KEY"), apiSecret: sec("LIVEKIT_API_SECRET") };
     if (!lk.url || !lk.apiKey || !lk.apiSecret || !deps.voiceSecret) return out(503, { error: { code: "voice_not_configured" } });
@@ -7519,9 +8338,9 @@ Deno.serve(async (req) => {
       },
       // Hang-up follow-up: a normal message first; Meta refuses it outside the 24 h window (website callers who
       // never wrote to us), then the approved "call follow-up" template if it's set up. Logged either way.
-      async followUp(call, text) {
+      async followUp(call, text2) {
         if (!configured() || !call.conversationId) return "not_sent";
-        const plain = await sendAndRecord(deps, call.conversationId, call.waId, { type: "text", text });
+        const plain = await sendAndRecord(deps, call.conversationId, call.waId, { type: "text", text: text2 });
         let how = plain.error ? "not_sent" : "sent";
         const tpl = RT.templates["notify.passenger.call_followup"];
         if (how === "not_sent" && tpl) {
@@ -7841,8 +8660,8 @@ ${link}` };
     const user = await staffUser(req);
     if (!user) return json(401, { error: { code: "unauthenticated" } });
     const body2 = await req.json().catch(() => ({}));
-    const text = String(body2?.text ?? "").trim();
-    if (!body2?.bookingId || !text || text.length > 900) return json(400, { error: { code: "invalid_request" } });
+    const text2 = String(body2?.text ?? "").trim();
+    if (!body2?.bookingId || !text2 || text2.length > 900) return json(400, { error: { code: "invalid_request" } });
     const { data: b } = await db.from("dispatch_booking_rows").select("id, operator_id, reference, passenger_phone").eq("id", body2.bookingId).maybeSingle();
     if (!b) return json(404, { error: { code: "booking_not_found" } });
     if (!await staffOf(user.id, b.operator_id)) return json(403, { error: { code: "forbidden" } });
@@ -7854,11 +8673,11 @@ ${link}` };
     const { data: c } = await db.from("wa_conversations").select("id, wa_id, last_inbound_at").eq("id", convId).maybeSingle();
     const open = !!c?.last_inbound_at && Date.now() - new Date(c.last_inbound_at).getTime() < 24 * 36e5;
     let m;
-    if (open) m = { type: "text", text };
+    if (open) m = { type: "text", text: text2 };
     else {
       const tpl = RT.templates["notify.staff.message"];
       if (!tpl) return json(409, { error: { code: "template_missing", message: "Falta la plantilla stt_staff_message (Conexi\xF3n \u2192 plantillas)." } });
-      m = { type: "template", name: tpl.name, language: tpl.language, params: [b.reference, text.replace(/\s+/g, " ").slice(0, 900)] };
+      m = { type: "template", name: tpl.name, language: tpl.language, params: [b.reference, text2.replace(/\s+/g, " ").slice(0, 900)] };
     }
     const r = await sendAndRecord(deps, convId, c?.wa_id ?? wa, m, user.id);
     if (r.error) {
@@ -7875,8 +8694,8 @@ ${link}` };
     if (!user) return json(401, { error: { code: "unauthenticated" } });
     const u = { user };
     const body2 = await req.json().catch(() => ({}));
-    const text = String(body2?.text ?? "").trim();
-    if (!body2?.conversationId || !text || text.length > 4e3) return json(400, { error: { code: "invalid_request" } });
+    const text2 = String(body2?.text ?? "").trim();
+    if (!body2?.conversationId || !text2 || text2.length > 4e3) return json(400, { error: { code: "invalid_request" } });
     const { data: c } = await db.from("wa_conversations").select("id, operator_id, wa_id, last_inbound_at").eq("id", body2.conversationId).maybeSingle();
     if (!c) return json(404, { error: { code: "conversation_not_found" } });
     if (!await staffOf(u.user.id, c.operator_id)) return json(403, { error: { code: "forbidden" } });
@@ -7884,7 +8703,7 @@ ${link}` };
       return json(409, { error: { code: "window_closed", message: "M\xE1s de 24 h sin mensajes del cliente: WhatsApp s\xF3lo permite plantillas aprobadas." } });
     }
     if (!configured()) return json(503, { error: { code: "whatsapp_not_configured" } });
-    const r = await sendAndRecord(deps, c.id, c.wa_id, { type: "text", text }, u.user.id);
+    const r = await sendAndRecord(deps, c.id, c.wa_id, { type: "text", text: text2 }, u.user.id);
     return r.error ? json(502, { error: { code: "send_failed", message: r.error } }) : json(200, { id: r.id });
   }
   const raw = await req.text();
