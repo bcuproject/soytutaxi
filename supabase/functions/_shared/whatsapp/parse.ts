@@ -403,7 +403,9 @@ export function parseCount(text: string, kind: "passengers" | "large" | "carry")
   const nouns = kind === "passengers" ? "(?:pasajeros?|personas?|people|persons?|pax|adults?|adultos?|passengers?)"
     : kind === "large" ? "(?:valijas?|maletas?|suitcases?|bags?|luggage|equipajes? grandes?)"
     : "(?:(?:equipajes? |bolsos? )?de mano|carry[- ]?ons?|hand luggage|mochilas?|backpacks?)";
-  let m = new RegExp(`\\b${num}\\s+${nouns}\\b`).exec(t);
+  // "2 large bags", "3 big suitcases", "2 checked bags" (2 Dec: read as no suitcases at all).
+  const adj = kind === "large" ? "(?:(?:large|big|checked|grandes?)\\s+)?" : "";
+  let m = new RegExp(`\\b${num}\\s+${adj}${nouns}\\b`).exec(t);
   if (!m && kind === "passengers") m = new RegExp(`\\b(?:somos|seremos|vamos|viajamos|we are|we're|were|party of|group of)\\s+${num}\\b`).exec(t);
   // "Voy solo", "viajo sola", "solo yo", "just me": one passenger.
   if (!m && kind === "passengers"
@@ -439,6 +441,11 @@ export const noFlight = (text: string) => {
   return /^(no|nop|nope|no se|ni idea|todavia no|aun no|no todavia|idk|dunno)$/.test(p)
     || /\b(no (lo |la )?tengo|no tengo (el |la )?(numero|nro|vuelo|pasaje|dato)|no (lo |me )?(se|acuerdo|recuerdo|encuentro)|no lo sabemos|no sabemos|(te |se )?(lo |la )?(paso|mando|envio|confirmo) (despues|mas tarde|luego)|despues (te )?(lo )?(paso|mando|envio)|mas tarde|no (lo )?tengo a mano|todavia no (lo )?(tengo|se)|aun no (lo )?(tengo|se)|(do ?n.?t|do not) (have|know|remember)|not sure|no idea|(i.?ll|will) (send|give|tell)( it| you)?( it)? later|later)\b/.test(p);
 };
+/** Said anywhere in a message ("…somos 3, no tengo el número de vuelo"): the passenger doesn't have the flight
+ *  number yet. Narrower than noFlight, which only reads answers to the flight question. */
+export const saysNoFlightNumber = (text: string) =>
+  /\b(no (tengo|se|sabemos|tenemos|me acuerdo (del?|el))( (el|un|mi))? (numero|nro|n) de vuelo|no tengo (el )?vuelo|sin (el )?(numero|nro) de vuelo|todavia no (tengo|se) (el )?(numero|nro) de vuelo|(do ?n.?t|do not) (have|know) (the|my|our) flight( number)?|no flight number|without (a|the) flight number)\b/
+    .test(strip(text).replace(/[!.?¿¡,°º]/g, " ").replace(/\s+/g, " "));
 export const wantsMenu = (text: string) => /^(menu|menú|hola|hi|hello|hey|buenas|buen dia|buenos dias|buenas tardes|buenas noches|inicio|start|empezar)[!. ]*$/.test(strip(text));
 export const wantsCancel = (text: string) => /^(cancelar|cancel|salir|exit|reset|empezar de nuevo|start over)[!. ]*$/.test(strip(text));
 /** "quiero hacer una reserva", "reservar", "I need a taxi", "book a transfer"… (a new trip, not an existing one). */

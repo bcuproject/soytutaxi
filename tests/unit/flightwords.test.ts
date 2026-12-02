@@ -1,5 +1,5 @@
-import { expect, it } from "vitest";
-import { parseFlight, parsePlace, wordsToDigits } from "@shared/whatsapp/parse.ts";
+import { describe, expect, it } from "vitest";
+import { parseCount, parseFlight, parsePlace, saysNoFlightNumber, wordsToDigits } from "@shared/whatsapp/parse.ts";
 import { MemoryStore } from "@shared/api/memoryStore.ts";
 import type { Extractor } from "@shared/whatsapp/ai.ts";
 import { handleMessage, type ConversationState, type EngineDeps } from "@shared/whatsapp/engine.ts";
@@ -151,4 +151,19 @@ it("no flight number yet: the booking carries on with the landing time, never 'n
   // A real mistyped number is still "not valid".
   conv = { ...conv, step: "flight", draft: { ...conv.draft, flight: undefined } };
   expect((await say("AR 131 514")).text).toContain("no parece válido");
+});
+
+describe("said in a whole message (2 Dec tests)", () => {
+  it("recognises 'no flight number' anywhere, but not other no's", () => {
+    for (const t of ["somos 3 con 3 valijas, no tengo el número de vuelo", "No sé el nro de vuelo todavía", "sin número de vuelo",
+      "I don't have the flight number yet", "we don't know our flight", "no flight number, sorry"]) expect(saysNoFlightNumber(t), t).toBe(true);
+    for (const t of ["no tengo valijas", "no sé la dirección", "mi vuelo es el AR1303", "no, gracias", "más tarde te confirmo la hora"])
+      expect(saysNoFlightNumber(t), t).toBe(false);
+  });
+  it("'2 large bags' / '3 big suitcases' count as suitcases", () => {
+    expect(parseCount("2 people, 2 large bags and 1 carry-on", "large")).toBe(2);
+    expect(parseCount("3 big suitcases", "large")).toBe(3);
+    expect(parseCount("2 valijas grandes", "large")).toBe(2);
+    expect(parseCount("2 people, 2 large bags and 1 carry-on", "carry")).toBe(1);
+  });
 });

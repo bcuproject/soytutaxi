@@ -19,7 +19,7 @@ import { customerFacts, operatorFacts, type CustomerContext } from "./facts.ts";
 import { say } from "./copy.ts";
 import type { InboundMessage, Outbound } from "./meta.ts";
 import {
-  extractAll, mentionsDay, noFlight, parseCount, parseDate, parseFlight, parseTime, strip, wantsBooking, wantsCancel, wantsMenu, wantsStaff, wantsStatus,
+  extractAll, mentionsDay, noFlight, saysNoFlightNumber, parseCount, parseDate, parseFlight, parseTime, strip, wantsBooking, wantsCancel, wantsMenu, wantsStaff, wantsStatus,
   type Extracted,
 } from "./parse.ts";
 
@@ -427,6 +427,8 @@ class Turn {
     }
     const stepBefore = this.step;
     const captured = this.applyStepText(extracted);
+    // Said up front ("llego a Ezeiza a las 6, no tengo el número de vuelo"): don't ask for it later (2 Dec tests).
+    if (!this.id && !extracted.flight && !this.draft.flight && saysNoFlightNumber(this.text)) this.draft.flightPending = true;
     // Typed answers to the last two questions (name, payment) carry on with the booking, like the buttons do.
     if (stepBefore === "name" && captured) return this.confirm();
     if (stepBefore === "payment") {

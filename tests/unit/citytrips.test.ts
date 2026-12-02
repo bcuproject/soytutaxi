@@ -591,3 +591,29 @@ describe("Sofía (calls): a neighbourhood alone, and a pickup time on arrivals",
     expect(fishArgs("quote", { direction: "from_airport", pickup_time: "08:15" })).toMatchObject({ pickupTime: "08:15" });
   });
 });
+
+describe("Sofía (calls): an arrival without a flight number (2 Dec tests)", () => {
+  it("quotes and books it with the flight empty, as Fish sends it; the booking is flight pending", async () => {
+    const { voiceTool, voiceToken } = await import("@shared/whatsapp/voice.ts");
+    const { fishArgs } = await import("@shared/whatsapp/fishAgent.ts");
+    const NOW = new Date("2026-12-01T12:00:00Z");
+    const store = new MemoryStore(() => NOW);
+    const sentWa: string[] = [];
+    const deps = { cfg: demoOperatorConfig(), store, now: NOW, secret: "s", statusTokenSecret: "s", publicAppUrl: "https://x.test",
+      call: async () => ({ operatorId: "op", providerCallId: "wacid.NF", phone: "+5491124073544", waId: "5491124073544", name: "Nicolás",
+        status: "active", handledBy: "bot", endedAt: null, conversationId: null, botRoom: "r" }),
+      bookingsForPhone: async () => [], note: async () => {}, sendWhatsApp: async (_c: unknown, m: { text?: string }) => { sentWa.push(m.text ?? JSON.stringify(m)); return true; } };
+    const run = async (action: string, args: Record<string, unknown>) => (await voiceTool(deps as never,
+      { callId: "wacid.NF", token: await voiceToken("s", "wacid.NF"), action, args })).body as Record<string, any>;
+    const q = await run("quote", fishArgs("quote", { direction: "from_airport", airport: "MDZ", zone: "godoy_cruz", address: "Hotel Huentala",
+      date: "2026-12-03", time: "06:00", passengers: "1", large_bags: "2", carry_on: "3", flight: "", address_confirmed: "true" }));
+    expect(q.ok, JSON.stringify(q)).toBe(true);
+    expect(q.pickup).toMatch(/06:30/);                       // landing + Mendoza's 30 min
+    const b = await run("book", fishArgs("book", { quote_id: q.quoteId, name: "Nicolás", payment_mode: "pay_on_pickup_cash", notes: "" }));
+    expect(b.ok, JSON.stringify(b)).toBe(true);
+    const row = [...(store as any).bookings.values()].at(-1);
+    expect(row.flightDesignator ?? null).toBeNull();
+    expect(JSON.stringify(row)).toContain("flight_pending");
+    expect(JSON.stringify(b)).toMatch(/WhatsApp/i);          // she asks for the number on WhatsApp later
+  });
+});
