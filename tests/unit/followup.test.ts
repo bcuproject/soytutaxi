@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { demoOperatorConfig } from "@shared/domain/fixtures.ts";
 import { MemoryStore } from "@shared/api/memoryStore.ts";
-import { hangUpFollowUp, voiceTool, voiceToken, type VoiceCall } from "@shared/whatsapp/voice.ts";
+import { callbackFollowUp, hangUpFollowUp, voiceTool, voiceToken, type VoiceCall } from "@shared/whatsapp/voice.ts";
 import { KEYTERMS, mergeKeyterms } from "@shared/whatsapp/fishAgent.ts";
 
 // The call of 1 Dec 01:59: a website caller booking Ezeiza → Caballito hung up just before Sofía finished.
@@ -75,5 +75,35 @@ describe("Sofía's hearing words", () => {
     expect(mergeKeyterms(Array.from({ length: 60 }, (_, i) => `Calle ${i}`))).toHaveLength(50);
     expect(KEYTERMS.length).toBeLessThanOrEqual(50);
     expect(KEYTERMS.every((k) => !/[,;]/.test(k))).toBe(true);
+  });
+});
+
+describe("callback follow-up (2 Dec: Sofía promised a WhatsApp, nothing arrived)", () => {
+  const nico: VoiceCall = { ...base, providerCallId: "wa-9", channel: "whatsapp", name: "Nicolas Poc", wantsCallback: true,
+    note: "Reserva desde el aeropuerto de Córdoba al Hotel Córdoba mañana a las 6 AM, 2 personas, 4 valijas grandes y 3 de mano. Falta el número de vuelo, lo enviarán por WhatsApp." };
+  const CALL = "Sofía: ¡Hola de nuevo, Nicolas!\nCliente: Quiero hacer otra reserva.\nCliente: En el aeropuerto de Córdoba.\nCliente: Al Hotel Córdoba.\nCliente: No, no tengo el número de vuelo.\nCliente: Sí, está bien.";
+
+  it("tells the caller what was noted and that the team writes there", () => {
+    const t = callbackFollowUp(nico, "es-AR")!;
+    expect(t).toMatch(/^¡Hola Nicolas! Recibimos tu pedido/);
+    expect(t).toContain("Hotel Córdoba");
+    expect(t).toContain("número de vuelo), mandalo en este chat");
+    expect(callbackFollowUp(nico, "en")).toMatch(/^Hi Nicolas! We got your request/);
+    expect(callbackFollowUp({ ...nico, note: null }, "es-AR")).toContain("llamada con Sofía.\n");
+    expect(callbackFollowUp({ ...nico, wantsCallback: false }, "es-AR")).toBeNull();
+    expect(callbackFollowUp({ ...nico, bookingId: "b1" }, "es-AR")).toBeNull();
+    expect(callbackFollowUp({ ...nico, transferRequested: true }, "es-AR")).toBeNull();
+  });
+
+  it("is sent when the call's transcript arrives", async () => {
+    const sent: string[] = [];
+    const r = await voiceTool({
+      cfg: demoOperatorConfig(), store: new MemoryStore(() => NOW), now: NOW, secret: "s", statusTokenSecret: "s", publicAppUrl: "x",
+      call: async () => nico, note: async () => {}, sendWhatsApp: async () => true, bookingsForPhone: async () => [],
+      saveTranscript: async () => {}, followUp: async (_c, text) => { sent.push(text); return "sent"; },
+    }, { callId: "wa-9", token: await voiceToken("s", "wa-9"), action: "transcript", args: { transcript: CALL } });
+    expect(r.body).toEqual({ ok: true, followUp: "sent" });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain("Recibimos tu pedido");
   });
 });

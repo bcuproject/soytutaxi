@@ -125,3 +125,34 @@ describe("staff alerts", () => {
     expect((await q("select public.wa_last_inbound($1, '+54 9 11 7209-2323') as t", [op]))[0].t).not.toBeNull();
   });
 });
+
+describe("callback requests from Sofía (2 Dec: Nicolás's Córdoba request reached nobody)", () => {
+  const callRow = async (id: string, extra: string, args: unknown[] = []) => {
+    const conv = (await q("select (public.wa_open_conversation($1, '5491124073544', 'Nicolas Poc')).id as id", [op]))[0].id;
+    await q(`insert into wa_calls (operator_id, conversation_id, provider_call_id, wa_id, phone_e164, caller_name, status, handled_by, ${extra.split("=")[0]})
+             values ($1, $2, $3, '5491124073544', '+5491124073544', 'Nicolas Poc', 'ended', 'bot', $4)`, [op, conv, id, ...args]);
+  };
+  it("alerts the team once per call, with Sofía's note, only for recent calls with nothing booked", async () => {
+    await q(`insert into desk_settings (operator_id, alert_phones) values ($1, '{+447700900001}')
+             on conflict (operator_id) do update set alert_phones = excluded.alert_phones`, [op]);
+    const note = "Reserva desde el aeropuerto de Córdoba al Hotel Córdoba mañana a las 6 AM, 2 personas. Falta el número de vuelo.";
+    await callRow("wacid.CB1", "started_at=", [new Date(Date.now() - 5 * 60_000)]);
+    await q("update wa_calls set wants_callback = true, bot_note = $2, ended_at = now() - interval '2 minutes' where provider_call_id = $1", ["wacid.CB1", note]);
+    // Old request (yesterday) and one already booked: no alert.
+    await callRow("wacid.CB2", "started_at=", [new Date(Date.now() - 26 * 3600_000)]);
+    await q("update wa_calls set wants_callback = true, bot_note = 'old', ended_at = now() - interval '26 hours' where provider_call_id = 'wacid.CB2'");
+    const bk = (await q("select id from bookings limit 1"))[0].id;
+    await callRow("wacid.CB3", "started_at=", [new Date(Date.now() - 5 * 60_000)]);
+    await q("update wa_calls set wants_callback = true, bot_note = 'booked', booking_id = $1, ended_at = now() where provider_call_id = 'wacid.CB3'", [bk]);
+
+    expect((await q("select app.queue_callback_alerts() as n"))[0].n).toBe(1);
+    const sent = (await jobs("notify.staff.alert")).filter((j) => j.dedupe_key.startsWith("staff:callback:"));
+    expect(sent).toHaveLength(1);
+    expect(sent[0].payload.phone).toBe("+447700900001");
+    expect(sent[0].payload.text).toContain("📞 Pedido para devolver");
+    expect(sent[0].payload.text).toContain("Nicolas Poc +5491124073544");
+    expect(sent[0].payload.text).toContain("Hotel Córdoba");
+    // Once per call.
+    expect((await q("select app.queue_callback_alerts() as n"))[0].n).toBe(0);
+  });
+});

@@ -63,7 +63,8 @@ const waDb: WaDb = {
   callByProvider: async (id) => {
     const r = (await q("select * from wa_calls where provider_call_id = $1", [id]))[0];
     return r ? { operatorId: r.operator_id, providerCallId: r.provider_call_id, phone: r.phone_e164, waId: r.wa_id, name: r.caller_name,
-      status: r.status, handledBy: r.handled_by, endedAt: r.ended_at?.toISOString?.() ?? r.ended_at, conversationId: r.conversation_id } : null;
+      status: r.status, handledBy: r.handled_by, endedAt: r.ended_at?.toISOString?.() ?? r.ended_at, conversationId: r.conversation_id,
+      wantsCallback: !!r.wants_callback, bookingId: r.booking_id ?? null, transferRequested: !!r.transfer_requested_at, note: r.bot_note ?? null } : null;
   },
   callNote: async (id, note, callback) => { await rpc("wa_call_bot_note", { p_call_id: id, p_note: note, p_callback: callback }); },
   driverLineEvent: (op, wa, ev, lat, lng, name) => rpc("wa_driver_line", { p_operator: op, p_wa: wa, p_event: ev, p_lat: lat ?? null, p_lng: lng ?? null, p_name: name ?? null }),

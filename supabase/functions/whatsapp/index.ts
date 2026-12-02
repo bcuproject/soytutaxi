@@ -160,7 +160,7 @@ const waDb: WaDb = {
     return data ? { operatorId: data.operator_id, providerCallId: data.provider_call_id, phone: data.phone_e164, waId: data.wa_id, name: data.caller_name,
       status: data.status, handledBy: data.handled_by, endedAt: data.ended_at, conversationId: data.conversation_id, botRoom: data.bot_room ?? null,
       channel: data.channel === "web" ? "web" : "whatsapp", bookingId: data.booking_id ?? null,
-      wantsCallback: !!data.wants_callback, transferRequested: !!data.transfer_requested_at } : null;
+      wantsCallback: !!data.wants_callback, transferRequested: !!data.transfer_requested_at, note: data.bot_note ?? null } : null;
   },
   callNote: async (id, note, callback) => { await rpc("wa_call_bot_note", { p_call_id: id, p_note: note, p_callback: callback }); },
 };
