@@ -24,7 +24,7 @@ export const TOOLS: ToolDef[] = [
     description: "Price a SoyTuTaxi airport transfer. Call it once you have all the trip details. Returns the price, the address found on the map, payment options and quoteId.",
     params: {
       direction: S('"from_airport" (arriving, going into the city), "to_airport" (catching a flight) or "city" (a ride between two addresses in the city, no airport).', ["from_airport", "to_airport", "city"]),
-      airport: S('"EZE" (Ezeiza) or "AEP" (Aeroparque); empty for "city".', ["EZE", "AEP", ""]),
+      airport: S('IATA code of the airport from the airports in the facts: "EZE" (Ezeiza) or "AEP" (Aeroparque) in Buenos Aires, or another listed airport such as "BRC" (Bariloche), "MDZ" (Mendoza), "COR" (Córdoba); empty for "city".'),
       zone: S("City zone or neighbourhood the caller named (pickup area for \"city\")."),
       address: S("Street and number, or hotel/place name. For \"city\": the PICKUP address."),
       dropoff_address: S('Only for "city": the DROP-OFF address (street and number, or place name); empty otherwise.'),

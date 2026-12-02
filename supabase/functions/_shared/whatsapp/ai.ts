@@ -7,7 +7,7 @@ import type { Locale } from "../domain/types.ts";
 
 export interface AiFields {
   direction?: "from_airport" | "to_airport" | "city" | null;
-  airport?: "EZE" | "AEP" | null;
+  airport?: string | null;       // IATA code from the provided airports
   zone?: string | null;           // zone code from the provided list
   address?: string | null;        // street + number or hotel/building name, as written
   address_quote?: string | null;  // the exact words of the message the address came from
@@ -31,7 +31,8 @@ export interface AiFields {
 }
 
 export interface Extractor {
-  extract(text: string, ctx: { today: string; weekday: string; locale: Locale; zones: { code: string; name: string }[]; awaiting: string }): Promise<AiFields | null>;
+  extract(text: string, ctx: { today: string; weekday: string; locale: Locale; zones: { code: string; name: string; city?: string }[]; awaiting: string;
+    airports?: { code: string; name: string; city: string }[] }): Promise<AiFields | null>;
 }
 
 export interface AiConfig {
@@ -70,10 +71,10 @@ export function makeExtractor(cfg: AiConfig, fetchImpl: typeof fetch = fetch): E
   return {
     async extract(text, ctx) {
       const system = [
-        "You extract booking details for a taxi/transfer service in Buenos Aires from one WhatsApp message (Rioplatense Spanish, often with typos, or English).",
+        "You extract booking details for a taxi/transfer service in Argentina (mostly Buenos Aires) from one WhatsApp message (Rioplatense Spanish, often with typos, or English).",
         `Today is ${ctx.weekday} ${ctx.today} (America/Argentina/Buenos_Aires). The bot is currently asking for: ${ctx.awaiting}.`,
-        "Airports: EZE (Ezeiza) and AEP (Aeroparque Jorge Newbery). direction is from_airport when the passenger lands/arrives and needs a ride into the city, to_airport when they are going to catch a flight, city when both places are in the city (no airport).",
-        `City zones (use the code): ${ctx.zones.map((z) => `${z.code}=${z.name}`).join(", ")}.`,
+        `Airports (use the code): ${ctx.airports?.length ? ctx.airports.map((a) => `${a.code}=${a.name} (${a.city})`).join(", ") : "EZE=Ezeiza, AEP=Aeroparque Jorge Newbery"}. A city named only as where a flight goes to or comes from is not the airport of the trip; the trip's airport is where the passenger lands or takes off with us. direction is from_airport when the passenger lands/arrives and needs a ride into the city, to_airport when they are going to catch a flight, city when both places are in the city (no airport).`,
+        `City zones (use the code): ${ctx.zones.map((z) => `${z.code}=${z.name}${z.city && z.city !== "Buenos Aires" ? ` (${z.city})` : ""}`).join(", ")}.`,
         "Return ONLY a JSON object with keys: direction, airport, zone, address, address_quote, dropoff, dropoff_quote, date (YYYY-MM-DD), time (HH:mm 24h), flight, passengers, large_bags, carry_on, asap, wheelchair, wheelchair_folding, wheelchair_transfer, child_seat, vehicles, split, language (es|en), wants_staff.",
         "address is the pickup (or the city end of an airport trip); dropoff is where a city trip goes. address_quote / dropoff_quote must be the EXACT words copied from the message that name that place (keep the house number as written).",
         "If the passenger corrects themselves (perdón, me equivoqué, mejor…), use the corrected value only.",
@@ -128,7 +129,7 @@ export interface AssistantInput {
 export interface Assistant { reply(input: AssistantInput): Promise<AssistantReply | null> }
 
 export function assistantPrompt(i: AssistantInput) {
-  return `You are the WhatsApp assistant of an airport transfer service in Buenos Aires (Ezeiza EZE and Aeroparque AEP). Never mention a company or brand name.
+  return `You are the WhatsApp assistant of an airport transfer service in Argentina: Buenos Aires (Ezeiza EZE and Aeroparque AEP) and the other airports listed in FACTS. Never mention a company or brand name.
 Reply in the customer's language: Rioplatense Spanish with "vos" by default, English if they write in English.
 WhatsApp style: short, warm, plain text, at most 3 short paragraphs, *bold* allowed, no markdown headers or tables.
 

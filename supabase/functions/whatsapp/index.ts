@@ -17,6 +17,7 @@
 // Keys (Edge Function secrets, or saved by an admin on /conexion into Vault): WHATSAPP_ACCESS_TOKEN, WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_APP_SECRET, WHATSAPP_VERIFY_TOKEN,
 //          optional AI_API_KEY (+ AI_BASE_URL, AI_MODEL), WHATSAPP_TEMPLATES (JSON), PUBLIC_APP_URL.
 
+import { offeredAirports } from "../_shared/domain/airports.ts";
 import { voiceNoteTranscriber } from "../_shared/whatsapp/voiceNote.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { ApiError } from "../_shared/api/store.ts";
@@ -245,11 +246,11 @@ function flightsNow(): FlightProvider | null {
   }
   return flightImpl;
 }
-async function flightStatus(flight: string, date: string, tz: string): Promise<Record<string, unknown> | null> {
+async function flightStatus(flight: string, date: string, tz: string, ours: string[] = ["EZE", "AEP"]): Promise<Record<string, unknown> | null> {
   const p = flightsNow();
   if (!p) return null;
   const list = await p.flight(flight, date);
-  const f = list.find((x) => ["EZE", "AEP"].includes(x.airport)) ?? list[0];
+  const f = list.find((x) => ours.includes(x.airport)) ?? list[0];     // the leg landing at one of our airports
   if (!f) return null;
   const hhmm = (iso: string | null) => iso ? new Intl.DateTimeFormat("es-AR", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(iso)) : null;
   return {
@@ -372,7 +373,7 @@ Deno.serve(async (req) => {
         if (error) console.warn(`wa_calls booking link: ${error.message}`);
       },
       geocoder: geocoderNow(),
-      flightStatus: (f, d) => flightStatus(f, d, cfg.timezone),
+      flightStatus: (f, d) => flightStatus(f, d, cfg.timezone, offeredAirports(cfg).map((a) => a.iata)),
       async sendWhatsApp(call: VoiceCall, m) {
         if (!configured() || !call.conversationId) return false;
         const sent = await sendAndRecord(deps, call.conversationId, call.waId, m);

@@ -39,7 +39,7 @@ describe("public API", () => {
     const r = await call("GET", "/config");
     expect(r.status).toBe(200);
     expect(r.body.operator.demoMode).toBe(true);
-    expect(r.body.airports.map((a: { iata: string }) => a.iata)).toEqual(["EZE", "AEP"]);
+    expect(r.body.airports.map((a: { iata: string }) => a.iata)).toEqual(["EZE", "AEP", "BRC", "MDZ", "COR"]);   // CIU (city trips) is never offered
     expect(JSON.stringify(r.body)).not.toContain("fareRules");
   });
 

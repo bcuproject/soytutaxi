@@ -5,7 +5,10 @@
 import { canonicalJson, deriveStatusToken, sessionHash, sha256Hex } from "../domain/crypto.ts";
 import { formatMoney } from "../domain/fare.ts";
 import { zoneFor } from "../domain/geo.ts";
-import { quoteCity, quoteWithPlace, type Geocoder } from "../geo/google.ts";
+import {
+  airportButton, airportForZone, airportsSentence, cityOfAirport, cityOfZone, departureLeadMinutes, offeredAirports, zonesForAirport,
+} from "../domain/airports.ts";
+import { nearAirport, quoteCity, quoteWithPlace, type Geocoder } from "../geo/google.ts";
 import { addDaysLocal, addMinutes, utcToLocalDate } from "../domain/time.ts";
 import { earliestPickup, needsAdaptedVehicle, needsText } from "../domain/special.ts";
 import { areaOnly } from "./parse.ts";
@@ -495,7 +498,7 @@ class Turn {
     const name = this.conv.profileName ? ` ${this.conv.profileName.split(/\s+/)[0]}` : "";
     this.replies.push({
       type: "buttons",
-      text: withWelcome ? this.t("welcome", { name }) : this.t("menuShort"),
+      text: withWelcome ? this.t("welcome", { name, airports: airportsSentence(this.deps.cfg, this.locale === "en" ? "en" : "es") }) : this.t("menuShort"),
       footer: this.t("langHint"),
       buttons: [
         { id: "menu:book", title: this.t("menuBook") },
@@ -631,7 +634,7 @@ class Turn {
   // ------------------------------------------------------------------------------- understanding
   private async understand(): Promise<Extracted> {
     const cfg = this.deps.cfg;
-    const e = extractAll(this.text, cfg.zones, this.today, this.locale);
+    const e = extractAll(this.text, cfg.zones, this.today, this.locale, cfg.airports);
     const words = this.text.split(/\s+/).filter(Boolean).length;
     // Short answers to the question asked stay with the parser; a long message (a whole new request in a voice note)
     // is read by the AI whatever the bot was asking.
@@ -642,12 +645,13 @@ class Turn {
     const weekday = new Intl.DateTimeFormat("en-US", { timeZone: cfg.timezone, weekday: "long" }).format(this.deps.now);
     const ai = await this.deps.ai!.extract(this.text, {
       today: this.today, weekday, locale: this.locale, awaiting: this.step,
-      zones: cfg.zones.filter((z) => z.active).map((z) => ({ code: z.code, name: z.name })),
+      zones: cfg.zones.filter((z) => z.active).map((z) => ({ code: z.code, name: z.name, city: cityOfZone(z) })),
+      airports: offeredAirports(cfg).map((a) => ({ code: a.iata, name: a.name, city: cityOfAirport(a) })),
     });
     if (!ai) return e;
     // Deterministic parsers win on conflicts; AI values are re-validated before use.
     if (!e.direction && (ai.direction === "from_airport" || ai.direction === "to_airport")) e.direction = ai.direction;
-    if (!e.airport && (ai.airport === "EZE" || ai.airport === "AEP")) e.airport = ai.airport;
+    if (!e.airport && ai.airport && offeredAirports(cfg).some((a) => a.iata === String(ai.airport).toUpperCase())) e.airport = String(ai.airport).toUpperCase();
     if (!e.zoneCode && ai.zone && cfg.zones.some((z) => z.active && z.code === ai.zone)) e.zoneCode = ai.zone;
     // The AI must say which words each place came from: a place it can't point to in the message, or whose house
     // number differs from those words, is dropped (it never invents or "fixes" an address).
@@ -816,9 +820,10 @@ class Turn {
       this.clearQuote();
       return this.next();
     }
-    const z = zoneFor(lng, lat, this.deps.cfg.zones);
+    const z = zoneFor(lng, lat, zonesForAirport(this.deps.cfg, this.draft.airport));
     if (!z) { this.textOut(this.t("outside")); this.step = "zone"; return this.next(); }
     this.draft.zoneCode = z.code;
+    if (!this.draft.airport) { const ap = airportForZone(this.deps.cfg, z.code); if (ap) this.draft.airport = ap.iata; }
     this.draft.lat = lat; this.draft.lng = lng;
     this.draft.placeText = [name, address].filter(Boolean).join(", ").slice(0, 200) || (this.locale === "en" ? "📍 Shared location" : "📍 Ubicación enviada");
     this.clearQuote();
@@ -943,9 +948,17 @@ class Turn {
     // map instead of asking. Only a place at the same house number counts; otherwise the zone question stays.
     if (d.direction !== "city" && !d.zoneCode && d.placeText && this.deps.geocoder && d.zoneLooked !== d.placeText) {
       d.zoneLooked = d.placeText;
-      const hit = await this.deps.geocoder.find(d.placeText).catch(() => null);
-      const z = hit && !hit.differs ? zoneFor(hit.lng, hit.lat, this.deps.cfg.zones) : undefined;
+      const hit = await this.deps.geocoder.find(d.placeText, nearAirport(this.deps.cfg, d.airport)).catch(() => null);
+      const z = hit && !hit.differs ? zoneFor(hit.lng, hit.lat, zonesForAirport(this.deps.cfg, d.airport)) : undefined;
       if (z) d.zoneCode = z.code;
+    }
+    // Other cities: a zone named or found tells the airport when its city has only one (Godoy Cruz → Mendoza); a
+    // zone of another city than the chosen airport is asked again from that airport's own zones.
+    if (d.direction !== "city" && d.zoneCode) {
+      const zone = this.deps.cfg.zones.find((z) => z.code === d.zoneCode);
+      if (!d.airport) { const ap = airportForZone(this.deps.cfg, d.zoneCode); if (ap) d.airport = ap.iata; }
+      const ap = offeredAirports(this.deps.cfg).find((a) => a.iata === d.airport);
+      if (zone && ap && cityOfZone(zone) !== cityOfAirport(ap)) { delete d.zoneCode; delete d.lat; delete d.lng; delete d.geoLabel; this.clearQuote(); }
     }
     // Price first (like the BCU chat): once the route is known, show the fixed fare with a 📅 button; the passenger
     // picks the day and time after. Fares don't depend on the time, so the price shown is the price booked.
@@ -975,13 +988,23 @@ class Turn {
         return;
       case "airport":
         this.step = "airport";
-        this.replies.push({ type: "buttons", text: this.t("askAirport"), buttons: cfg.airports.filter((a) => a.active).slice(0, 3)
-          .map((a) => ({ id: `ap:${a.iata}`, title: a.iata === "EZE" ? this.t("btnEZE") : a.iata === "AEP" ? this.t("btnAEP") : a.iata })) });
+        {
+          // Up to 3 airports fit as buttons; more go in a list (WhatsApp allows 10 rows). Buenos Aires first.
+          const airports = offeredAirports(cfg);
+          if (airports.length <= 3) {
+            this.replies.push({ type: "buttons", text: this.t("askAirport"),
+              buttons: airports.map((a) => ({ id: `ap:${a.iata}`, title: a.iata === "EZE" ? this.t("btnEZE") : a.iata === "AEP" ? this.t("btnAEP") : airportButton(a) })) });
+          } else {
+            this.replies.push({ type: "list", text: this.t("askAirport"), button: this.t("airportButton"),
+              rows: airports.slice(0, 10).map((a) => ({ id: `ap:${a.iata}`, title: a.iata === "EZE" ? this.t("btnEZE") : a.iata === "AEP" ? this.t("btnAEP") : airportButton(a),
+                description: cityOfAirport(a) })) });
+          }
+        }
         return;
       case "zoneCode":
         this.step = "zone";
         this.replies.push({ type: "list", text: this.t("askZone", { endpoint: this.t(d.direction === "to_airport" ? "endpointTo" : "endpointFrom") }),
-          button: this.t("zoneButton"), rows: cfg.zones.filter((z) => z.active).slice(0, 10).map((z) => ({ id: `zone:${z.code}`, title: z.name })) });
+          button: this.t("zoneButton"), rows: zonesForAirport(cfg, d.airport).slice(0, 10).map((z) => ({ id: `zone:${z.code}`, title: z.name.slice(0, 24) })) });
         return;
       case "placeText":
         this.step = "address";
@@ -1000,9 +1023,9 @@ class Turn {
       case "time":
         this.step = "time";
         if (d.direction === "to_airport" && d.flightDeparts) {
-          // They told us when the flight leaves: suggest leaving 3 h before for Ezeiza, 2 h for Aeroparque.
+          // They told us when the flight leaves: suggest leaving the airport's lead time before (Ezeiza 3 h, Aeroparque 2 h).
           const [h, m] = d.flightDeparts.split(":").map(Number);
-          const back = d.airport === "AEP" ? 120 : 180, mins = ((h * 60 + m - back) % 1440 + 1440) % 1440;
+          const back = departureLeadMinutes(offeredAirports(cfg).find((a) => a.iata === d.airport)), mins = ((h * 60 + m - back) % 1440 + 1440) % 1440;
           const sug = `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`;
           this.textOut(this.t("askTimeFlight", { departs: d.flightDeparts, suggest: sug, hours: String(back / 60) }));
           return;
@@ -1157,7 +1180,8 @@ class Turn {
   private async offerChoices(side: "pickup" | "dropoff", typed: string): Promise<boolean> {
     const geo = this.deps.geocoder;
     if (!geo?.candidates || !typed) return false;
-    const cands = (await geo.candidates(typed).catch(() => [])).filter((c) => c.label && Number.isFinite(c.lat));
+    const near = this.draft.direction !== "city" ? nearAirport(this.deps.cfg, this.draft.airport) : undefined;
+    const cands = (await geo.candidates(typed, near).catch(() => [])).filter((c) => c.label && Number.isFinite(c.lat));
     if (!cands.length) return false;
     this.draft.choices = cands.map((c) => ({ label: c.label.slice(0, 200), lat: c.lat, lng: c.lng }));
     this.draft.choiceSide = side;
@@ -1180,7 +1204,7 @@ class Turn {
     else {
       d.placeTyped = d.placeText;
       d.placeText = c.label; d.lat = c.lat; d.lng = c.lng; d.geoLabel = c.label;
-      if (d.direction !== "city") { const z = zoneFor(c.lng, c.lat, this.deps.cfg.zones); if (z) d.zoneCode = z.code; }
+      if (d.direction !== "city") { const z = zoneFor(c.lng, c.lat, zonesForAirport(this.deps.cfg, d.airport)); if (z) d.zoneCode = z.code; }
     }
     delete d.choices; delete d.choiceSide;
     this.clearQuote();

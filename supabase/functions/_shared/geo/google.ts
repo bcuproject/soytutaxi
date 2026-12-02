@@ -6,6 +6,7 @@ import { CITY_ROAD_FACTOR, computeQuote, kmBetween } from "../domain/quote.ts";
 import { zoneFor, zonesContaining } from "../domain/geo.ts";
 import type { JourneyInput, OperatorConfig } from "../domain/types.ts";
 import { areaOnly } from "./areas.ts";
+import { airportByIata, cityOfAirport, zonesForAirport } from "../domain/airports.ts";
 
 export interface GeoPlace {
   label: string; lat: number; lng: number;
@@ -13,12 +14,23 @@ export interface GeoPlace {
    *  never used silently, only offered as "¿Quisiste decir …?". */
   differs?: boolean;
 }
+/** Search around another city than Buenos Aires (the airport's city): its name and a point to bias to. */
+export interface Near { city: string; lat: number; lng: number }
+
+/** The airport's city for the map search, or undefined for Buenos Aires (searched exactly as before). */
+export function nearAirport(cfg: Pick<OperatorConfig, "airports">, iata: string | null | undefined): Near | undefined {
+  const a = airportByIata(cfg, iata);
+  const city = cityOfAirport(a);
+  return a && city !== "Buenos Aires" && Number.isFinite(a.lat) && Number.isFinite(a.lng) ? { city, lat: a.lat, lng: a.lng } : undefined;
+}
+
 export interface Geocoder {
-  find(text: string): Promise<GeoPlace | null>;
+  /** `near`: the address is in that city (another airport's), not Buenos Aires. */
+  find(text: string, near?: Near): Promise<GeoPlace | null>;
   /** The centre of a neighbourhood ("Recoleta"): for a drop-off given only as a neighbourhood. */
   area?(name: string): Promise<GeoPlace | null>;
   /** Up to 3 places Google offers for a text, to let the passenger choose ("¿Cuál es?"). */
-  candidates?(text: string): Promise<GeoPlace[]>;
+  candidates?(text: string, near?: Near): Promise<GeoPlace[]>;
   /** Road distance and driving time between two points (Google Routes); null if unavailable. */
   route?(a: { lat: number; lng: number }, b: { lat: number; lng: number }): Promise<{ km: number; min: number } | null>;
 }
@@ -154,11 +166,13 @@ export function googleGeocoder(key: string, fetchImpl: typeof fetch = fetch): Ge
       console.warn(`google ${what}: ${status}${msg ? ` (${String(msg).slice(0, 160)})` : ""}`);
     }
   }
-  async function places(q: string): Promise<GeoPlace | null> {
+  /** Places search bias: Buenos Aires, or the other airport's city. */
+  const bias = (near?: Near) => ({ circle: { center: near ? { latitude: near.lat, longitude: near.lng } : BA, radius: near ? 40_000 : 50_000 } });
+  async function places(q: string, near?: Near): Promise<GeoPlace | null> {
     const r = await fetchImpl("https://places.googleapis.com/v1/places:searchText", {
       method: "POST",
       headers: { "content-type": "application/json", "x-goog-api-key": key, "x-goog-fieldmask": "places.displayName,places.formattedAddress,places.location,places.types" },
-      body: JSON.stringify({ textQuery: q, regionCode: "ar", languageCode: "es", maxResultCount: 5, locationBias: { circle: { center: BA, radius: 50_000 } } }),
+      body: JSON.stringify({ textQuery: q, regionCode: "ar", languageCode: "es", maxResultCount: 5, locationBias: bias(near) }),
       signal: AbortSignal.timeout(6000),
     }).catch(() => null);
     if (r && !r.ok) warn("places", String(r.status), await r.text().catch(() => ""));
@@ -181,9 +195,12 @@ export function googleGeocoder(key: string, fetchImpl: typeof fetch = fetch): Ge
     if (!p) console.log(JSON.stringify({ geo: "places_miss", q: q.slice(0, 80), got: list.slice(0, 3).map((x: Any) => ({ name: x.displayName?.text ?? "", types: (x.types ?? []).slice(0, 5) })) }));
     return p ? tidy(p) : null;
   }
-  async function geocode(q: string): Promise<GeoPlace | null> {
+  async function geocode(q: string, near?: Near): Promise<GeoPlace | null> {
     const u = new URL("https://maps.googleapis.com/maps/api/geocode/json");
-    u.searchParams.set("address", /buenos aires|argentina|caba|tigre/i.test(q) ? q : `${q}, Buenos Aires, Argentina`);
+    const plain = (x: string) => x.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    u.searchParams.set("address", near
+      ? (plain(q).includes(plain(near.city)) || /argentina/i.test(q) ? q : `${q}, ${near.city}, Argentina`)
+      : /buenos aires|argentina|caba|tigre/i.test(q) ? q : `${q}, Buenos Aires, Argentina`);
     u.searchParams.set("region", "ar");
     u.searchParams.set("components", "country:AR");
     u.searchParams.set("language", "es");
@@ -211,26 +228,26 @@ export function googleGeocoder(key: string, fetchImpl: typeof fetch = fetch): Ge
     if (!rt?.distanceMeters) return null;
     return { km: rt.distanceMeters / 1000, min: Math.round(parseFloat(String(rt.duration ?? "0")) / 60) };
   }
-  async function findRaw(q: string): Promise<GeoPlace | null> {
-      const local = localPlace(q);
+  async function findRaw(q: string, near?: Near): Promise<GeoPlace | null> {
+      const local = near ? null : localPlace(q);    // the hand-made places are all in Buenos Aires
       if (local) {
         const hit = await geocode(local.search);
         if (hit) return { ...hit, label: `${local.name}, ${hit.label}` };
       }
       if (looksLikePlace(q)) {
-        const p = await places(q);
+        const p = await places(q, near);
         if (p) return p;
       }
       // Addresses: Geocoding first; if it can't place the door (or is switched off for the key), Places — which only
       // counts a hit at the same house number, else offers its best guess as "differs".
-      return (await geocode(q)) ?? (looksLikePlace(q) ? null : await places(q));
+      return (await geocode(q, near)) ?? (looksLikePlace(q) ? null : await places(q, near));
   }
   return {
     route,
-    async find(text) {
+    async find(text, near) {
       const q = String(text ?? "").trim().slice(0, 200);
       if (q.length < 3) return null;
-      const hit = await findRaw(q);
+      const hit = await findRaw(q, near);
       // Google answered about another street or town than the one named: only offered as "¿Quisiste decir…?".
       if (hit && !hit.differs && !matchesTyped(q, hit.label)) {
         console.log(JSON.stringify({ geo: "name_mismatch", q: q.slice(0, 80), got: hit.label.slice(0, 80) }));
@@ -249,13 +266,13 @@ export function googleGeocoder(key: string, fetchImpl: typeof fetch = fetch): Ge
       if (!top?.geometry?.location) return null;
       return { label: `${name} (barrio)`, lat: top.geometry.location.lat, lng: top.geometry.location.lng };
     },
-    async candidates(text) {
+    async candidates(text, near) {
       const q = String(text ?? "").trim().slice(0, 200);
       if (q.length < 3) return [];
       const r = await fetchImpl("https://places.googleapis.com/v1/places:searchText", {
         method: "POST",
         headers: { "content-type": "application/json", "x-goog-api-key": key, "x-goog-fieldmask": "places.displayName,places.formattedAddress,places.location,places.types" },
-        body: JSON.stringify({ textQuery: q, regionCode: "ar", languageCode: "es", maxResultCount: 6, locationBias: { circle: { center: BA, radius: 50_000 } } }),
+        body: JSON.stringify({ textQuery: q, regionCode: "ar", languageCode: "es", maxResultCount: 6, locationBias: bias(near) }),
         signal: AbortSignal.timeout(6000),
       }).catch(() => null);
       const j = r?.ok ? await r.json().catch(() => null) : null;
@@ -298,9 +315,13 @@ export async function quoteWithPlace(input: JourneyInput, cfg: OperatorConfig, o
   geo: Geocoder | null, zoneName?: string, keepZone = false): Promise<PlacedQuote> {
   const plain = () => computeQuote(input, cfg, opts);
   if (!geo || !input.place?.text) return { result: plain(), found: null, zoneChangedTo: null, outsideZones: false };
+  // The address is searched in the airport's city (Bariloche, Mendoza…); Buenos Aires as before. Only that city's
+  // zones can take the address.
+  const near = nearAirport(cfg, input.airport);
+  const cityZones = zonesForAirport(cfg, input.airport);
   // A zone name helps Google with short addresses ("Honduras 5600" → in Palermo).
   const query = zoneName && !new RegExp(zoneName.split(/[ /(]/)[0], "i").test(input.place.text) ? `${input.place.text}, ${zoneName}` : input.place.text;
-  let found = await geo.find(query).catch(() => null) ?? (query !== input.place.text ? await geo.find(input.place.text).catch(() => null) : null);
+  let found = await geo.find(query, near).catch(() => null) ?? (query !== input.place.text ? await geo.find(input.place.text, near).catch(() => null) : null);
   if (found?.differs) {      // never swap the house number silently
     return { result: plain(), found: null, zoneChangedTo: null, outsideZones: false, suggestion: found.label };
   }
@@ -311,15 +332,15 @@ export async function quoteWithPlace(input: JourneyInput, cfg: OperatorConfig, o
   let zoneChangedTo: string | null = null, outsideZones = false;
   if (result.kind === "invalid" && result.errors.some((e) => e.field === "place.coordinates")) {
     // keepZone (website): the passenger chose the zone and saw its price; keep it and only save the point.
-    const inside = keepZone ? [] : zonesContaining(found.lng, found.lat, cfg.zones);
-    const near = keepZone || inside.length ? undefined : zoneFor(found.lng, found.lat, cfg.zones);
+    const inside = keepZone ? [] : zonesContaining(found.lng, found.lat, cityZones);
+    const nearest = keepZone || inside.length ? undefined : zoneFor(found.lng, found.lat, cityZones);
     if (inside.length) {
       zoneChangedTo = inside[0].code;
       result = computeQuote({ ...at, zoneCode: inside[0].code }, cfg, opts);
-    } else if (near) {
+    } else if (nearest) {
       // Just past a zone's edge: priced as the nearest zone, with Google's confirmed point.
-      if (near.code !== input.zoneCode) zoneChangedTo = near.code;
-      result = computeQuote({ ...input, zoneCode: near.code, place: { text: found.label } }, cfg, opts);
+      if (nearest.code !== input.zoneCode) zoneChangedTo = nearest.code;
+      result = computeQuote({ ...input, zoneCode: nearest.code, place: { text: found.label } }, cfg, opts);
       if (result.kind !== "invalid") {
         const city = result.journey.direction === "from_airport" ? result.journey.dropoff : result.journey.pickup;
         city.lat = found.lat; city.lng = found.lng; city.verified = true;

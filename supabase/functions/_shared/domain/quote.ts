@@ -1,5 +1,6 @@
 import { eligibilityReasons, orderedClasses } from "./capacity.ts";
 import { matchFare } from "./fare.ts";
+import { cityOfAirport, cityOfZone } from "./airports.ts";
 import { isValidLatLng, pointInZone, zoneFor, zonesContaining } from "./geo.ts";
 import {
   addDaysLocal, addMinutes, isValidLocalDate, isValidLocalTime, localToUtc, utcToLocalDate, utcToLocalTime,
@@ -39,6 +40,8 @@ export function computeQuote(input: JourneyInput, cfg: OperatorConfig, opts: Quo
   if (!airport) errors.push({ field: "airport", code: "unsupported_airport" });
   const zone = cfg.zones.find((z) => z.active && z.code === input.zoneCode);
   if (!zone) errors.push({ field: "zoneCode", code: "outside_service_area" });
+  // An airport only serves the zones of its own city (no Mendoza address priced from Ezeiza).
+  else if (airport && cityOfZone(zone) !== cityOfAirport(airport)) errors.push({ field: "zoneCode", code: "zone_not_served_from_airport" });
 
   const text = String(input.place?.text ?? "").trim();
   if (text.length < 3) errors.push({ field: "place.text", code: "required" });
@@ -85,7 +88,7 @@ export function computeQuote(input: JourneyInput, cfg: OperatorConfig, opts: Quo
   let flightInfo: NormalizedJourney["flight"] = null;
   if (input.direction === "from_airport") {
     const arrival = localToUtc(input.date, input.time, tz);
-    let buffer = pol.arrival_buffer_minutes[airport.iata] ?? 45;
+    let buffer = pol.arrival_buffer_minutes[airport.iata] ?? airport.arrivalBufferMin ?? 45;
     // A pickup time the passenger asked for wins over the usual wait, if it is after the landing (same day, or the
     // next one for a landing just before midnight) and within 6 hours of it.
     if (input.pickupTime && isValidLocalTime(input.pickupTime)) {

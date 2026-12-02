@@ -1,5 +1,5 @@
 // Supabase Edge Function `flights` (deploy with --no-verify-jwt; callers send their Supabase access token).
-//   GET /flights/board?airport=EZE|AEP&dir=arr|dep   airport arrivals/departures board (drivers and staff)
+//   GET /flights/board?airport=EZE|AEP|…&dir=arr|dep   airport arrivals/departures board (drivers and staff)
 //   GET /flights/mine                                live status of the signed-in driver's airport pickups
 //   POST /flights/track                              flight tracking pass (pg_cron, x-outbox-key): proposes pickups
 // Secrets: AVIATIONSTACK_API_KEY (preferred when set), or FLIGHTS_API_KEY (AeroDataBox) with
@@ -94,8 +94,11 @@ Deno.serve(async (req) => {
   if (url.pathname.endsWith("/board")) {
     const airport = (url.searchParams.get("airport") ?? "EZE").toUpperCase();
     const dir = url.searchParams.get("dir") === "dep" ? "dep" : "arr";
-    if (!["EZE", "AEP"].includes(airport)) return json(400, { error: { code: "invalid_airport" } });
-    return json(200, await board(cache, provider, airport, dir, now));
+    // Any of the operator's active airports (configured in the airports table), never the city-trips place.
+    const { data: aps } = await db.from("airports").select("iata").eq("operator_id", op.id).eq("active", true).neq("iata", "CIU");
+    const allowed = (aps ?? []).map((a: { iata: string }) => a.iata);
+    if (!allowed.includes(airport)) return json(400, { error: { code: "invalid_airport" } });
+    return json(200, await board(cache, provider, airport, dir, now, allowed));
   }
 
   if (url.pathname.endsWith("/mine")) {

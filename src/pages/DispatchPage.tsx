@@ -215,7 +215,7 @@ function Dispatch({ session, onSignOut }: { session: StaffSession; onSignOut: ()
             <Button variant={date === today ? "primary" : "ghost"} className="px-3 py-2" onClick={() => setDate(today)}>{L.today}</Button>
             <Button variant={date === addDaysLocal(today, 1) ? "primary" : "ghost"} className="px-3 py-2" onClick={() => setDate(addDaysLocal(today, 1))}>{L.tomorrow}</Button>
           </div>
-          <FilterSelect label={L.airport} value={airport} onChange={setAirport} options={[["EZE", "EZE"], ["AEP", "AEP"]]} />
+          <FilterSelect label={L.airport} value={airport} onChange={setAirport} options={(cfg?.airports.length ? cfg.airports.map((a) => a.iata) : ["EZE", "AEP"]).map((i) => [i, i] as [string, string])} />
           <FilterSelect label={L.state} value={state} onChange={setState} options={Object.entries(STATE_ES)} />
           <FilterSelect label={L.driver} value={driverId} onChange={setDriverId} options={[["none", L.unassigned], ...drivers.map((d) => [d.id, d.fullName] as [string, string])]} />
           <FilterSelect label={L.payment} value={pay} onChange={setPay} options={Object.entries(PAY_ES)} />

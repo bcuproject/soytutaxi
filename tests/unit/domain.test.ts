@@ -160,7 +160,7 @@ describe("computeQuote", () => {
   });
 
   it("unknown zone / airport are validation errors", () => {
-    const r = computeQuote(journey({ zoneCode: "mar_del_plata", airport: "COR" }), cfg, { now: NOW });
+    const r = computeQuote(journey({ zoneCode: "mar_del_plata", airport: "MVD" }), cfg, { now: NOW });
     expect(r.kind).toBe("invalid");
     if (r.kind === "invalid") expect(r.errors.map((e) => e.field).sort()).toEqual(["airport", "zoneCode"]);
   });
