@@ -36,7 +36,7 @@ import { googleGeocoder, type Geocoder } from "../_shared/geo/google.ts";
 import { withKnownPlaces } from "../_shared/geo/known.ts";
 import { aeroDataBox, type FlightProvider } from "../_shared/flights/aerodatabox.ts";
 import { aviationStack } from "../_shared/flights/aviationstack.ts";
-import { cityByIata, localParts, simulatedStatus, tzOf } from "../_shared/flights/search.ts";
+import { cityByIata, demoPnr, localParts, simulatedStatus, tzOf } from "../_shared/flights/search.ts";
 import type { FlightDeps } from "../_shared/whatsapp/flightsChat.ts";
 import type { OperatorConfig } from "../_shared/domain/types.ts";
 import { callAction, fishAttrs, processOutbox, processWebhook, sendAndRecord, type CallRow, type ConversationRow, type ServiceDeps, type WaDb } from "../_shared/whatsapp/service.ts";
@@ -297,10 +297,20 @@ function waFlights(cfg: OperatorConfig, waId: string): FlightDeps {
       }
     },
     order: async (o) => {
-      const r = await rpc<{ pnr: string }>("wa_flight_order_demo", { p_operator: cfg.operatorId, p_wa_id: waId, p_order: {
-        name: o.name, passengers: o.passengers, from: o.from, to: o.to, flight: o.offer.number, airline: o.offer.airline,
-        departs: o.offer.departs, arrives: o.offer.arrives, totalMinor: o.totalMinor, currency: o.currency } });
-      return { pnr: r.pnr };
+      const order = { name: o.name, passengers: o.passengers, from: o.from, to: o.to, flight: o.offer.number, airline: o.offer.airline,
+        departs: o.offer.departs, arrives: o.offer.arrives, totalMinor: o.totalMinor, currency: o.currency };
+      try {
+        const r = await rpc<{ pnr: string }>("wa_flight_order_demo", { p_operator: cfg.operatorId, p_wa_id: waId, p_order: order });
+        return { pnr: r.pnr };
+      } catch {
+        // The flight_orders table isn't there (migration 050 not applied): keep the demo order in the audit log
+        // instead, so the team can still see it (action flight.order_demo).
+        const pnr = demoPnr(`${waId}-${o.offer.id}-${Date.now()}`);
+        const { error } = await db.from("audit_log").insert({ operator_id: cfg.operatorId, actor_kind: "passenger", action: "flight.order_demo",
+          entity: "flight_orders", detail: { ...order, waId, pnr, demo: true } });
+        if (error) log({ level: "warn", where: "wa-flight-order", error: error.message.slice(0, 200) });
+        return { pnr };
+      }
     },
   };
 }
