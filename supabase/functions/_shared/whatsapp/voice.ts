@@ -396,7 +396,13 @@ export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>)
           "The address is in another area: the price is for that area; tell the caller.") : undefined,
         vehicle: label(r.vehicleClass), pickup: when(r.journey.pickupAt, cfg.timezone, lang),
         pickupNote: r.journey.flight ? L(`El chofer espera ${r.journey.flight.bufferMinutes} minutos después del aterrizaje programado y sigue el vuelo.`,
-          `The driver meets you ${r.journey.flight.bufferMinutes} minutes after the scheduled landing and tracks the flight.`) : null,
+          `The driver meets you ${r.journey.flight.bufferMinutes} minutes after the scheduled landing and tracks the flight.`)
+          : r.journey.direction === "from_airport" ? (() => {
+            // No flight number: booked on the landing time the caller gave; the number can follow on WhatsApp.
+            const mins = pc.arrival_buffer_minutes[r.journey.airportIata] ?? 45;
+            return L(`Sin número de vuelo: el chofer espera ${mins} minutos después de la hora de aterrizaje que dijo. Decile que mande el número de vuelo por WhatsApp cuando lo tenga, así lo seguimos.`,
+              `No flight number: the driver meets them ${mins} minutes after the landing time they gave. Tell them to send the flight number on WhatsApp when they have it, so we can track it.`);
+          })() : null,
         otherVehicles: r.options.filter((o) => o.eligible && o.amountMinor !== null && o.code !== r.vehicleClass)
           .map((o) => ({ code: o.code, vehicle: label(o.code), price: formatMoney(o.amountMinor!, o.currency!, lang) })),
         validMinutes: pc.quote_expiry_minutes,

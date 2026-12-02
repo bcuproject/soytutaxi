@@ -166,7 +166,7 @@ function Dispatch({ session, onSignOut }: { session: StaffSession; onSignOut: ()
       const t = new Date(r.agreedPickupAt).getTime();
       if (r.state === "needs_driver" && t - now < H && t > now) out.push({ tone: "needs_driver", text: `${r.reference} sin chofer · búsqueda ${fmtTime(r.agreedPickupAt)}`, row: r });
       if (r.state === "held" && r.holdExpiresAt) out.push({ tone: "held", text: `${r.reference} hold vence ${fmtTime(r.holdExpiresAt)}`, row: r });
-      if (r.flightExceptionReason) out.push({ tone: "warn", text: `${r.reference} sin vuelo: ${r.flightExceptionReason}`, row: r });
+      if (r.flightExceptionReason) out.push({ tone: "warn", text: `${r.reference} sin vuelo: ${flightReasonLabel(r.flightExceptionReason)}`, row: r });
       if (r.state === "needs_driver" && r.autoDispatch) out.push({ tone: "warn", text: `${r.reference} oferta automática · ronda ${r.autoRounds}`, row: r });
     }
     return out;
@@ -322,6 +322,11 @@ function PassengerMessage({ r, onClose }: { r: DispatchRow; onClose: () => void 
 
 function Stat({ n, label, tone = "text-white" }: { n: number; label: string; tone?: string }) {
   return <span className="text-sm text-ink-400"><span className={cx("mr-1 text-lg font-semibold tabular-nums", tone)}>{n}</span>{label}</span>;
+}
+
+/** "flight_pending": the passenger had no flight number and booked on the landing time; anything else is a staff reason. */
+function flightReasonLabel(reason: string): string {
+  return reason === "flight_pending" ? "vuelo pendiente (el pasajero lo manda; reservado con la hora de aterrizaje)" : `Excepción: ${reason}`;
 }
 
 function FilterSelect({ label, value, onChange, options }: { label: string; value: string; onChange: (v: string) => void; options: [string, string][] }) {
@@ -484,7 +489,7 @@ function BookingsGrid({ rows, onSelect }: { rows: DispatchRow[]; onSelect: (r: D
                 {r.zoneName ?? (r.direction === "city" ? "Ciudad" : "")}
                 <span className="font-mono text-xs text-ink-300">{r.direction === "to_airport" ? ` → ${r.airport}` : ""}</span>
               </td>
-              <td className="px-3 py-2.5 font-mono text-xs">{r.flightDesignator ?? (r.flightExceptionReason ? <Badge tone="warn">excepción</Badge> : "—")}</td>
+              <td className="px-3 py-2.5 font-mono text-xs">{r.flightDesignator ?? (r.flightExceptionReason ? <Badge tone="warn">{r.flightExceptionReason === "flight_pending" ? "pendiente" : "excepción"}</Badge> : "—")}</td>
               <td className="px-3 py-2.5">{VC_ES[r.vehicleClass]} <span className="text-xs text-ink-400">· {r.passengers}p {r.largeBags}v {r.carryOn}m</span></td>
               <td className="px-3 py-2.5">{r.passengerName}</td>
               <td className="px-3 py-2.5">{r.driverName ?? <span className="text-ink-500">—</span>}</td>
@@ -624,7 +629,7 @@ function BookingDrawer({ row: r, drivers, board, onChanged, onClose }: { row: Di
           <div className={item}><dt className="text-ink-400">Desde</dt><dd>{r.pickupPlace.label} <a className="ml-1 text-xs text-cab-400" href={mapsUrl(r.pickupPlace.label)} target="_blank" rel="noreferrer">mapa</a>
             {(r.pickupPlace as { kind?: string }).kind !== "airport" && r.pickupPlace.originalText && r.pickupPlace.originalText !== r.pickupPlace.label && <div className="text-xs text-ink-400">Texto original: “{r.pickupPlace.originalText}”</div>}</dd></div>
           <div className={item}><dt className="text-ink-400">Hasta</dt><dd>{r.dropoffPlace.label} <a className="ml-1 text-xs text-cab-400" href={mapsUrl(r.dropoffPlace.label)} target="_blank" rel="noreferrer">mapa</a></dd></div>
-          <div className={item}><dt className="text-ink-400">{L.flight}</dt><dd><span className="font-mono">{r.flightDesignator ? `${r.flightDesignator} · llegada ${r.flightLocalArrivalDate}` : r.flightExceptionReason ? `Excepción: ${r.flightExceptionReason}` : "—"}</span>
+          <div className={item}><dt className="text-ink-400">{L.flight}</dt><dd><span className="font-mono">{r.flightDesignator ? `${r.flightDesignator} · llegada ${r.flightLocalArrivalDate}` : r.flightExceptionReason ? flightReasonLabel(r.flightExceptionReason) : "—"}</span>
             {r.flightDesignator && <FlightLine r={r} />}</dd></div>
           {["needs_driver", "held", "confirmed"].includes(r.state) && (
             <div className={item}><dt className="text-ink-400">{r.direction === "from_airport" ? "Llegada" : "Pasajero"}</dt><dd><StaffArrival bookingId={r.id} airport={r.direction === "from_airport"} key={r.id + r.version} /></dd></div>

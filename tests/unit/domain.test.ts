@@ -112,11 +112,14 @@ describe("computeQuote", () => {
     expect(r).toMatchObject({ kind: "invalid", errors: [{ field: "vehicleClass", code: "vehicle_not_eligible" }] });
   });
 
-  it("requires a flight for airport pickups (unless staff exception)", () => {
+  it("prices an arrival without a flight number from the landing time given (2 Dec: the system moves forward)", () => {
     const r = computeQuote(journey({ flightDesignator: null }), cfg, { now: NOW });
-    expect(r.kind).toBe("invalid");
-    const staff = computeQuote(journey({ flightDesignator: null }), cfg, { now: NOW, allowMissingFlight: true });
-    expect(staff.kind).toBe("priced");
+    expect(r.kind).toBe("priced");
+    if (r.kind === "priced") {
+      expect(r.journey.flight).toBeNull();
+      const withFlight = computeQuote(journey({}), cfg, { now: NOW });
+      expect(withFlight.kind === "priced" && withFlight.journey.pickupAt).toBe(r.journey.pickupAt);   // same wait after landing
+    }
   });
 
   it("normalises flight designators", () => {

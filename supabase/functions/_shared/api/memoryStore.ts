@@ -2,7 +2,7 @@
 // public.create_booking_from_quote (authoritative implementation lives in PostgreSQL).
 
 import { DEMO_BOOKINGS, DEMO_DRIVERS, DEMO_STAFF, DEMO_VEHICLES, demoOperatorConfig } from "../domain/fixtures.ts";
-import { computeQuote } from "../domain/quote.ts";
+import { computeQuote, FLIGHT_PENDING } from "../domain/quote.ts";
 import { addDaysLocal, addMinutes, utcToLocalDate } from "../domain/time.ts";
 import type {
   BookingState, CollectionState, ContactInput, Driver, MemberRole, NormalizedJourney, OperatorConfig, PaymentMode,
@@ -187,10 +187,15 @@ export class MemoryStore implements Store {
     if (new Date(q.journey.pickupAt) < addMinutes(now, pol.lead_time_minutes)) throw new ApiError(422, "pickup_too_soon", "Pickup is inside the minimum booking lead time.");
     if (!a.contact.name.trim()) throw new ApiError(422, "contact_name_required");
     if (!a.contact.phone && !a.contact.email) throw new ApiError(422, "contact_unreachable");
+    // Arrival without a flight number: booked as "flight pending" (the passenger sends it later); any other written
+    // reason is a staff exception (admin/dispatcher only). Same rule as create_booking_from_quote.
+    let flightReason: string | null = null;
     if (q.journey.direction === "from_airport" && !q.journey.flight) {
-      if (!a.flightExceptionReason) throw new ApiError(422, "flight_required");
-      const actor = [...this.actors.values()].find((x) => x.userId === a.actorId);
-      if (!actor || !actor.roles.some((r) => r === "admin" || r === "dispatcher")) throw new ApiError(403, "flight_exception_not_permitted");
+      flightReason = a.flightExceptionReason && a.flightExceptionReason !== FLIGHT_PENDING ? a.flightExceptionReason : FLIGHT_PENDING;
+      if (flightReason !== FLIGHT_PENDING) {
+        const actor = [...this.actors.values()].find((x) => x.userId === a.actorId);
+        if (!actor || !actor.roles.some((r) => r === "admin" || r === "dispatcher")) throw new ApiError(403, "flight_exception_not_permitted");
+      }
     }
 
     let reference: string;
@@ -204,7 +209,7 @@ export class MemoryStore implements Store {
       collectionState: a.paymentMode === "prepaid" ? "awaiting_payment" : "pending_collection",
       amountMinor: q.fare.totalMinor, currency: q.fare.currency, estDurationMin: q.fare.estDurationMin,
       state: "needs_driver", notes: a.notes, idempotencyKey: a.idempotencyKey, requestHash: a.requestHash,
-      statusTokenHash: a.statusTokenHash, flightExceptionReason: a.flightExceptionReason, version: 1,
+      statusTokenHash: a.statusTokenHash, flightExceptionReason: flightReason, version: 1,
       createdAt: now.toISOString(), cancelledReason: null,
     };
     this.bookings.set(b.id, b);

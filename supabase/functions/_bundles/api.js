@@ -233,8 +233,6 @@ function computeQuote(input, cfg, opts) {
   if (input.flightDesignator) {
     flight = normalizeFlight(input.flightDesignator);
     if (!FLIGHT_RE.test(flight)) errors.push({ field: "flightDesignator", code: "invalid_flight" });
-  } else if (input.direction === "from_airport" && !opts.allowMissingFlight) {
-    errors.push({ field: "flightDesignator", code: "required" });
   }
   let verified = false;
   const lat = input.place?.lat ?? null;

@@ -117,7 +117,7 @@ it("small talk isn't a question; a voice note with trip details is booking data 
   expect(r).toContain("elegí el día y la hora");                                // price card, then the day
 });
 
-it("no flight number yet: explained once, then a person finishes it; never 'not valid' (1/12 Nicolás chat)", async () => {
+it("no flight number yet: the booking carries on with the landing time, never 'not valid' (1/12 and 2/12 Nicolás)", async () => {
   const { noFlight } = await import("@shared/whatsapp/parse.ts");
   for (const t of ["No lo tengo", "no tengo el número", "No sé", "después te lo paso", "todavía no", "ni idea", "no", "I don't have it", "I'll send it later"])
     expect([t, noFlight(t)]).toEqual([t, true]);
@@ -135,21 +135,20 @@ it("no flight number yet: explained once, then a person finishes it; never 'not 
   };
   const first = await say("No lo tengo");
   expect(first.text).not.toContain("no parece válido");
-  expect(first.text).toContain("pasaje o en el mail de la aerolínea");
-  expect(conv.step).toBe("flight");
+  expect(first.text).toContain("Seguimos con la hora de aterrizaje que nos diste (16:00)");
   expect(first.staff).toBeFalsy();
-  // Found it after all: the booking carries on.
+  expect(conv.step).not.toBe("flight");                                    // not asked again
+  expect(conv.draft.flightPending).toBe(true);
+  // It goes all the way to the summary, which says the flight is to follow.
+  let guard = 0, text = first.text;
+  while (!text.includes("Resumen de tu reserva") && guard++ < 6) text = (await say(conv.step === "review" ? "sí" : "1")).text;
+  expect(text).toContain("*Vuelo:* pendiente");
+  // Found it after all: they can still send it, and it's used.
+  conv = { ...conv, step: "flight", draft: { ...conv.draft, flightPending: undefined } };
   const found = await say("Ar1303");
   expect(conv.draft.flight).toBe("AR1303");
   expect(found.text).not.toContain("no parece válido");
-  // Second "don't have it" on another try: a person takes over, the trip details stay for them.
-  conv = { ...conv, step: "flight", draft: { ...conv.draft, flight: undefined, noFlightOnce: true } };
-  const second = await say("no, no lo tengo");
-  expect(second.staff).toBe(true);
-  expect(conv.step).toBe("handoff");
-  expect(second.text).toContain("una persona del equipo");
-  expect(conv.draft.placeText).toBe("Hotel Familiar Gorriti");
   // A real mistyped number is still "not valid".
-  conv = { ...conv, step: "flight", draft: { ...conv.draft, noFlightOnce: undefined } };
+  conv = { ...conv, step: "flight", draft: { ...conv.draft, flight: undefined } };
   expect((await say("AR 131 514")).text).toContain("no parece válido");
 });
