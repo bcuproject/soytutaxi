@@ -7032,7 +7032,10 @@ async function routeToBot(deps2, operatorId, callId, waId, name, sdp, log2, rout
   if (route.mode !== "bot") return false;
   const room = `stt-call-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`;
   const phone = `+${waId.replace(/\D/g, "")}`;
+  let saved = false;
   try {
+    await deps2.db.callBotStarted(operatorId, callId, waId, name, room);
+    saved = true;
     await deps2.voiceBot.accept({ callId, sdp, room, callerPhone: phone, attributes: {
       bcu_assistant: VOICE_ASSISTANT,
       caller_phone: phone,
@@ -7043,10 +7046,11 @@ async function routeToBot(deps2, operatorId, callId, waId, name, sdp, log2, rout
       stt_voice: route.voiceId ?? "",
       ...fishAttrs(deps2)
     } });
-    await deps2.db.callBotStarted(operatorId, callId, waId, name, room);
     return true;
   } catch (e) {
     log2({ level: "error", where: "wa-voice-bot", call: callId, error: String(e?.message ?? e).slice(0, 300) });
+    if (saved) await deps2.db.callBotFallback?.(callId, sdp).catch(() => {
+    });
     return false;
   }
 }
@@ -7177,6 +7181,8 @@ var waDb = {
   callOverflowRelease: (id) => rpc("wa_call_overflow_release", { p_call_id: id }).then(() => {
   }),
   callBotStarted: (op, id, wa, name, room) => rpc("wa_call_bot_started", { p_operator: op, p_call_id: id, p_wa_id: wa, p_name: name, p_room: room }),
+  callBotFallback: (id, sdp) => rpc("wa_call_bot_fallback", { p_call_id: id, p_sdp: sdp }).then(() => {
+  }),
   async callByProvider(id) {
     const { data, error } = await db.from("wa_calls").select("*").eq("provider_call_id", id).maybeSingle();
     if (error) throw new Error(error.message);

@@ -59,6 +59,7 @@ const waDb: WaDb = {
   callOverflowClaim: (id, room) => rpc("wa_call_overflow_claim", { p_call_id: id, p_room: room }),
   callOverflowRelease: async (id) => { await rpc("wa_call_overflow_release", { p_call_id: id }); },
   callBotStarted: (op, id, wa, name, room) => rpc("wa_call_bot_started", { p_operator: op, p_call_id: id, p_wa_id: wa, p_name: name, p_room: room }),
+  callBotFallback: async (id, sdp) => { await rpc("wa_call_bot_fallback", { p_call_id: id, p_sdp: sdp }); },
   callByProvider: async (id) => {
     const r = (await q("select * from wa_calls where provider_call_id = $1", [id]))[0];
     return r ? { operatorId: r.operator_id, providerCallId: r.provider_call_id, phone: r.phone_e164, waId: r.wa_id, name: r.caller_name,
@@ -291,8 +292,14 @@ describe("WhatsApp calls through the webhook (database)", () => {
 describe("Voice bot (database)", () => {
   const accepted: any[] = [];
   const disconnected: string[] = [];
+  const savedAtAccept: unknown[] = [];
   const bot = {
-    async accept(a: any) { if (a.callerPhone === "+5491100009999") throw new Error("livekit down"); accepted.push(a); },
+    async accept(a: any) {
+      // What Sofía would find if she asked for her call right now.
+      savedAtAccept.push((await q("select status, handled_by from wa_calls where provider_call_id = $1", [a.callId]))[0] ?? null);
+      if (a.callerPhone === "+5491100009999") throw new Error("livekit down");
+      accepted.push(a);
+    },
     async disconnect(id: string) { disconnected.push(id); },
   };
   const vdeps = () => ({ ...deps, voiceBot: bot, voiceSecret: "voice-secret", voiceToolUrl: "https://x/functions/v1/whatsapp/voice-tool" });
@@ -332,9 +339,15 @@ describe("Voice bot (database)", () => {
       stt_api: "https://x/functions/v1/whatsapp/voice-tool" });
     expect(accepted[0].attributes.stt_token.length).toBeGreaterThan(20);
     expect((await q("select status, handled_by, offer_sdp from wa_calls where provider_call_id = 'wacid.V1'"))[0]).toEqual({ status: "active", handled_by: "bot", offer_sdp: null });
+    // Saved before LiveKit got it (2/12: Sofía asked first, found nothing, and the caller heard silence).
+    expect(savedAtAccept.at(-1)).toEqual({ status: "active", handled_by: "bot" });
+    expect((await tool("config")).status).toBe(200);
 
     await processWebhook(callHook([{ id: "wacid.V2", from: "5491100009999", event: "connect", session: { sdp_type: "offer", sdp: "v=0 c" } }]), vdeps());
-    expect((await q("select status, handled_by from wa_calls where provider_call_id = 'wacid.V2'"))[0]).toEqual({ status: "ringing", handled_by: "desk" });
+    // LiveKit down: back to the Central as a normal ringing call the staff can answer (with the caller's offer).
+    expect((await q("select status, handled_by, offer_sdp, bot_room from wa_calls where provider_call_id = 'wacid.V2'"))[0])
+      .toEqual({ status: "ringing", handled_by: "desk", offer_sdp: "v=0 c", bot_room: null });
+    expect((await q("select preview from wa_messages where provider_message_id = 'call:wacid.V2'"))[0].preview).toBe("📞 Llamada de WhatsApp");
   });
 
   it("Central first, Sofía back-up: no answer in time → Sofía; someone answered → stays with the Central; Central busy → Sofía at once", async () => {
