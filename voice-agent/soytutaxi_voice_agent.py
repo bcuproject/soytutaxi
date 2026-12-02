@@ -23,6 +23,11 @@ try:
 except Exception as _exc:  # noqa: BLE001
     fish_engine = None
     log.warning("soytutaxi fish module unavailable (%s)", type(_exc).__name__)
+try:
+    import soytutaxi_translate as translate    # the Central's "Traducir" switch after a hand-over; optional
+except Exception as _exc:  # noqa: BLE001
+    translate = None
+    log.warning("soytutaxi translate module unavailable (%s)", type(_exc).__name__)
 ASSISTANT = "soytutaxi"
 # Fish voice: per-operator choice from the Central (stt_voice), else server env, else Fish's default voice.
 DEFAULT_VOICE = os.environ.get("SOYTUTAXI_FISH_VOICE", "")
@@ -305,6 +310,9 @@ async def run_call(ctx, caller):
             await session.aclose()      # Sofía leaves the conversation; caller and agent stay in the room
         except Exception:  # noqa: BLE001
             pass
+        if translate is not None:       # interpret while the desk's "Traducir" switch is on, until someone leaves
+            await translate.stay_with_desk(ctx.room, caller.identity, desk["identity"], http, voice, done,
+                                           api=getattr(ctx, "api", None))
 
     async with aiohttp.ClientSession() as http:
         tools = Tools(http, attrs)

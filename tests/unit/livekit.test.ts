@@ -27,5 +27,15 @@ describe("LiveKit radio token", () => {
     const t = await mintLiveKitToken({ apiKey: "k", apiSecret: "s", identity: "x", name: "x", room: RADIO_ROOM, canPublish: false });
     const payload = JSON.parse(Buffer.from(t.split(".")[1], "base64url").toString());
     expect(payload.video).toMatchObject({ canPublish: false, canPublishSources: [] });
+    expect(payload.video.canUpdateOwnMetadata).toBeUndefined();
+  });
+
+  it("desk token carries the Traducir switch and may flip it during the call", async () => {
+    const t = await mintLiveKitToken({ apiKey: "k", apiSecret: "s", identity: "desk-u1", name: "Central", room: "stt-call-x",
+      canPublish: true, attributes: { stt_translate: "on" }, canUpdateOwnMetadata: true });
+    const payload = JSON.parse(Buffer.from(t.split(".")[1], "base64url").toString());
+    expect(payload.attributes).toEqual({ stt_translate: "on" });
+    expect(payload.video.canUpdateOwnMetadata).toBe(true);
+    expect(payload.video.canPublishData).toBe(false);
   });
 });

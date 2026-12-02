@@ -51,7 +51,7 @@ export interface VoiceBot {
   accept(a: { callId: string; sdp: string; room: string; callerPhone: string; attributes: Record<string, string> }): Promise<void>;
   disconnect(callId: string): Promise<void>;
   /** Ring a WhatsApp user from the business number into an existing room (business-initiated call). Returns Meta's call id. */
-  dial?(a: { room: string; to: string; identity: string; name: string; ringSeconds: number }): Promise<string | null>;
+  dial?(a: { room: string; to: string; identity: string; name: string; ringSeconds: number; attributes?: Record<string, string> }): Promise<string | null>;
   /** The person picked up: hand Meta's WebRTC answer to LiveKit. */
   connect?(callId: string, sdp: string): Promise<void>;
 }
@@ -90,7 +90,7 @@ export function liveKitVoiceBot(cfg: { url: string; apiKey: string; apiSecret: s
       const r = await call("DialWhatsAppCall", {
         whatsapp_phone_number_id: cfg.phoneNumberId, whatsapp_to_phone_number: a.to.replace(/\D/g, ""), whatsapp_api_key: cfg.waToken,
         whatsapp_cloud_api_version: "23.0", room_name: a.room, participant_identity: a.identity, participant_name: a.name,
-        ringing_timeout: `${a.ringSeconds}s`,
+        ringing_timeout: `${a.ringSeconds}s`, ...(a.attributes ? { participant_attributes: a.attributes } : {}),
       });
       return r?.whatsapp_call_id ?? r?.whatsappCallId ?? null;
     },

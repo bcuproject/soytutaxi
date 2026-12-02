@@ -167,6 +167,9 @@ const waDb: WaDb = {
 // Transfers ring the on-call person's WhatsApp (setting "transfer.whatsapp" = their number; "off" or absent = only
 // the Central screen). Business-initiated calls need the person's permission: if Meta refuses for that reason, they
 // get WhatsApp's "allow calls" request (Meta allows 1 a day), and the caller gets Sofía's "nobody could answer".
+// "transfer.translate" (language "on"): calls put through to that WhatsApp are interpreted English ↔ Spanish.
+function transferTranslateOn(): boolean { return RT.templates["transfer.translate"]?.language === "on"; }
+
 async function ringStaff(call: VoiceCall): Promise<{ ok: boolean; reason?: string }> {
   const to = (RT.templates["transfer.whatsapp"]?.name ?? "").replace(/\D/g, "");
   if (!to || RT.templates["transfer.whatsapp"]?.language === "off") return { ok: false, reason: "not_set" };
@@ -176,7 +179,9 @@ async function ringStaff(call: VoiceCall): Promise<{ ok: boolean; reason?: strin
     : null;
   if (!bot?.dial) return { ok: false, reason: "voice_not_configured" };
   try {
-    const id = await bot.dial({ room: call.botRoom, to, identity: `desk-wa-${to}`, name: "Central", ringSeconds: 40 });
+    // stt_translate: the Central's "Traducir las llamadas que me pasan al WhatsApp" (Sofía stays as the interpreter).
+    const id = await bot.dial({ room: call.botRoom, to, identity: `desk-wa-${to}`, name: "Central", ringSeconds: 40,
+      attributes: { stt_translate: transferTranslateOn() ? "on" : "off" } });
     log({ level: "info", where: "transfer", rang: to.slice(-4), staffCall: id });
     return { ok: true };
   } catch (e) {
@@ -454,6 +459,14 @@ Deno.serve(async (req) => {
       log({ level: "info", setup: "driver_line", phone, by: userId ? "admin" : "server" });
       return json(200, { ok: true, driverLine: { phoneNumberId: phone, wabaId: waba, number: info.data?.display_phone_number ?? null, webhook: info.data?.webhook_configuration ?? null } });
     }
+    // Calls put through to the on-call WhatsApp: interpreted English ↔ Spanish, or not.
+    if (action === "transfer_translate") {
+      const on = body?.args?.on === true;
+      await rpc("wa_runtime_set", { p_phone: null, p_waba: null, p_templates: { "transfer.translate": { name: "whatsapp", language: on ? "on" : "off" } }, p_user: userId });
+      await refreshRuntime(true);
+      log({ level: "info", setup: action, on, by: userId ? "admin" : "server" });
+      return json(200, { ok: true, transferTranslate: on });
+    }
     // Sofía on Fish: create/refresh the agent (voice copied from BCU's BA agent), or switch it off/on.
     if (action === "fish_agent" || action === "fish_engine") {
       const cur = RT.templates["fish.agent"];
@@ -499,6 +512,8 @@ Deno.serve(async (req) => {
       liveKit: !!(sec("LIVEKIT_URL") && sec("LIVEKIT_API_KEY") && sec("LIVEKIT_API_SECRET")), ai: !!sec("AI_API_KEY"),
       fish: !!sec("FISH_AUDIO_API_KEY"), google: !!sec("GOOGLE_MAPS_API_KEY"), flights: !!(sec("AVIATIONSTACK_API_KEY") || sec("FLIGHTS_API_KEY")) },
       fish: RT.templates["fish.agent"] ? { agentId: RT.templates["fish.agent"].name, on: RT.templates["fish.agent"].language === "fish" } : null,
+      transferTranslate: transferTranslateOn(),
+      onCallWhatsApp: !!(RT.templates["transfer.whatsapp"]?.name && RT.templates["transfer.whatsapp"]?.language !== "off"),
       connected: { phoneNumberId: RT.phoneId || null, wabaId: RT.wabaId || null, templates: Object.keys(RT.templates).length } });
   }
 
@@ -514,8 +529,11 @@ Deno.serve(async (req) => {
     if (!(await staffOf(user.id, row.operator_id))) return json(403, { error: { code: "forbidden" } });
     const c = await waDb.callTransferClaim!(String(body.callId), user.id);
     if (!c || !c.bot_room) return json(409, { error: { code: "transfer_taken" } });
+    // stt_translate: the "Traducir" switch (voice-agent/soytutaxi_translate.py interprets English ↔ Spanish while it's
+    // "on"); the desk can flip it during the call, so it may update its own attributes.
     const token = await mintLiveKitToken({ apiKey: lk.apiKey, apiSecret: lk.apiSecret, identity: `desk-${user.id}`,
-      name: `Central (${user.email?.split("@")[0] ?? "staff"})`, room: c.bot_room, canPublish: true, ttlSeconds: 3600, metadata: { kind: "desk" } });
+      name: `Central (${user.email?.split("@")[0] ?? "staff"})`, room: c.bot_room, canPublish: true, ttlSeconds: 3600, metadata: { kind: "desk" },
+      attributes: { stt_translate: body?.translate === true ? "on" : "off" }, canUpdateOwnMetadata: true });
     return json(200, { url: lk.url, token, room: c.bot_room });
   }
 

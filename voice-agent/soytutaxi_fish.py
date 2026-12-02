@@ -18,6 +18,11 @@ import time
 import aiohttp
 
 log = logging.getLogger("bcu-livekit.soytutaxi.fish")
+try:
+    import soytutaxi_translate as translate   # optional: without it, a handed-over call is just the two people
+except Exception as _exc:  # noqa: BLE001
+    translate = None
+    log.warning("soytutaxi translate module unavailable (%s)", type(_exc).__name__)
 FISH_API = "https://api.fish.audio"
 OUT_RATE, MIC_RATE = 48000, 16000
 HEADROOM = 0.5          # same -6 dB peak protection as BA
@@ -297,6 +302,20 @@ async def run_call(ctx, caller, http: aiohttp.ClientSession, tools, prompt: str,
         log.info("soytutaxi fish call finished after %.0f s (%s; to caller %s frames, from caller %s frames, underruns %s)",
                  time.monotonic() - started, stats["why"] or "error", stats["to_caller"], stats["from_caller"], player.underruns)
 
+    # After a hand-over the person at the Central and the caller keep talking in this room until either leaves.
+    # The Central's "Traducir" switch: an interpreter between the caller (Spanish) and the desk (English). It starts
+    # straight away (the transcript below is saved meanwhile), so the person isn't left waiting for it.
+    stay = None
+    if handed.is_set():
+        log.info("soytutaxi fish call handed to the Central")
+        gone = asyncio.Event()
+        room.on("participant_disconnected", lambda p: p.identity in (caller.identity, desk["identity"]) and gone.set())
+        if caller.identity in room.remote_participants and desk["identity"] in room.remote_participants:
+            stay = asyncio.ensure_future(
+                translate.stay_with_desk(room, caller.identity, desk["identity"], http, attrs.get("stt_voice", ""), gone,
+                                         api=getattr(ctx, "api", None))
+                if translate is not None else gone.wait())
+
     # The transcript goes to SoyTuTaxi as the caller's memory for the next contact.
     try:
         async with http.get(f"{FISH_API}/v1/agent/sessions/{session_id}", headers=auth,
@@ -307,10 +326,5 @@ async def run_call(ctx, caller, http: aiohttp.ClientSession, tools, prompt: str,
     except Exception as exc:  # noqa: BLE001
         log.warning("soytutaxi fish transcript not saved (%s)", type(exc).__name__)
 
-    # After a hand-over the person at the Central and the caller keep talking in this room: wait for either to leave.
-    if handed.is_set():
-        log.info("soytutaxi fish call handed to the Central")
-        gone = asyncio.Event()
-        room.on("participant_disconnected", lambda p: p.identity in (caller.identity, desk["identity"]) and gone.set())
-        if caller.identity in room.remote_participants and desk["identity"] in room.remote_participants:
-            await gone.wait()
+    if stay is not None:
+        await stay
