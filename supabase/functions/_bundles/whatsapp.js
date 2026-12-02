@@ -2527,8 +2527,13 @@ _${note}_` : "."}
 
 Una persona del equipo te escribe por ac\xE1 para terminarlo. Si falt\xF3 alg\xFAn dato (por ejemplo el n\xFAmero de vuelo), mandalo en este chat.`;
 }
+var CLOSING = /\b(chau|chao|adi[oó]s|hasta luego|buen[ao]s? (d[ií]as?|tardes?|noches?)|buen d[ií]a|que tengas|que est[eé]s|gracias por llamar|bye|goodbye|have a (good|nice|great)|thanks for calling|take care)\b/i;
+var PROMISED = /\b(te (lo )?anot(o|amos|é)|lo anoto|ya (lo )?anot|qued[oó] registrad|te (contacta|contactan|escrib(e|en|imos))|nuestro equipo te|we'?ll (message|contact|text|write)|a team member will (message|contact|write)|i'?ve noted)\b/i;
+var endedWithGoodbye = (transcript) => transcript.split("\n").map((l) => l.trim()).filter(Boolean).slice(-2).some((l) => CLOSING.test(l));
+var sofiaPromisedContact = (transcript) => transcript.split("\n").some((l) => /^Sof[ií]a:/.test(l.trim()) && PROMISED.test(l));
 function hangUpFollowUp(call, transcript, lang) {
   if (call.bookingId || call.wantsCallback || call.transferRequested) return null;
+  if (endedWithGoodbye(transcript)) return null;
   const lines = transcript.split("\n").map((l) => l.trim()).filter(Boolean);
   const caller = lines.filter((l) => /^(Cliente|Caller):/i.test(l));
   if (caller.length < 3 || !TRIP_TALK.test(lines.join(" "))) return null;
@@ -2619,6 +2624,11 @@ async function voiceTool(deps2, input) {
       const said = transcript.split("\n").filter((l) => /^Cliente:/.test(l)).join(" ");
       const english = (said.match(/\b(the|please|thanks|thank you|want|need|from|to the|I'm|my)\b/gi) ?? []).length > (said.match(/\b(quiero|por favor|gracias|desde|para|necesito|el|la|mi)\b/gi) ?? []).length;
       const lc = lang === "en" || english ? "en" : "es-AR";
+      if (!call.bookingId && !call.wantsCallback && !call.transferRequested && sofiaPromisedContact(transcript)) {
+        const said2 = transcript.split("\n").map((l) => l.trim()).filter((l) => /^Cliente:/.test(l)).map((l) => l.replace(/^Cliente:\s*/, "")).join(" \xB7 ");
+        await deps2.note(callId, `Sof\xEDa le dijo que el equipo le escribe (sin nota). El cliente dijo: ${said2.slice(-380)}`.slice(0, 500), true);
+        call.wantsCallback = true;
+      }
       const text = deps2.followUp ? hangUpFollowUp(call, transcript, lc) ?? callbackFollowUp(call, lc) : null;
       const followUp = text ? await deps2.followUp(call, text).catch(() => "not_sent") : null;
       return { status: 200, body: { ok: true, ...followUp ? { followUp } : {} } };
@@ -3016,6 +3026,10 @@ Status: ${url}` : ""}`
       const r = await deps2.transfer(callId, reason);
       if (r.ok && deps2.ringStaff) await deps2.ringStaff(call, reason).catch(() => ({ ok: false }));
       return { status: 200, body: r.ok ? { ok: true, waitSeconds: 45, say: L("Dec\xED que lo pas\xE1s con una persona del equipo y que aguarde un momento en l\xEDnea.", "Say you're putting them through to a team member and to hold on a moment.") } : { ok: false, say: L("No se pudo transferir; ofrec\xE9 que lo llamen por WhatsApp.", "The transfer failed; offer a WhatsApp callback.") } };
+    }
+    case "transfer_answered": {
+      await deps2.transferAnswered?.(callId, str(args.by, 80));
+      return { status: 200, body: { ok: true } };
     }
     case "transfer_failed": {
       await deps2.transferFailed?.(callId);
@@ -7160,6 +7174,7 @@ var waDb = {
   callTranscript: (id, t) => rpc("wa_call_transcript", { p_call_id: id, p_transcript: t }),
   callTransferRequest: (id, reason) => rpc("wa_call_transfer_request", { p_call_id: id, p_reason: reason }),
   callTransferFailed: (id) => rpc("wa_call_transfer_failed", { p_call_id: id }),
+  callTransferAnswered: (id, by) => rpc("wa_call_transfer_answered", { p_call_id: id, p_by: by }),
   async callTransferClaim(id, user) {
     const r = await rpc("wa_call_transfer_claim", { p_call: id, p_user: user });
     return r?.id ? r : null;
@@ -7453,6 +7468,8 @@ Deno.serve(async (req) => {
       transfer: (id, reason) => waDb.callTransferRequest(id, reason),
       ringStaff: (call) => ringStaff(call),
       transferFailed: (id) => waDb.callTransferFailed(id),
+      transferAnswered: (id, by) => waDb.callTransferAnswered(id, by).then(() => {
+      }),
       customerContext: (phone) => waDb.customerContext(cfg.operatorId, phone),
       saveTranscript: (id, t) => waDb.callTranscript(id, t),
       async linkBooking(id, bookingId) {

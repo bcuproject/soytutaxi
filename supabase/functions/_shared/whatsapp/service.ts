@@ -72,6 +72,7 @@ export interface WaDb {
   customerContext?(operatorId: string, phone: string): Promise<CustomerContext | null>;
   callTranscript?(providerCallId: string, transcript: string): Promise<void>;
   callTransferFailed?(providerCallId: string): Promise<void>;
+  callTransferAnswered?(providerCallId: string, by: string): Promise<unknown>;
   callTransferClaim?(callId: string, userId: string): Promise<{ id: string; operator_id: string; bot_room: string | null; provider_call_id: string } | null>;
   /** Find (or create, without opening the 24 h window) the conversation for an outbound notification. */
   openConversationForNotify(operatorId: string, waId: string): Promise<string | null>;
