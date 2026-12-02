@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TOOLS, agentConfig, bodyTemplate, fishArgs, setupFishAgent, toolPayload } from "@shared/whatsapp/fishAgent.ts";
+import { AGENT_REVISION, TOOLS, agentConfig, bodyTemplate, fishArgs, setupFishAgent, toolPayload } from "@shared/whatsapp/fishAgent.ts";
 
 /** What Fish does: replace {{name}} with the value (escaped inside JSON strings), empty when missing. */
 const render = (tpl: string, vars: Record<string, string>) =>
@@ -61,6 +61,23 @@ describe("Sofía on a Fish agent", () => {
     expect(r2.created).toBe(false);
     expect(calls.filter((c) => c.startsWith("POST /v1/agent/tools") || c === "POST /v1/agent/agents")).toEqual([]);
     expect(calls).toContain("PATCH /v1/agent/agents/agentsoytutaxi0001/config");
+    expect(r2).toMatchObject({ revision: AGENT_REVISION, toolsUpdated: TOOLS.length, toolsFailed: [] });
+  });
+
+  it("reports a tool that Fish refused to update instead of hiding it (2 Dec)", async () => {
+    const tools = TOOLS.map((t, i) => ({ id: `tool${i}`, name: t.name }));
+    const fetchImpl = (async (u: string, init: RequestInit) => {
+      const path = String(u).replace("https://api.fish.audio", ""), m = init.method!;
+      const ok = (d: unknown) => new Response(JSON.stringify(d), { status: 200 });
+      if (m === "GET" && path.startsWith("/v1/agent/tools")) return ok({ items: tools });
+      if (m === "PATCH" && path === "/v1/agent/tools/tool1") return new Response("{}", { status: 500 });
+      if (path.endsWith("/publish")) return ok({ version_number: 3 });
+      return ok({ voice: { voice_id: "clara" } });
+    }) as unknown as typeof fetch;
+    const r = await setupFishAgent({ key: "K", toolUrl: "https://x/fish-tool", existingAgentId: "agentsoytutaxi0001", fetchImpl });
+    expect(r.toolsFailed).toEqual([TOOLS[1].name]);
+    expect(r.toolsUpdated).toBe(TOOLS.length - 1);
+    expect(r.version).toBe(3);
   });
 });
 

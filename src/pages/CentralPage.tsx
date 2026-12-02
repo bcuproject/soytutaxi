@@ -305,9 +305,28 @@ function StaffAlerts() {
   );
 }
 
+type FishState = { agentId: string; on: boolean; revision?: number | null; revisionAt?: string | null; latestRevision?: number; latestNote?: string };
+
+/** Which revision of Sofía's agent is published, and whether the code has a newer one ("Actualizar agente"). */
+function AgentRevision({ fish }: { fish: FishState }) {
+  const latest = fish.latestRevision ?? null;
+  if (latest == null) return null;
+  const at = fish.revisionAt ? new Intl.DateTimeFormat("es-AR", { timeZone: "America/Argentina/Buenos_Aires", day: "numeric",
+    month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(fish.revisionAt)) : null;
+  const upToDate = fish.revision != null && fish.revision >= latest;
+  return (
+    <span data-testid="agent-revision" className={cx("rounded-md border px-2 py-0.5 text-[11px]",
+      upToDate ? "border-emerald-700 text-emerald-300" : "border-amber-700 text-amber-300")}>
+      {upToDate ? `Revisión ${fish.revision} · al día${at ? ` (${at})` : ""}`
+        : fish.revision != null ? `Revisión ${fish.revision} · hay una nueva (${latest}: ${fish.latestNote ?? ""}) — tocá Actualizar agente`
+        : `Revisión sin confirmar · la última es la ${latest} (${fish.latestNote ?? ""}) — tocá Actualizar agente`}
+    </span>
+  );
+}
+
 /** Sofía's voice: the Fish agent with Clara's voice (copied from the BA agent), or the previous LiveKit Sofía. */
 function SofiaEngine() {
-  const [st, setSt] = useState<{ fish: { agentId: string; on: boolean } | null; key: boolean; translate: boolean; onCall: boolean } | null>(null);
+  const [st, setSt] = useState<{ fish: FishState | null; key: boolean; translate: boolean; onCall: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   useEffect(() => {
@@ -321,9 +340,13 @@ function SofiaEngine() {
     try {
       const r = await backend.waSetup(action, args);
       setSt((s) => ({ key: s?.key ?? true, fish: r.fish ?? s?.fish ?? null, translate: s?.translate ?? false, onCall: s?.onCall ?? false }));
-      setMsg({ ok: true, text: action === "fish_agent"
-        ? `Listo: agente de Sofía con la voz ${r.voice?.voice_id ?? "del agente BA"} (versión ${r.version ?? "—"}).`
-        : r.fish?.on ? "Sofía atiende con la voz Clara." : "Sofía volvió a la voz anterior." });
+      const failed: string[] = r.toolsFailed ?? [];
+      setMsg(action === "fish_agent"
+        ? failed.length
+          ? { ok: false, text: `Ojo: no se actualizaron ${failed.length} herramienta(s) (${failed.join(", ")}). Tocá Actualizar agente de nuevo.` }
+          : { ok: true, text: `Listo: agente actualizado a la revisión ${r.revision ?? "—"} (${r.revisionNote ?? ""}) · `
+              + `${r.toolsUpdated ?? r.tools}/${r.tools} herramientas · versión Fish ${r.version ?? "—"}.` }
+        : { ok: true, text: r.fish?.on ? "Sofía atiende con la voz Clara." : "Sofía volvió a la voz anterior." });
     } catch (e) {
       setMsg({ ok: false, text: FISH_ERR[(e as CommandError).code ?? ""] ?? (e as Error).message });
     } finally { setBusy(false); }
@@ -342,6 +365,7 @@ function SofiaEngine() {
       <Button variant="outline" className="py-1 text-xs" disabled={busy || !st.key} onClick={() => run("fish_agent")}
         title={st.key ? "" : "Falta FISH_AUDIO_API_KEY"}>{busy ? "Creando…" : st.fish ? "Actualizar agente" : "Usar la voz Clara (crear agente)"}</Button>
       {!st.key && <span className="text-[11px] text-amber-300">Falta FISH_AUDIO_API_KEY</span>}
+      {st.fish && <AgentRevision fish={st.fish} />}
       {msg && <span className={cx("text-xs", msg.ok ? "text-emerald-300" : "text-red-300")}>{msg.text}</span>}
       <div className="flex w-full flex-wrap items-center gap-2" data-testid="transfer-translate">
         <button type="button" role="switch" aria-checked={st.translate} disabled={busy} onClick={() => translateTransfers(!st.translate)}

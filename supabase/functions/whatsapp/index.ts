@@ -26,7 +26,7 @@ import { makeAssistant, makeExtractor } from "../_shared/whatsapp/ai.ts";
 import { graphCalls, graphSender, parseWebhook, verifySignature, type Outbound } from "../_shared/whatsapp/meta.ts";
 import type { NotificationContext, TemplateMap } from "../_shared/whatsapp/notify.ts";
 import { liveKitVoiceBot, voiceTool, type VoiceCall } from "../_shared/whatsapp/voice.ts";
-import { fishArgs, setupFishAgent } from "../_shared/whatsapp/fishAgent.ts";
+import { AGENT_REVISION, AGENT_REVISION_NOTE, fishArgs, setupFishAgent } from "../_shared/whatsapp/fishAgent.ts";
 import { mintLiveKitToken } from "../_shared/domain/livekit.ts";
 import { graph, runSetup, type SetupAction } from "../_shared/whatsapp/setup.ts";
 import { sha256Hex } from "../_shared/domain/crypto.ts";
@@ -482,6 +482,8 @@ Deno.serve(async (req) => {
           const r = await setupFishAgent({ key, toolUrl: `${SUPABASE_URL.replace(/\/$/, "")}/functions/v1/whatsapp/fish-tool`, existingAgentId: agentId });
           agentId = r.agentId; on = true;
           result = { agentId: r.agentId, tools: r.toolIds.length, version: r.version, created: r.created,
+            revision: r.revision, revisionNote: r.revisionNote, toolsUpdated: r.toolsUpdated, toolsFailed: r.toolsFailed,
+            updatedAt: new Date().toISOString(),
             voice: { voice_id: r.voice?.voice_id ?? null, engine: r.voice?.engine ?? null, speaking_language: r.voice?.speaking_language ?? null } };
         } catch (e) {
           const err = e as Error & { status?: number; path?: string; data?: unknown };
@@ -492,10 +494,15 @@ Deno.serve(async (req) => {
         if (!agentId) return json(409, { error: { code: "fish_agent_missing" } });
         on = body?.args?.on !== false;
       }
-      await rpc("wa_runtime_set", { p_phone: null, p_waba: null, p_templates: { "fish.agent": { name: agentId, language: on ? "fish" : "fish-off" } }, p_user: userId });
+      // fish.revision: the agent revision last published and when (the Central shows it; failed tools keep it unconfirmed).
+      const rev = action === "fish_agent" && result && !(result.toolsFailed as string[]).length
+        ? { "fish.revision": { name: String(result.revision), language: String(result.updatedAt) } } : {};
+      await rpc("wa_runtime_set", { p_phone: null, p_waba: null, p_templates: { "fish.agent": { name: agentId, language: on ? "fish" : "fish-off" }, ...rev }, p_user: userId });
       await refreshRuntime(true);
       log({ level: "info", setup: action, on, by: userId ? "admin" : "server" });
-      return json(200, { ok: true, fish: { agentId, on }, ...result });
+      const fr = RT.templates["fish.revision"];
+      return json(200, { ok: true, fish: { agentId, on, revision: Number(fr?.name) || null, revisionAt: fr?.language ?? null,
+        latestRevision: AGENT_REVISION, latestNote: AGENT_REVISION_NOTE }, ...result });
     }
     // No verify token yet? The server makes one (Vault); it's sent to Meta by the webhook step, never shown.
     if (action === "webhook" && !sec("WHATSAPP_VERIFY_TOKEN")) {
@@ -515,7 +522,9 @@ Deno.serve(async (req) => {
     return json(r.status, { ...r.body, secrets: { accessToken: !!sec("WHATSAPP_ACCESS_TOKEN"), appSecret: !!sec("WHATSAPP_APP_SECRET"), verifyToken: !!sec("WHATSAPP_VERIFY_TOKEN"),
       liveKit: !!(sec("LIVEKIT_URL") && sec("LIVEKIT_API_KEY") && sec("LIVEKIT_API_SECRET")), ai: !!sec("AI_API_KEY"),
       fish: !!sec("FISH_AUDIO_API_KEY"), google: !!sec("GOOGLE_MAPS_API_KEY"), flights: !!(sec("AVIATIONSTACK_API_KEY") || sec("FLIGHTS_API_KEY")) },
-      fish: RT.templates["fish.agent"] ? { agentId: RT.templates["fish.agent"].name, on: RT.templates["fish.agent"].language === "fish" } : null,
+      fish: RT.templates["fish.agent"] ? { agentId: RT.templates["fish.agent"].name, on: RT.templates["fish.agent"].language === "fish",
+        revision: Number(RT.templates["fish.revision"]?.name) || null, revisionAt: RT.templates["fish.revision"]?.language ?? null,
+        latestRevision: AGENT_REVISION, latestNote: AGENT_REVISION_NOTE } : null,
       transferTranslate: transferTranslateOn(),
       onCallWhatsApp: !!(RT.templates["transfer.whatsapp"]?.name && RT.templates["transfer.whatsapp"]?.language !== "off"),
       connected: { phoneNumberId: RT.phoneId || null, wabaId: RT.wabaId || null, templates: Object.keys(RT.templates).length } });
