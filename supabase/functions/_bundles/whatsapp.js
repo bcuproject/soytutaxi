@@ -1798,7 +1798,8 @@ function parseCount(text, kind) {
   const words = { un: 1, una: 1, uno: 1, one: 1, dos: 2, two: 2, tres: 3, three: 3, cuatro: 4, four: 4, cinco: 5, five: 5, seis: 6, six: 6, siete: 7, seven: 7, ocho: 8, eight: 8, nueve: 9, nine: 9, diez: 10, ten: 10 };
   const num = "(\\d{1,2}|" + Object.keys(words).join("|") + ")";
   const nouns = kind === "passengers" ? "(?:pasajeros?|personas?|people|persons?|pax|adults?|adultos?|passengers?)" : kind === "large" ? "(?:valijas?|maletas?|suitcases?|bags?|luggage|equipajes? grandes?)" : "(?:(?:equipajes? |bolsos? )?de mano|carry[- ]?ons?|hand luggage|mochilas?|backpacks?)";
-  let m = new RegExp(`\\b${num}\\s+${nouns}\\b`).exec(t);
+  const adj = kind === "large" ? "(?:(?:large|big|checked|grandes?)\\s+)?" : "";
+  let m = new RegExp(`\\b${num}\\s+${adj}${nouns}\\b`).exec(t);
   if (!m && kind === "passengers") m = new RegExp(`\\b(?:somos|seremos|vamos|viajamos|we are|we're|were|party of|group of)\\s+${num}\\b`).exec(t);
   if (!m && kind === "passengers" && /\b(?:(?:voy|viajo|vengo|estoy|ando|llego|salgo) (?:solo|sola)|solo yo|sola yo|soy (?:uno|una) sol[oa]|just me|only me|travell?ing alone|i'?m alone|on my own)\b/.test(t)) return 1;
   if (!m) return null;
@@ -1822,6 +1823,7 @@ var noFlight = (text) => {
   const p = strip(text).replace(/[!.?¿¡,]/g, " ").replace(/\s+/g, " ").trim();
   return /^(no|nop|nope|no se|ni idea|todavia no|aun no|no todavia|idk|dunno)$/.test(p) || /\b(no (lo |la )?tengo|no tengo (el |la )?(numero|nro|vuelo|pasaje|dato)|no (lo |me )?(se|acuerdo|recuerdo|encuentro)|no lo sabemos|no sabemos|(te |se )?(lo |la )?(paso|mando|envio|confirmo) (despues|mas tarde|luego)|despues (te )?(lo )?(paso|mando|envio)|mas tarde|no (lo )?tengo a mano|todavia no (lo )?(tengo|se)|aun no (lo )?(tengo|se)|(do ?n.?t|do not) (have|know|remember)|not sure|no idea|(i.?ll|will) (send|give|tell)( it| you)?( it)? later|later)\b/.test(p);
 };
+var saysNoFlightNumber = (text) => /\b(no (tengo|se|sabemos|tenemos|me acuerdo (del?|el))( (el|un|mi))? (numero|nro|n) de vuelo|no tengo (el )?vuelo|sin (el )?(numero|nro) de vuelo|todavia no (tengo|se) (el )?(numero|nro) de vuelo|(do ?n.?t|do not) (have|know) (the|my|our) flight( number)?|no flight number|without (a|the) flight number)\b/.test(strip(text).replace(/[!.?¿¡,°º]/g, " ").replace(/\s+/g, " "));
 var wantsMenu = (text) => /^(menu|menú|hola|hi|hello|hey|buenas|buen dia|buenos dias|buenas tardes|buenas noches|inicio|start|empezar)[!. ]*$/.test(strip(text));
 var wantsCancel = (text) => /^(cancelar|cancel|salir|exit|reset|empezar de nuevo|start over)[!. ]*$/.test(strip(text));
 var wantsBooking = (text) => {
@@ -4908,6 +4910,7 @@ var Turn = class {
     }
     const stepBefore = this.step;
     const captured = this.applyStepText(extracted);
+    if (!this.id && !extracted.flight && !this.draft.flight && saysNoFlightNumber(this.text)) this.draft.flightPending = true;
     if (stepBefore === "name" && captured) return this.confirm();
     if (stepBefore === "payment") {
       if (!captured && !YES.test(plain)) this.textOut(this.t("payHint"));
