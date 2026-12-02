@@ -119,6 +119,7 @@ const waDb: WaDb = {
   callTranscript: (id, t) => rpc("wa_call_transcript", { p_call_id: id, p_transcript: t }),
   callTransferRequest: (id, reason) => rpc("wa_call_transfer_request", { p_call_id: id, p_reason: reason }),
   callTransferFailed: (id) => rpc("wa_call_transfer_failed", { p_call_id: id }),
+  callTransferAnswered: (id, by) => rpc("wa_call_transfer_answered", { p_call_id: id, p_by: by }),
   async callTransferClaim(id, user) {
     const r = await rpc<{ id: string | null; operator_id: string; bot_room: string | null; provider_call_id: string }>("wa_call_transfer_claim", { p_call: id, p_user: user });
     return r?.id ? r as { id: string; operator_id: string; bot_room: string | null; provider_call_id: string } : null;
@@ -367,6 +368,7 @@ Deno.serve(async (req) => {
       transfer: (id, reason) => waDb.callTransferRequest!(id, reason),
       ringStaff: (call) => ringStaff(call),
       transferFailed: (id) => waDb.callTransferFailed!(id),
+      transferAnswered: (id, by) => waDb.callTransferAnswered!(id, by).then(() => {}),
       customerContext: (phone) => waDb.customerContext!(cfg.operatorId, phone),
       saveTranscript: (id, t) => waDb.callTranscript!(id, t),
       async linkBooking(id, bookingId) {

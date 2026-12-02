@@ -139,8 +139,22 @@ export function callbackFollowUp(call: VoiceCall, lang: Locale): string | null {
     : `¡Hola${first ? " " + first : ""}! Recibimos tu pedido de la llamada con Sofía${note ? `:\n_${note}_` : "."}\n\nUna persona del equipo te escribe por acá para terminarlo. Si faltó algún dato (por ejemplo el número de vuelo), mandalo en este chat.`;
 }
 
+/** A goodbye in the last lines: the call ended normally (2 Dec: "Se cortó la llamada" after "¡Buena noche, Nicolás!"). */
+const CLOSING = /\b(chau|chao|adi[oó]s|hasta luego|buen[ao]s? (d[ií]as?|tardes?|noches?)|buen d[ií]a|que tengas|que est[eé]s|gracias por llamar|bye|goodbye|have a (good|nice|great)|thanks for calling|take care)\b/i;
+/** Sofía promised the team would follow up ("te anotamos", "te escriben por WhatsApp"). */
+const PROMISED = /\b(te (lo )?anot(o|amos|é)|lo anoto|ya (lo )?anot|qued[oó] registrad|te (contacta|contactan|escrib(e|en|imos))|nuestro equipo te|we'?ll (message|contact|text|write)|a team member will (message|contact|write)|i'?ve noted)\b/i;
+
+export const endedWithGoodbye = (transcript: string): boolean =>
+  transcript.split("\n").map((l) => l.trim()).filter(Boolean).slice(-2).some((l) => CLOSING.test(l));
+
+/** Sofía told the caller the team would contact them (her lines only). */
+export const sofiaPromisedContact = (transcript: string): boolean =>
+  transcript.split("\n").some((l) => /^Sof[ií]a:/.test(l.trim()) && PROMISED.test(l));
+
 export function hangUpFollowUp(call: VoiceCall, transcript: string, lang: Locale): string | null {
   if (call.bookingId || call.wantsCallback || call.transferRequested) return null;
+  // Only when the call really dropped: a call that ended with a goodbye didn't "se cortó".
+  if (endedWithGoodbye(transcript)) return null;
   const lines = transcript.split("\n").map((l) => l.trim()).filter(Boolean);
   const caller = lines.filter((l) => /^(Cliente|Caller):/i.test(l));
   if (caller.length < 3 || !TRIP_TALK.test(lines.join(" "))) return null;
@@ -178,6 +192,8 @@ export interface VoiceDeps {
   /** The call record shows the booking it made (desk "Llamadas" list). */
   linkBooking?(providerCallId: string, bookingId: string): Promise<void>;
   transferFailed?(providerCallId: string): Promise<void>;
+  /** A person answered the transfer (on-call WhatsApp or the Central): sets transfer_taken_at if still empty. */
+  transferAnswered?(providerCallId: string, by: string): Promise<void>;
   /** WhatsApp message to the caller (within the 24 h window the call opened). */
   sendWhatsApp(call: VoiceCall, m: Outbound): Promise<boolean>;
   /** Hang-up follow-up: a text, or (outside WhatsApp's 24 h window, e.g. website callers) the approved template. */
@@ -285,6 +301,14 @@ export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>)
       const english = (said.match(/\b(the|please|thanks|thank you|want|need|from|to the|I'm|my)\b/gi) ?? []).length
         > (said.match(/\b(quiero|por favor|gracias|desde|para|necesito|el|la|mi)\b/gi) ?? []).length;
       const lc: Locale = lang === "en" || english ? "en" : "es-AR";
+      // Sofía promised the team would write but saved no note (2 Dec 15:45, Mendoza without a flight number): save
+      // the callback now so the team is alerted, and the caller gets the callback message.
+      if (!call.bookingId && !call.wantsCallback && !call.transferRequested && sofiaPromisedContact(transcript)) {
+        const said = transcript.split("\n").map((l) => l.trim()).filter((l) => /^Cliente:/.test(l))
+          .map((l) => l.replace(/^Cliente:\s*/, "")).join(" · ");
+        await deps.note(callId, `Sofía le dijo que el equipo le escribe (sin nota). El cliente dijo: ${said.slice(-380)}`.slice(0, 500), true);
+        call.wantsCallback = true;
+      }
       // Left mid-booking → offer to finish on WhatsApp; a callback request → the trip as noted, the team will write.
       const text = deps.followUp ? hangUpFollowUp(call, transcript, lc) ?? callbackFollowUp(call, lc) : null;
       const followUp = text ? await deps.followUp!(call, text).catch(() => "not_sent" as const) : null;
@@ -589,6 +613,12 @@ export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>)
       return { status: 200, body: r.ok
         ? { ok: true, waitSeconds: 45, say: L("Decí que lo pasás con una persona del equipo y que aguarde un momento en línea.", "Say you're putting them through to a team member and to hold on a moment.") }
         : { ok: false, say: L("No se pudo transferir; ofrecé que lo llamen por WhatsApp.", "The transfer failed; offer a WhatsApp callback.") } };
+    }
+
+    case "transfer_answered": {
+      // The on-call WhatsApp (or a desk agent) picked up a transfer: the call log shows it was taken (2 Dec review).
+      await deps.transferAnswered?.(callId, str(args.by, 80));
+      return { status: 200, body: { ok: true } };
     }
 
     case "transfer_failed": {

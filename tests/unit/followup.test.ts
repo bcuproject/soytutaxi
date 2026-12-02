@@ -107,3 +107,73 @@ describe("callback follow-up (2 Dec: Sofía promised a WhatsApp, nothing arrived
     expect(sent[0]).toContain("Recibimos tu pedido");
   });
 });
+
+// Call review (2 Dec): two calls that ended with a goodbye got "Se cortó la llamada…", and Sofía promised the team
+// would write (15:45 Mendoza, no flight number) without saving a note, so nobody was alerted.
+const CANCEL_CALL = [
+  "Sofía: ¡Hola de nuevo, Nicolás! Soy Sofía. ¿En qué te ayudo?",
+  "Cliente: Quiero cancelar todas mis reservas.",
+  "Sofía: La primera reserva es para mañana miércoles a las 17. ¿Confirmás que querés cancelarla?",
+  "Cliente: Confirmo.",
+  "Sofía: No puedo cancelar la de hoy a las 18 porque el viaje ya empezó. ¿Querés que te pase con una persona?",
+  "Cliente: No, está bien así.",
+  "Sofía: Listo. Si después necesitás hablar con alguien, avisame nomás. ¡Buena noche, Nicolás!",
+].join("\n");
+const MENDOZA = [
+  "Sofía: ¡Hola de nuevo, Nicolás! Soy Sofía. ¿En qué te ayudo?",
+  "Cliente: Quiero un traslado desde el aeropuerto de Mendoza.",
+  "Cliente: Al Hotel Mendoza.",
+  "Cliente: Es una sola persona con 2 valijas grandes y 3 bolsos de mano.",
+  "Cliente: El día de mañana a las 6 AM, no tengo el número de vuelo.",
+  "Sofía: No hay problema. Te anotamos el traslado, y nuestro equipo te contacta para terminarla.",
+  "Cliente: Okey, muchas gracias.",
+  "Sofía: ¡De nada, Nicolás! Te lo anotamos y pronto te escriben por WhatsApp. Que tengas buena tarde.",
+].join("\n");
+
+describe("call review fixes (2 Dec)", () => {
+  it("no 'se cortó' message after a call that ended with a goodbye", () => {
+    expect(hangUpFollowUp(base, CANCEL_CALL, "es-AR")).toBeNull();
+    expect(hangUpFollowUp(base, MENDOZA, "es-AR")).toBeNull();
+    expect(hangUpFollowUp(base, ESTEFANIA, "es-AR")).not.toBeNull();   // a real drop still gets it
+  });
+
+  it("a promise without a note becomes a callback: note saved (team alerted) and the callback message sent", async () => {
+    const notes: [string, boolean][] = [], sent: string[] = [];
+    const r = await voiceTool({
+      cfg: demoOperatorConfig(), store: new MemoryStore(() => NOW), now: NOW, secret: "s", statusTokenSecret: "s", publicAppUrl: "x",
+      call: async () => ({ ...base, channel: "whatsapp", name: "Nicolas" }), note: async (_id, n, cb) => { notes.push([n, cb]); },
+      sendWhatsApp: async () => true, bookingsForPhone: async () => [], saveTranscript: async () => {},
+      followUp: async (_c, text) => { sent.push(text); return "sent"; },
+    }, { callId: "web-1", token: await voiceToken("s", "web-1"), action: "transcript", args: { transcript: MENDOZA } });
+    expect(r.body).toEqual({ ok: true, followUp: "sent" });
+    expect(notes).toHaveLength(1);
+    expect(notes[0][1]).toBe(true);
+    expect(notes[0][0]).toMatch(/Mendoza/);
+    expect(sent[0]).toMatch(/Recibimos tu pedido de la llamada con Sofía/);
+  });
+
+  it("no extra note when Sofía did save one, or nothing was promised", async () => {
+    const notes: string[] = [];
+    const deps = (call: VoiceCall) => ({
+      cfg: demoOperatorConfig(), store: new MemoryStore(() => NOW), now: NOW, secret: "s", statusTokenSecret: "s", publicAppUrl: "x",
+      call: async () => call, note: async (_id: string, n: string) => { notes.push(n); },
+      sendWhatsApp: async () => true, bookingsForPhone: async () => [], saveTranscript: async () => {},
+      followUp: async () => "sent" as const,
+    });
+    const token = await voiceToken("s", "web-1");
+    await voiceTool(deps({ ...base, wantsCallback: true, note: "Mendoza mañana 6 AM" }), { callId: "web-1", token, action: "transcript", args: { transcript: MENDOZA } });
+    await voiceTool(deps(base), { callId: "web-1", token, action: "transcript", args: { transcript: CANCEL_CALL } });
+    expect(notes).toEqual([]);
+  });
+
+  it("transfer_answered records who picked up", async () => {
+    const answered: [string, string][] = [];
+    const r = await voiceTool({
+      cfg: demoOperatorConfig(), store: new MemoryStore(() => NOW), now: NOW, secret: "s", statusTokenSecret: "s", publicAppUrl: "x",
+      call: async () => base, note: async () => {}, sendWhatsApp: async () => true, bookingsForPhone: async () => [],
+      transferAnswered: async (id, by) => { answered.push([id, by]); },
+    }, { callId: "web-1", token: await voiceToken("s", "web-1"), action: "transfer_answered", args: { by: "desk-wa-5491124073544" } });
+    expect(r.body).toEqual({ ok: true });
+    expect(answered).toEqual([["web-1", "desk-wa-5491124073544"]]);
+  });
+});

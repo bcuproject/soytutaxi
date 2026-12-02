@@ -125,6 +125,31 @@ describe("Live transfer from Sofía", () => {
   });
 });
 
+describe("Transfer answered on the on-call WhatsApp (2 Dec)", () => {
+  it("sets transfer_taken_at once, notes the WhatsApp, and only for a requested transfer", async () => {
+    await q(`insert into wa_calls (operator_id, provider_call_id, wa_id, phone_e164, status, handled_by, bot_room)
+             values ($1, 'wacid.T3', '5491100003333', '+5491100003333', 'active', 'bot', 'stt-room-3'),
+                    ($1, 'wacid.T4', '5491100004444', '+5491100004444', 'active', 'bot', 'stt-room-4')`, [OP]);
+    await q("select wa_call_transfer_answered('wacid.T3', 'desk-wa-5491124073544')");
+    expect((await q("select transfer_taken_at from wa_calls where provider_call_id = 'wacid.T3'"))[0].transfer_taken_at).toBeNull();
+    await q("select wa_call_transfer_request('wacid.T3', 'Quiere hablar con alguien')");
+    await q("select wa_call_transfer_answered('wacid.T3', 'desk-wa-5491124073544')");
+    const t3 = (await q("select * from wa_calls where provider_call_id = 'wacid.T3'"))[0];
+    expect(t3.transfer_taken_at).not.toBeNull();
+    expect(t3.bot_note).toMatch(/WhatsApp de guardia/);
+    await q("select wa_call_transfer_answered('wacid.T3', 'desk-wa-5491124073544')");
+    const again = (await q("select * from wa_calls where provider_call_id = 'wacid.T3'"))[0];
+    expect(again.transfer_taken_at).toEqual(t3.transfer_taken_at);
+    expect(again.bot_note).toBe(t3.bot_note);
+    // The Central's claim already set it: an answer report doesn't change it.
+    await q("select wa_call_transfer_request('wacid.T4', 'Queja')");
+    const id = (await q("select id from wa_calls where provider_call_id = 'wacid.T4'"))[0].id;
+    const claimed = (await q("select transfer_taken_at from wa_call_transfer_claim($1, $2)", [id, DISPATCHER]))[0].transfer_taken_at;
+    await q("select wa_call_transfer_answered('wacid.T4', 'desk-x')");
+    expect((await q("select transfer_taken_at from wa_calls where id = $1", [id]))[0].transfer_taken_at).toEqual(claimed);
+  });
+});
+
 describe("Customer memory", () => {
   it("shows the driver (first name, car, plate, stage) only once accepted, plus chat and calls; nothing for other numbers", async () => {
     const ctx = async (phone: string) => (await q("select wa_customer_context($1, $2) as r", [OP, phone]))[0].r;
