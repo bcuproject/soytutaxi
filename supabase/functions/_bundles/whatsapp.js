@@ -928,8 +928,6 @@ function computeQuote(input, cfg, opts) {
   if (input.flightDesignator) {
     flight = normalizeFlight(input.flightDesignator);
     if (!FLIGHT_RE.test(flight)) errors.push({ field: "flightDesignator", code: "invalid_flight" });
-  } else if (input.direction === "from_airport" && !opts.allowMissingFlight) {
-    errors.push({ field: "flightDesignator", code: "required" });
   }
   let verified = false;
   const lat = input.place?.lat ?? null;
@@ -2765,7 +2763,13 @@ async function voiceTool(deps2, input) {
         pickupNote: r.journey.flight ? L(
           `El chofer espera ${r.journey.flight.bufferMinutes} minutos despu\xE9s del aterrizaje programado y sigue el vuelo.`,
           `The driver meets you ${r.journey.flight.bufferMinutes} minutes after the scheduled landing and tracks the flight.`
-        ) : null,
+        ) : r.journey.direction === "from_airport" ? (() => {
+          const mins = pc.arrival_buffer_minutes[r.journey.airportIata] ?? 45;
+          return L(
+            `Sin n\xFAmero de vuelo: el chofer espera ${mins} minutos despu\xE9s de la hora de aterrizaje que dijo. Decile que mande el n\xFAmero de vuelo por WhatsApp cuando lo tenga, as\xED lo seguimos.`,
+            `No flight number: the driver meets them ${mins} minutes after the landing time they gave. Tell them to send the flight number on WhatsApp when they have it, so we can track it.`
+          );
+        })() : null,
         otherVehicles: r.options.filter((o) => o.eligible && o.amountMinor !== null && o.code !== r.vehicleClass).map((o) => ({ code: o.code, vehicle: label(o.code), price: formatMoney(o.amountMinor, o.currency, lang) })),
         validMinutes: pc.quote_expiry_minutes,
         ...asap ? { asapNote: pc.lead_time_minutes > 60 ? L(
@@ -3051,7 +3055,7 @@ var TOOLS = [
       passengers: S('Number of people, digits only (e.g. "2").'),
       large_bags: S("Large suitcases, digits only."),
       carry_on: S('Carry-on bags, digits only ("0" if none).'),
-      flight: S("Flight number for arrivals, e.g. AR1303; empty otherwise."),
+      flight: S("Flight number for arrivals, e.g. AR1303; empty if the caller doesn't have it (the trip is still booked on the landing time) or for departures."),
       vehicle: S("Optional vehicle code from otherVehicles of a previous quote; empty otherwise."),
       address_confirmed: S('"true" only if the caller insisted on an address the map did not find; else "false".', ["true", "false"]),
       asap: S('"true" if they want it now / as soon as possible: the earliest time is used and returned; else "false".', ["true", "false"]),
@@ -4203,7 +4207,9 @@ var es = {
   askTimeFrom: "\xBFA qu\xE9 hora *aterriza* tu vuelo? (hora programada, ej. *14:30*)",
   askTimeTo: "\xBFA qu\xE9 hora te buscamos? (ej. *06:15*)",
   askTimeFlight: "Tu vuelo sale a las *{departs}*: te conviene salir unas {hours} h antes. \xBFA qu\xE9 hora te buscamos? (ej. *{suggest}*)",
-  askFlight: "\xBFCu\xE1l es el n\xFAmero de vuelo? (ej. *AR1303*). Lo seguimos y ajustamos la b\xFAsqueda si se demora.",
+  askFlight: "\xBFCu\xE1l es el n\xFAmero de vuelo? (ej. *AR1303*). Lo seguimos y ajustamos la b\xFAsqueda si se demora. Si no lo ten\xE9s, escrib\xED *no lo tengo* y seguimos igual.",
+  noFlightOk: "Sin problema \u{1F642} Seguimos con la hora de aterrizaje que nos diste ({time}). Cuando tengas el n\xFAmero de vuelo, mandalo por ac\xE1 as\xED lo seguimos y te esperamos aunque se atrase.",
+  reviewFlightPending: "\u2708\uFE0F *Vuelo:* pendiente (mandalo por ac\xE1 cuando lo tengas) \xB7 aterriza {time}\n",
   askPassengers: "\xBFCu\xE1ntos pasajeros?",
   paxButton: "Pasajeros",
   askBags: "\xBFCu\xE1ntas *valijas grandes*?",
@@ -4438,7 +4444,9 @@ Or tap a button (or type *1* book \xB7 *2* my booking \xB7 *3* talk to a person)
   askTimeFrom: "What time does your flight *land*? (scheduled, e.g. *2:30pm*)",
   askTimeTo: "What time should we pick you up? (e.g. *6:15am*)",
   askTimeFlight: "Your flight leaves at *{departs}*: best to leave about {hours} h before. What time should we pick you up? (e.g. *{suggest}*)",
-  askFlight: "What's your flight number? (e.g. *AR1303*). We track it and adjust pickup if it's late.",
+  askFlight: "What's your flight number? (e.g. *AR1303*). We track it and adjust pickup if it's late. If you don't have it, type *I don't have it* and we'll carry on.",
+  noFlightOk: "No problem \u{1F642} We'll go with the landing time you gave ({time}). When you have the flight number, send it here so we can track it and wait for you even if it's late.",
+  reviewFlightPending: "\u2708\uFE0F *Flight:* to follow (send it here when you have it) \xB7 lands {time}\n",
   askPassengers: "How many passengers?",
   paxButton: "Passengers",
   askBags: "How many *large suitcases*?",
@@ -4849,10 +4857,9 @@ var Turn = class {
       this.step = "direction";
     }
     if (this.step === "flight" && !this.id && noFlight(this.text) && !parseFlight(this.text, true) && !extracted.flight) {
-      if (this.draft.noFlightOnce) return this.handoff("noFlightStaff");
-      this.draft.noFlightOnce = true;
-      this.textOut(this.t("noFlightOnce"));
-      return;
+      this.draft.flightPending = true;
+      this.textOut(this.t("noFlightOk", { time: this.draft.time ?? "" }));
+      return this.next();
     }
     const stepBefore = this.step;
     const captured = this.applyStepText(extracted);
@@ -5544,7 +5551,10 @@ ${lines.join("\n\n")}`);
           delete this.draft.pickupTime;
           this.draft.previewed = this.routeKey();
         }
-        if (val === "flight") delete this.draft.flight;
+        if (val === "flight") {
+          delete this.draft.flight;
+          delete this.draft.flightPending;
+        }
         if (val === "people") {
           delete this.draft.passengers;
           delete this.draft.largeBags;
@@ -5639,7 +5649,7 @@ ${lines.join("\n\n")}`);
     }
     if (d.direction !== "city" && !d.date && !d.dateOptions && d.direction && d.airport && d.zoneCode && d.placeText && d.previewed !== this.routeKey() && await this.preview()) return;
     for (const f of d.direction === "city" ? CITY_ORDER : FIELD_ORDER) {
-      if (f === "flight" && d.direction !== "from_airport") continue;
+      if (f === "flight" && (d.direction !== "from_airport" || d.flightPending)) continue;
       if (f === "dropoffText" && d.direction !== "city") continue;
       if (d[f] === void 0 || d[f] === "") return this.ask(f);
     }
@@ -6140,7 +6150,7 @@ ${this.t("flowHint")}`,
         from,
         to,
         when: this.when(d.pickupAt),
-        flight: d.flight ? this.t("reviewFlight", { flight: d.flight, time: d.time }) : "",
+        flight: d.flight ? this.t("reviewFlight", { flight: d.flight, time: d.time }) : d.direction === "from_airport" && d.flightPending ? this.t("reviewFlightPending", { time: d.time }) : "",
         people: this.t("reviewPeople", { pax: d.passengers, bags: d.largeBags, carry: d.carryOn }),
         vehicle: this.vehicleLabel(d.vehicleClass),
         price: formatMoney(d.fare.total, d.fare.currency, this.locale),

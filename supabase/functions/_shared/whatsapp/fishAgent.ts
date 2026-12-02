@@ -33,7 +33,7 @@ export const TOOLS: ToolDef[] = [
       passengers: S("Number of people, digits only (e.g. \"2\")."),
       large_bags: S("Large suitcases, digits only."),
       carry_on: S("Carry-on bags, digits only (\"0\" if none)."),
-      flight: S("Flight number for arrivals, e.g. AR1303; empty otherwise."),
+      flight: S("Flight number for arrivals, e.g. AR1303; empty if the caller doesn't have it (the trip is still booked on the landing time) or for departures."),
       vehicle: S("Optional vehicle code from otherVehicles of a previous quote; empty otherwise."),
       address_confirmed: S('"true" only if the caller insisted on an address the map did not find; else "false".', ["true", "false"]),
       asap: S('"true" if they want it now / as soon as possible: the earliest time is used and returned; else "false".', ["true", "false"]),

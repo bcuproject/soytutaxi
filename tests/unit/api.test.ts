@@ -52,7 +52,7 @@ describe("public API", () => {
   });
 
   it("POST /quotes 422 with field errors", async () => {
-    const r = await call("POST", "/quotes", { ...journey, flightDesignator: "", date: "28/11/2026" });
+    const r = await call("POST", "/quotes", { ...journey, flightDesignator: "not a flight", date: "28/11/2026" });
     expect(r.status).toBe(422);
     expect(r.body.error.code).toBe("invalid_journey");
     expect(r.body.error.fields.map((f: { field: string }) => f.field)).toEqual(expect.arrayContaining(["date", "flightDesignator"]));
@@ -154,17 +154,20 @@ describe("public API", () => {
     expect((await call("POST", `/bookings/${b.body.reference}/cancel`, {}, h)).status).toBe(409);
   });
 
-  it("only dispatchers may book airport pickups without a flight", async () => {
+  it("arrivals without a flight number are booked as 'flight pending'; written exceptions stay staff-only (2 Dec)", async () => {
+    // A passenger who doesn't know the number: priced and booked on the landing time, flagged for the number to follow.
     const q = await call("POST", "/quotes", { ...journey, flightDesignator: null });
-    expect(q.status).toBe(422);
+    expect(q.status).toBe(201);
+    const b = await call("POST", "/bookings", { quoteId: q.body.quoteId, contact, paymentMode: "prepaid" }, { "idempotency-key": "key-noflight-000" });
+    expect(b.status).toBe(201);
+    expect(ctx.store instanceof MemoryStore && [...ctx.store.bookings.values()].find((x) => x.reference === b.body.reference)?.flightExceptionReason).toBe("flight_pending");
+    // A written reason (charter…) is still a staff exception.
     const staffHeaders = { authorization: "Bearer demo-dispatcher" };
     const sq = await call("POST", "/quotes", { ...journey, flightDesignator: null }, staffHeaders);
-    expect(sq.status).toBe(201);
-    const noReason = await call("POST", "/bookings", { quoteId: sq.body.quoteId, contact, paymentMode: "prepaid" }, { ...staffHeaders, "idempotency-key": "key-staff-000" });
-    expect(noReason.body.error.code).toBe("flight_required");
     const ok = await call("POST", "/bookings", { quoteId: sq.body.quoteId, contact, paymentMode: "prepaid", flightExceptionReason: "Charter, sin número" }, { ...staffHeaders, "idempotency-key": "key-staff-001" });
     expect(ok.status).toBe(201);
-    const finance = await call("POST", "/bookings", { quoteId: sq.body.quoteId, contact, paymentMode: "prepaid", flightExceptionReason: "x" }, { authorization: "Bearer demo-finance", "idempotency-key": "key-staff-002" });
+    const q2 = await call("POST", "/quotes", { ...journey, flightDesignator: null });
+    const finance = await call("POST", "/bookings", { quoteId: q2.body.quoteId, contact, paymentMode: "prepaid", flightExceptionReason: "x" }, { authorization: "Bearer demo-finance", "idempotency-key": "key-staff-002" });
     expect(finance.status).toBe(403);
   });
 

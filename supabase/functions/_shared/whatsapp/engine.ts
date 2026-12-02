@@ -87,6 +87,8 @@ export interface Draft {
   staffNotified?: boolean;
   /** The passenger said they don't have the flight number once; a second time hands the booking to staff. */
   noFlightOnce?: boolean;
+  /** Arrival booked without a flight number ("no lo tengo"): the landing time given is used; the number can follow. */
+  flightPending?: boolean;
   /** Booking waiting for a comment after a low rating. */
   rateBooking?: string;
   rateScore?: number;
@@ -415,13 +417,13 @@ class Turn {
       this.resetDraft();
       this.step = "direction";
     }
-    // "No lo tengo" to the flight question: not a wrong number. The first time, say why we need it and where to find
-    // it; the second time a person finishes the booking (staff can book without a flight number; the bot can't).
+    // "No lo tengo" to the flight question: not a wrong number. The booking goes on with the landing time they gave
+    // (2 Dec: passengers without the number were asked again and again, then sent to a person); they can send the
+    // number later and we track the flight from then on.
     if (this.step === "flight" && !this.id && noFlight(this.text) && !parseFlight(this.text, true) && !extracted.flight) {
-      if (this.draft.noFlightOnce) return this.handoff("noFlightStaff");
-      this.draft.noFlightOnce = true;
-      this.textOut(this.t("noFlightOnce"));
-      return;
+      this.draft.flightPending = true;
+      this.textOut(this.t("noFlightOk", { time: this.draft.time ?? "" }));
+      return this.next();
     }
     const stepBefore = this.step;
     const captured = this.applyStepText(extracted);
@@ -889,7 +891,7 @@ class Turn {
       case "change":
         if (val === "route") { for (const k of ["direction", "airport", "zoneCode", "placeText", "lat", "lng", "flight", "dropoffText", "dropGeoLabel", "dropGeoAsked", "geoAsked", "dropLat", "dropLng"] as const) delete this.draft[k]; }
         if (val === "when") { delete this.draft.date; delete this.draft.time; delete this.draft.pickupTime; this.draft.previewed = this.routeKey(); }   // 📅 → straight to the picker
-        if (val === "flight") delete this.draft.flight;
+        if (val === "flight") { delete this.draft.flight; delete this.draft.flightPending; }
         if (val === "people") { delete this.draft.passengers; delete this.draft.largeBags; delete this.draft.carryOn; delete this.draft.vehicleClass; }
         if (val === "vehicle") return this.askVehicle();
         this.clearQuote();
@@ -965,7 +967,7 @@ class Turn {
     if (d.direction !== "city" && !d.date && !d.dateOptions && d.direction && d.airport && d.zoneCode && d.placeText
         && d.previewed !== this.routeKey() && await this.preview()) return;
     for (const f of d.direction === "city" ? CITY_ORDER : FIELD_ORDER) {
-      if (f === "flight" && d.direction !== "from_airport") continue;
+      if (f === "flight" && (d.direction !== "from_airport" || d.flightPending)) continue;
       if (f === "dropoffText" && d.direction !== "city") continue;
       if (d[f] === undefined || d[f] === "") return this.ask(f);
     }
@@ -1350,7 +1352,8 @@ class Turn {
       ...(this.deps.reviewImage && !amend ? { headerImage: this.deps.reviewImage } : {}),
       text: amend + this.t("review", {
         brand, from, to, when: this.when(d.pickupAt!),
-        flight: d.flight ? this.t("reviewFlight", { flight: d.flight, time: d.time! }) : "",
+        flight: d.flight ? this.t("reviewFlight", { flight: d.flight, time: d.time! })
+          : d.direction === "from_airport" && d.flightPending ? this.t("reviewFlightPending", { time: d.time! }) : "",
         people: this.t("reviewPeople", { pax: d.passengers!, bags: d.largeBags!, carry: d.carryOn! }),
         vehicle: this.vehicleLabel(d.vehicleClass!), price: formatMoney(d.fare!.total, d.fare!.currency, this.locale),
         demo: d.fare!.demo ? this.t("demo") : "", mins, pay,

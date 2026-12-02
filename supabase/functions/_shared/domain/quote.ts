@@ -9,6 +9,9 @@ import type {
   FareRule, FieldError, JourneyInput, NormalizedJourney, OperatorConfig, Place, QuoteComputation, VehicleOption,
 } from "./types.ts";
 
+/** Booking reason when an arriving passenger had no flight number: booked anyway, number to follow. */
+export const FLIGHT_PENDING = "flight_pending";
+
 export const FLIGHT_RE = /^[A-Z0-9]{2}[A-Z]?[0-9]{1,4}[A-Z]?$/;
 
 /** "ar 1303" / "AR-1303" → "AR1303". */
@@ -59,9 +62,9 @@ export function computeQuote(input: JourneyInput, cfg: OperatorConfig, opts: Quo
   if (input.flightDesignator) {
     flight = normalizeFlight(input.flightDesignator);
     if (!FLIGHT_RE.test(flight)) errors.push({ field: "flightDesignator", code: "invalid_flight" });
-  } else if (input.direction === "from_airport" && !opts.allowMissingFlight) {
-    errors.push({ field: "flightDesignator", code: "required" });
   }
+  // No flight number: still priced from the landing time the passenger gave (2 Dec: "if the passenger doesn't know
+  // the flight number, the system moves forward"). The booking is marked flight_pending and the number can follow.
 
   // --- optional coordinates must agree with the chosen zone --------------------
   let verified = false;
