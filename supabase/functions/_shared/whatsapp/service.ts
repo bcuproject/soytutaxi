@@ -64,6 +64,8 @@ export interface WaDb {
   callOverflowClaim?(callId: string, room: string): Promise<{ waId: string; name: string | null; sdp: string } | null>;
   callOverflowRelease?(callId: string): Promise<void>;
   callBotStarted(operatorId: string, callId: string, waId: string, name: string | null, room: string): Promise<string | null>;
+  /** The bot couldn't take a call already saved for it: back to the Central as a ringing call (with the caller's offer). */
+  callBotFallback?(callId: string, sdp: string): Promise<void>;
   callByProvider(providerCallId: string): Promise<VoiceCall | null>;
   callNote(providerCallId: string, note: string, callback: boolean): Promise<void>;
   callTransferRequest?(providerCallId: string, reason: string): Promise<{ ok: boolean }>;
@@ -412,15 +414,21 @@ async function routeToBot(deps: ServiceDeps, operatorId: string, callId: string,
   if (route.mode !== "bot") return false;
   const room = `stt-call-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`;
   const phone = `+${waId.replace(/\D/g, "")}`;
+  // Saved FIRST: Sofía asks for her call the moment LiveKit hands it to her (2/12 11:41 and 15:18 she asked before it
+  // was saved, got "call not found" and the caller heard silence). Same order as overflowToBot.
+  let saved = false;
   try {
+    await deps.db.callBotStarted(operatorId, callId, waId, name, room);
+    saved = true;
     await deps.voiceBot.accept({ callId, sdp, room, callerPhone: phone, attributes: {
       bcu_assistant: VOICE_ASSISTANT, caller_phone: phone, caller_name: name ?? "", wa_call_id: callId,
       stt_token: await voiceToken(deps.voiceSecret, callId), stt_api: deps.voiceToolUrl, stt_voice: route.voiceId ?? "", ...fishAttrs(deps),
     } });
-    await deps.db.callBotStarted(operatorId, callId, waId, name, room);
     return true;
   } catch (e) {
     log({ level: "error", where: "wa-voice-bot", call: callId, error: String((e as Error)?.message ?? e).slice(0, 300) });
+    // Ring the Central instead: the saved call becomes a normal incoming call (callIncoming then finds it there).
+    if (saved) await deps.db.callBotFallback?.(callId, sdp).catch(() => {});
     return false;
   }
 }

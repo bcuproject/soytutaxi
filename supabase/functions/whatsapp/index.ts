@@ -153,6 +153,7 @@ const waDb: WaDb = {
   callOverflowClaim: (id, room) => rpc("wa_call_overflow_claim", { p_call_id: id, p_room: room }),
   callOverflowRelease: (id) => rpc<void>("wa_call_overflow_release", { p_call_id: id }).then(() => {}),
   callBotStarted: (op, id, wa, name, room) => rpc<string | null>("wa_call_bot_started", { p_operator: op, p_call_id: id, p_wa_id: wa, p_name: name, p_room: room }),
+  callBotFallback: (id, sdp) => rpc<void>("wa_call_bot_fallback", { p_call_id: id, p_sdp: sdp }).then(() => {}),
   async callByProvider(id) {
     const { data, error } = await db.from("wa_calls").select("*").eq("provider_call_id", id).maybeSingle();
     if (error) throw new Error(error.message);
