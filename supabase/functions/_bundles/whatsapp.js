@@ -8179,7 +8179,7 @@ function waFlights(cfg, waId) {
       }
     },
     order: async (o) => {
-      const r = await rpc("wa_flight_order_demo", { p_operator: cfg.operatorId, p_wa_id: waId, p_order: {
+      const order2 = {
         name: o.name,
         passengers: o.passengers,
         from: o.from,
@@ -8190,8 +8190,22 @@ function waFlights(cfg, waId) {
         arrives: o.offer.arrives,
         totalMinor: o.totalMinor,
         currency: o.currency
-      } });
-      return { pnr: r.pnr };
+      };
+      try {
+        const r = await rpc("wa_flight_order_demo", { p_operator: cfg.operatorId, p_wa_id: waId, p_order: order2 });
+        return { pnr: r.pnr };
+      } catch {
+        const pnr = demoPnr(`${waId}-${o.offer.id}-${Date.now()}`);
+        const { error } = await db.from("audit_log").insert({
+          operator_id: cfg.operatorId,
+          actor_kind: "passenger",
+          action: "flight.order_demo",
+          entity: "flight_orders",
+          detail: { ...order2, waId, pnr, demo: true }
+        });
+        if (error) log({ level: "warn", where: "wa-flight-order", error: error.message.slice(0, 200) });
+        return { pnr };
+      }
     }
   };
 }
