@@ -25,8 +25,10 @@ async function cached<T>(db: FlightCacheDb, key: string, now: Date, ttlS: number
   }
 }
 
-export async function board(db: FlightCacheDb, provider: FlightProvider | null, airport: string, direction: "arr" | "dep", now: Date): Promise<BoardResult> {
-  if (!(AIRPORTS as readonly string[]).includes(airport)) throw new Error("invalid_airport");
+/** `allowed`: the operator's airports (airports table); Ezeiza and Aeroparque when not given. */
+export async function board(db: FlightCacheDb, provider: FlightProvider | null, airport: string, direction: "arr" | "dep", now: Date,
+  allowed: readonly string[] = AIRPORTS): Promise<BoardResult> {
+  if (!allowed.includes(airport)) throw new Error("invalid_airport");
   if (!provider) return { airport, direction, fetchedAt: null, stale: false, flights: [], error: "flights_not_configured" };
   try {
     const r = await cached(db, `board:${airport}:${direction}`, now, BOARD_TTL_S,

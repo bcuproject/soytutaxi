@@ -11,8 +11,8 @@ import { rememberTrip } from "../lib/myTrips";
 export interface PublicConfig {
   operator: { name: string; demoMode: boolean };
   vehicleClasses: VehicleClass[];
-  airports: { iata: string; name: string; meetingPointEs: string; meetingPointEn: string }[];
-  zones: { code: string; name: string }[];
+  airports: { iata: string; name: string; meetingPointEs: string; meetingPointEn: string; city?: string; shortName?: string | null }[];
+  zones: { code: string; name: string; city?: string }[];
   policy: { isDemo: boolean; leadTimeMinutes: number; turnaroundMinutes: number; escalation: { unassigned_alert_hours_before: number }; allowedPaymentModes: PaymentMode[]; arrivalBufferMinutes: Record<string, number>; cancellation: { free_until_hours_before: number } };
 }
 
@@ -428,10 +428,16 @@ export default function BookingPage({ staff = false, embedded = false, prefill, 
             <span className="mb-1.5 block text-xs font-medium uppercase tracking-wide text-ink-300">{t("form.airport")}</span>
             <div className="grid grid-cols-2 gap-3">
               {cfg.airports.map((a) => (
-                <button key={a.iata} type="button" onClick={() => setAirport(a.iata)} aria-pressed={airport === a.iata}
+                <button key={a.iata} type="button" aria-pressed={airport === a.iata}
+                  onClick={() => {
+                    setAirport(a.iata);
+                    // Each airport serves its own city's zones: a zone of another city is cleared.
+                    const z = cfg.zones.find((x) => x.code === zoneCode);
+                    if (z && (z.city ?? "Buenos Aires") !== (a.city ?? "Buenos Aires") && !hotel?.zoneCode) setZoneCode("");
+                  }}
                   className={cx("rounded-xl border p-3 text-left transition", airport === a.iata ? "border-cab-500 bg-cab-500/5" : "border-ink-700 hover:border-ink-400")}>
                   <span className="block font-mono text-lg font-bold">{a.iata}</span>
-                  <span className="block truncate text-xs text-ink-400">{a.name}</span>
+                  <span className="block truncate text-xs text-ink-400">{a.city && a.city !== "Buenos Aires" ? `${a.city} · ` : ""}{a.name}</span>
                 </button>
               ))}
             </div>
@@ -441,7 +447,8 @@ export default function BookingPage({ staff = false, embedded = false, prefill, 
             <Field label={t("form.zone")} error={errs.zoneCode}>
               <Select value={zoneCode} onChange={(e) => setZoneCode(e.target.value)} invalid={!!errs.zoneCode} disabled={!!hotel?.zoneCode} data-testid="zone">
                 <option value="">{t("form.zone.placeholder")}</option>
-                {cfg.zones.map((z) => <option key={z.code} value={z.code}>{z.name}</option>)}
+                {cfg.zones.filter((z) => (z.city ?? "Buenos Aires") === (cfg.airports.find((a) => a.iata === airport)?.city ?? "Buenos Aires") || z.code === zoneCode)
+                  .map((z) => <option key={z.code} value={z.code}>{z.name}</option>)}
               </Select>
             </Field>
             <Field label={t(from ? "form.address.from" : "form.address.to")} hint={t("form.address.hint")} error={errs["place.text"] ?? errs["place.coordinates"]}>

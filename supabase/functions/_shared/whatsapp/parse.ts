@@ -3,7 +3,8 @@
 
 import { FLIGHT_RE, normalizeFlight } from "../domain/quote.ts";
 import { addDaysLocal, isValidLocalDate } from "../domain/time.ts";
-import type { Direction, Locale, Zone } from "../domain/types.ts";
+import type { Airport, Direction, Locale, Zone } from "../domain/types.ts";
+import { airportFromAliases } from "../domain/airports.ts";
 
 export interface Extracted {
   direction?: Direction;
@@ -351,11 +352,13 @@ export function spokenFlight(text: string, asked = false): string {
   return t;
 }
 
-export function parseAirport(text: string): string | null {
+/** Buenos Aires first (with the usual typos), then the other airports by their configured aliases
+ *  ("llego a Bariloche", "El Plumerillo"): "mi vuelo a Bariloche sale de Aeroparque" is still Aeroparque. */
+export function parseAirport(text: string, airports?: Airport[]): string | null {
   const t = strip(text);
   if (/\b(eze|ezeiza|ezeisa|ezeyza|esesa|eseiza|ministro pistarini)\b/.test(t)) return "EZE";
   if (/\b(aep|aeroparque|aeroparqe|aeroparke|jorge newbery|newbery)\b/.test(t)) return "AEP";
-  return null;
+  return airports ? airportFromAliases(text, airports) : null;
 }
 
 export function parseDirection(text: string): Direction | null {
@@ -512,10 +515,10 @@ export function parseCityTrip(text: string): { from: string; to: string } | null
 }
 
 /** Everything that can be read from one message without AI. */
-export function extractAll(text: string, zones: Zone[], today: string, locale: Locale): Extracted {
+export function extractAll(text: string, zones: Zone[], today: string, locale: Locale, airports?: Airport[]): Extracted {
   const e: Extracted = {};
   const dir = parseDirection(text); if (dir) e.direction = dir;
-  const ap = parseAirport(text); if (ap) e.airport = ap;
+  const ap = parseAirport(text, airports); if (ap) e.airport = ap;
   const z = parseZone(text, zones); if (z) e.zoneCode = z;
   const d = parseDate(text, today, locale);
   if (d?.date) e.date = d.date; else if (d?.options) e.dateOptions = d.options;

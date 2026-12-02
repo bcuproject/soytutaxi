@@ -47,8 +47,11 @@ describe("WhatsApp booking — guided buttons", () => {
     expect(hello).toContain("asistente de traslados");
     expect(hello).not.toContain("SoyTuTaxi");
     expect(ids(await send({ reply: "menu:book" }))).toEqual(["dir:from_airport", "dir:to_airport", "dir:city"]);
-    expect(ids(await send({ reply: "dir:from_airport" }))).toEqual(["ap:EZE", "ap:AEP"]);
-    expect(ids(await send({ reply: "ap:EZE" }))).toContain("zone:palermo");
+    // Five airports (two in Buenos Aires + three demo cities): a list, Buenos Aires first.
+    expect(ids(await send({ reply: "dir:from_airport" }))).toEqual(["ap:EZE", "ap:AEP", "ap:BRC", "ap:MDZ", "ap:COR"]);
+    const zonesEze = ids(await send({ reply: "ap:EZE" }));
+    expect(zonesEze).toContain("zone:palermo");
+    expect(zonesEze).not.toContain("zone:bariloche_centro");              // only the airport's own city
     expect(all(await send({ reply: "zone:palermo" }))).toContain("dirección o el hotel en *Palermo*");
     // Price first: the fixed fare with a 📅 button, the day and time come after.
     const card = all(await send("Honduras 5600"));
@@ -574,7 +577,7 @@ describe("WhatsApp assistant — free questions with the customer's memory", () 
     await send({ reply: "dir:from_airport" });
     const r = await send("¿cuántas valijas entran en el auto?");
     expect(all(r)).toContain("entran 3 valijas");
-    expect(ids(r)).toEqual(["ap:EZE", "ap:AEP"]);                     // same question again
+    expect(ids(r)).toEqual(["ap:EZE", "ap:AEP", "ap:BRC", "ap:MDZ", "ap:COR"]);                     // same question again
     expect(seen[0].awaiting).toBe("airport");
     expect(conv.draft.direction).toBe("from_airport");               // nothing lost
   });

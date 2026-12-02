@@ -250,8 +250,8 @@ async function cached(db2, key, now, ttlS, load) {
     throw e;
   }
 }
-async function board(db2, provider2, airport, direction, now) {
-  if (!AIRPORTS.includes(airport)) throw new Error("invalid_airport");
+async function board(db2, provider2, airport, direction, now, allowed = AIRPORTS) {
+  if (!allowed.includes(airport)) throw new Error("invalid_airport");
   if (!provider2) return { airport, direction, fetchedAt: null, stale: false, flights: [], error: "flights_not_configured" };
   try {
     const r = await cached(
@@ -426,8 +426,10 @@ Deno.serve(async (req) => {
   if (url.pathname.endsWith("/board")) {
     const airport = (url.searchParams.get("airport") ?? "EZE").toUpperCase();
     const dir = url.searchParams.get("dir") === "dep" ? "dep" : "arr";
-    if (!["EZE", "AEP"].includes(airport)) return json(400, { error: { code: "invalid_airport" } });
-    return json(200, await board(cache, provider, airport, dir, now));
+    const { data: aps } = await db.from("airports").select("iata").eq("operator_id", op.id).eq("active", true).neq("iata", "CIU");
+    const allowed = (aps ?? []).map((a) => a.iata);
+    if (!allowed.includes(airport)) return json(400, { error: { code: "invalid_airport" } });
+    return json(200, await board(cache, provider, airport, dir, now, allowed));
   }
   if (url.pathname.endsWith("/mine")) {
     if (!driver) return json(200, { flights: [], configured: !!provider });

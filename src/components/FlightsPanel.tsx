@@ -1,8 +1,9 @@
 // Airport timetable for drivers and dispatch: "Mis vuelos" (live status of the driver's own pickups) and
-// arrivals/departures boards for Ezeiza and Aeroparque. Data comes from the `flights` function (shared cache).
+// arrivals/departures boards for each of the operator's airports (Ezeiza, Aeroparque and any other configured). Data comes from the `flights` function (shared cache).
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { backend, type BoardFlight, type FlightBoard, type FlightStatus, type MyFlight } from "../lib/backend";
 import { cx, fmtTime } from "../lib/format";
+import { useConfig } from "../pages/BookingPage";
 
 const STATUS: Record<FlightStatus, [string, string]> = {
   scheduled: ["Programado", "bg-ink-700 text-ink-200"], delayed: ["Demorado", "bg-amber-500/20 text-amber-300"],
@@ -36,7 +37,9 @@ function Times({ f }: { f: BoardFlight }) {
 
 export function FlightsPanel({ showMine = false, compact = false }: { showMine?: boolean; compact?: boolean }) {
   const [view, setView] = useState<"mine" | "arr" | "dep">(showMine ? "mine" : "arr");
-  const [airport, setAirport] = useState<"EZE" | "AEP">("EZE");
+  const [airport, setAirport] = useState<string>("EZE");
+  const cfg = useConfig();
+  const airports = cfg?.airports.length ? cfg.airports : [{ iata: "EZE", name: "Ezeiza", shortName: "Ezeiza (EZE)" }, { iata: "AEP", name: "Aeroparque", shortName: "Aeroparque (AEP)" }];
   const [board, setBoard] = useState<FlightBoard | null>(null);
   const [mine, setMine] = useState<{ flights: MyFlight[]; configured: boolean } | null>(null);
   const [q, setQ] = useState("");
@@ -73,7 +76,7 @@ export function FlightsPanel({ showMine = false, compact = false }: { showMine?:
         </div>
         {view !== "mine" && (
           <div className="flex rounded-lg bg-ink-900 p-1 text-sm">
-            {(["EZE", "AEP"] as const).map((a) => (
+            {airports.map(({ iata: a }) => (
               <button key={a} onClick={() => setAirport(a)} className={cx("rounded-md px-3 py-1.5 font-mono font-bold", airport === a ? "bg-cab-500 text-ink-950" : "text-ink-400")}>{a}</button>
             ))}
           </div>
@@ -138,7 +141,7 @@ export function FlightsPanel({ showMine = false, compact = false }: { showMine?:
             ))}
           </ul>
           <p className="text-[11px] text-ink-500">
-            {board.airport === "EZE" ? "Ezeiza" : "Aeroparque"} · {view === "arr" ? "llegadas desde 1 h atrás" : "salidas"} · próximas 8 h
+            {(() => { const a = airports.find((x) => x.iata === board.airport); return a?.shortName?.replace(/\s*\([A-Z]{3}\)$/, "") || a?.name || board.airport; })()} · {view === "arr" ? "llegadas desde 1 h atrás" : "salidas"} · próximas 8 h
             {board.fetchedAt ? ` · datos de las ${fmtTime(board.fetchedAt)}` : ""}{board.stale ? " (sin actualizar)" : ""}
           </p>
         </>

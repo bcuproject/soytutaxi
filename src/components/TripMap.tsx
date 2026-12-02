@@ -15,6 +15,10 @@ const BA: Pt = { lat: -34.6037, lng: -58.3816 };
 const AIRPORTS: { re: RegExp; pt: Pt }[] = [
   { re: /\bEZE\b|ezeiza/i, pt: { lat: -34.8222, lng: -58.5358 } },
   { re: /\bAEP\b|aeroparque|jorge newbery/i, pt: { lat: -34.5592, lng: -58.4156 } },
+  // Other cities (demo, 2 Dec) — the airports table is the source; these are only map pins.
+  { re: /\bBRC\b|teniente (luis )?candelaria/i, pt: { lat: -41.1512, lng: -71.1578 } },
+  { re: /\bMDZ\b|plumerillo/i, pt: { lat: -32.8317, lng: -68.7929 } },
+  { re: /\bCOR\b|taravella|pajas blancas/i, pt: { lat: -31.3236, lng: -64.2080 } },
 ];
 
 // ---- addresses → coordinates (Nominatim), cached on the phone so each address is looked up once

@@ -2,7 +2,7 @@
 import type { Locale } from "../domain/types.ts";
 
 const es = {
-  welcome: "¡Hola{name}! 🚕 Soy tu asistente de traslados. Reservo traslados entre Ezeiza o Aeroparque y la ciudad, con tarifa fija.\n\nPodés escribirme todo junto, por ejemplo: _\"Llego a Ezeiza mañana 10:30 en AR1303, voy a Palermo, somos 2 con 2 valijas\"_.\n\nO tocá un botón (o escribí *1* reservar · *2* mi reserva · *3* hablar con alguien).",
+  welcome: "¡Hola{name}! 🚕 Soy tu asistente de traslados. Reservo traslados entre {airports} y la ciudad, con tarifa fija.\n\nPodés escribirme todo junto, por ejemplo: _\"Llego a Ezeiza mañana 10:30 en AR1303, voy a Palermo, somos 2 con 2 valijas\"_.\n\nO tocá un botón (o escribí *1* reservar · *2* mi reserva · *3* hablar con alguien).",
   nPayDueCta: "🚕 *¡Tenemos chofer para {ref}!*\n\n{route}\n🗓️ {when}\n\nPara confirmarlo, pagá *{price}* con el botón (el chofer queda reservado unos minutos).",
   btnPayNow: "💳 Pagar ahora",
   nPayDue: "🚕 *¡Tenemos chofer para {ref}!*\n\n{route}\n🗓️ {when}\n\nPara confirmarlo, pagá *{price}* en este link de pago seguro (el chofer queda reservado unos minutos):\n{url}",
@@ -24,7 +24,7 @@ const es = {
   askPickupCity: "¿Dónde te buscamos? (calle y número, o nombre del lugar)\nTambién podés mandar tu ubicación 📍",
   askDropoff: "¿A dónde vas? (calle y número, o nombre del lugar)",
   addrNotFoundDrop: "📍 No encontré el destino en el mapa. Mandame *calle y altura* o el *nombre del lugar*.",
-  askAirport: "¿Qué aeropuerto?", btnEZE: "Ezeiza (EZE)", btnAEP: "Aeroparque (AEP)",
+  askAirport: "¿Qué aeropuerto?", btnEZE: "Ezeiza (EZE)", btnAEP: "Aeroparque (AEP)", airportButton: "Elegir aeropuerto",
   askZone: "¿En qué zona de la ciudad es {endpoint}?", zoneButton: "Elegir zona",
   endpointFrom: "el destino", endpointTo: "la búsqueda",
   askAddress: "¿Cuál es la dirección o el hotel en *{zone}*? (calle y número, o nombre del hotel)\nTambién podés mandar tu ubicación 📍",
@@ -182,7 +182,7 @@ const es = {
 type Copy = typeof es;
 
 const en: Copy = {
-  welcome: "Hi{name}! 🚕 I'm your transfer assistant. I book fixed-fare transfers between Ezeiza or Aeroparque and the city.\n\nYou can send everything at once, e.g. _\"Landing at Ezeiza tomorrow 10:30 on AR1303, going to Palermo, 2 people with 2 suitcases\"_.\n\nOr tap a button (or type *1* book · *2* my booking · *3* talk to a person).",
+  welcome: "Hi{name}! 🚕 I'm your transfer assistant. I book fixed-fare transfers between {airports} and the city.\n\nYou can send everything at once, e.g. _\"Landing at Ezeiza tomorrow 10:30 on AR1303, going to Palermo, 2 people with 2 suitcases\"_.\n\nOr tap a button (or type *1* book · *2* my booking · *3* talk to a person).",
   nPayDueCta: "🚕 *We have a driver for {ref}!*\n\n{route}\n🗓️ {when}\n\nTo confirm, pay *{price}* with the button (the driver is held for a few minutes).",
   btnPayNow: "💳 Pay now",
   nPayDue: "🚕 *We have a driver for {ref}!*\n\n{route}\n🗓️ {when}\n\nTo confirm, pay *{price}* with this secure payment link (the driver is held for a few minutes):\n{url}",
@@ -204,7 +204,7 @@ const en: Copy = {
   askPickupCity: "Where should we pick you up? (street and number, or place name)\nYou can also share your location 📍",
   askDropoff: "Where are you going? (street and number, or place name)",
   addrNotFoundDrop: "📍 I couldn't find the destination on the map. Send me the *street and number* or the *place name*.",
-  askAirport: "Which airport?", btnEZE: "Ezeiza (EZE)", btnAEP: "Aeroparque (AEP)",
+  askAirport: "Which airport?", btnEZE: "Ezeiza (EZE)", btnAEP: "Aeroparque (AEP)", airportButton: "Choose airport",
   askZone: "Which city area is {endpoint} in?", zoneButton: "Choose area",
   endpointFrom: "your destination", endpointTo: "your pickup",
   askAddress: "What's the address or hotel in *{zone}*? (street and number, or hotel name)\nYou can also share your location 📍",

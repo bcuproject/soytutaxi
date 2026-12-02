@@ -1,6 +1,7 @@
 // Facts shared by the WhatsApp assistant and Sofía (voice): the operator's real rules, and what we know about
 // the person on this number (bookings with live ride details, recent WhatsApp messages, previous calls).
 // Times are pre-formatted in Buenos Aires time so the AI never has to convert UTC.
+import { arrivalBuffers, cityOfAirport, cityOfZone, offeredAirports } from "../domain/airports.ts";
 import { formatMoney } from "../domain/fare.ts";
 import { utcToLocalDate } from "../domain/time.ts";
 import type { Locale, OperatorConfig } from "../domain/types.ts";
@@ -48,15 +49,16 @@ export function operatorFacts(cfg: OperatorConfig, now: Date) {
   return {
     demo: cfg.demoMode || cfg.policy.isDemo,
     now: localWhen(now.toISOString(), cfg.timezone, "es-AR"), today: utcToLocalDate(now, cfg.timezone),
-    airports: cfg.airports.filter((a) => a.active).map((a) => ({ code: a.iata, name: a.name, meetingPointEs: a.meetingPointEs, meetingPointEn: a.meetingPointEn })),
-    zones: cfg.zones.filter((z) => z.active).map((z) => ({ code: z.code, name: z.name })),
+    // Each airport serves the zones of its own city (Buenos Aires, Bariloche, Mendoza, Córdoba…).
+    airports: offeredAirports(cfg).map((a) => ({ code: a.iata, name: a.name, city: cityOfAirport(a), meetingPointEs: a.meetingPointEs, meetingPointEn: a.meetingPointEn })),
+    zones: cfg.zones.filter((z) => z.active).map((z) => ({ code: z.code, name: z.name, city: cityOfZone(z) })),
     vehicles: cfg.vehicleClasses.filter((v) => v.active).map((v) => ({ code: v.code, es: v.labelEs, en: v.labelEn,
       maxPassengers: v.maxPassengers, maxLargeBags: v.maxLargeBags, maxCarryOn: v.maxCarryOn })),
     rules: {
       leadTimeHours: Math.round(pc.lead_time_minutes / 60), maxAdvanceDays: pc.max_advance_days,
       freeCancellationHoursBefore: pc.cancellation.free_until_hours_before, refundPercentAfter: pc.cancellation.refund_percent_after,
       freeWaitAirportMinutes: pc.waiting.free_wait_minutes_airport, freeWaitCityMinutes: pc.waiting.free_wait_minutes_city,
-      arrivalPickupBufferMinutes: pc.arrival_buffer_minutes, paymentModes: pc.allowed_payment_modes, flightTracked: true,
+      arrivalPickupBufferMinutes: arrivalBuffers(cfg, pc.arrival_buffer_minutes), paymentModes: pc.allowed_payment_modes, flightTracked: true,
     },
   };
 }

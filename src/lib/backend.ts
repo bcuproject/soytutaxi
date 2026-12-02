@@ -166,7 +166,7 @@ export interface Backend {
   alertPhones(): Promise<string[]>;
   setAlertPhones(phones: string[]): Promise<string[]>;
   callbackDone(callId: string): Promise<void>;
-  flightBoard(airport: "EZE" | "AEP", dir: "arr" | "dep"): Promise<FlightBoard>;
+  flightBoard(airport: string, dir: "arr" | "dep"): Promise<FlightBoard>;
   decidePickup(bookingId: string, version: number, approve: boolean, releaseOnConflict?: boolean): Promise<{ releasedDriver?: boolean }>;
   refund(bookingId: string, amountMinor: number, reason: string): Promise<void>;
   paymentSettings(): Promise<{ currency: string; fx: Record<string, number> }>;
@@ -615,7 +615,7 @@ class DemoBackend implements Backend {
       handledBy: "desk", wantsCallback: false, botNote: null, callbackDoneAt: null });
     this.notify("wa_calls");
   }
-  async flightBoard(airport: "EZE" | "AEP", dir: "arr" | "dep"): Promise<FlightBoard> {
+  async flightBoard(airport: string, dir: "arr" | "dep"): Promise<FlightBoard> {
     return { airport, direction: dir, fetchedAt: new Date().toISOString(), stale: false, flights: demoFlights(airport, dir) };
   }
   async myFlights() { return { flights: [] as MyFlight[], configured: true }; }
@@ -807,7 +807,7 @@ function demoFlight(r: DispatchRow): DispatchRow {
 }
 
 /** Demo airport board: plausible flights around now (not real data). */
-function demoFlights(airport: "EZE" | "AEP", dir: "arr" | "dep"): BoardFlight[] {
+function demoFlights(airport: string, dir: "arr" | "dep"): BoardFlight[] {
   const now = Date.now(), H = 3600_000;
   const rows: [number, string, string, string, string, number, FlightStatus, string | null][] = airport === "EZE"
     ? (dir === "arr"
@@ -1132,7 +1132,7 @@ class SupabaseBackend implements Backend {
     if (!res.ok) throw new CommandError(body?.error?.code ?? "flights_error");
     return body as T;
   }
-  async flightBoard(airport: "EZE" | "AEP", dir: "arr" | "dep") { return this.flightsGet<FlightBoard>(`/board?airport=${airport}&dir=${dir}`); }
+  async flightBoard(airport: string, dir: "arr" | "dep") { return this.flightsGet<FlightBoard>(`/board?airport=${airport}&dir=${dir}`); }
   async decidePickup(bookingId: string, version: number, approve: boolean, releaseOnConflict = false) {
     return this.rpc<{ releasedDriver?: boolean }>("dispatch_pickup_decide", { p_booking: bookingId, p_expected_version: version, p_approve: approve, p_release_on_conflict: releaseOnConflict });
   }

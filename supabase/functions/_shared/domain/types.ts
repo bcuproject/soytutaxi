@@ -33,6 +33,20 @@ export interface Airport {
   lat: number;
   lng: number;
   active: boolean;
+  // Per-airport settings (airports table, 2 Dec). Optional so older rows/fixtures still work; see airportSettings().
+  /** The city it serves: only zones of the same city are offered and priced from it. Default "Buenos Aires". */
+  city?: string;
+  /** Short label for WhatsApp buttons (≤ 20 characters), e.g. "Bariloche (BRC)". */
+  shortName?: string | null;
+  /** Words passengers use for it, lower case without accents ("bariloche", "el plumerillo"). */
+  aliases?: string[];
+  /** Minutes after landing the driver meets them, when the policy has no value for this IATA. */
+  arrivalBufferMin?: number | null;
+  /** Minutes before a departing flight we suggest the pickup. */
+  departureLeadMin?: number | null;
+  /** Mostly international flights (longer check-in). */
+  mostlyInternational?: boolean;
+  sortOrder?: number;
 }
 
 /** GeoJSON-style polygon: outer ring of [lng, lat] pairs. */
@@ -44,6 +58,8 @@ export interface Zone {
   name: string;
   polygon: Ring[];
   active: boolean;
+  /** The city the zone is in (matches Airport.city). Default "Buenos Aires". */
+  city?: string;
 }
 
 export interface FareRule {

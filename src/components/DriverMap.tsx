@@ -18,6 +18,9 @@ export const STATUS_ES: Record<BoardRow["mapStatus"], string> = {
 const AIRPORTS = [
   { iata: "EZE", lat: -34.8222, lng: -58.5358 },
   { iata: "AEP", lat: -34.5592, lng: -58.4156 },
+  { iata: "BRC", lat: -41.1512, lng: -71.1578 },
+  { iata: "MDZ", lat: -32.8317, lng: -68.7929 },
+  { iata: "COR", lat: -31.3236, lng: -64.2080 },
 ];
 
 function carIcon(r: BoardRow, selected: boolean): L.DivIcon {

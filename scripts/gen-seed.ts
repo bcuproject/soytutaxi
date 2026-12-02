@@ -27,11 +27,12 @@ for (const v of DEMO_VEHICLE_CLASSES) {
 values (${OP}, ${q(v.code)}, ${q(v.labelEs)}, ${q(v.labelEn)}, ${v.maxPassengers}, ${v.maxLargeBags}, ${v.maxCarryOn}, ${q(v.maxBagUnits)}, ${v.sortOrder}, ${v.active}) on conflict do nothing;`);
 }
 for (const a of DEMO_AIRPORTS) {
-  out.push(`insert into public.airports (id, operator_id, iata, name, meeting_point_es, meeting_point_en, lat, lng, active)
-values (${q(a.id)}, ${OP}, ${q(a.iata)}, ${q(a.name)}, ${q(a.meetingPointEs)}, ${q(a.meetingPointEn)}, ${a.lat}, ${a.lng}, ${a.active}) on conflict do nothing;`);
+  const aliases = `array[${(a.aliases ?? []).map(q).join(", ")}]::text[]`;
+  out.push(`insert into public.airports (id, operator_id, iata, name, meeting_point_es, meeting_point_en, lat, lng, active, city, short_name, aliases, arrival_buffer_minutes, departure_lead_minutes, mostly_international, sort_order)
+values (${q(a.id)}, ${OP}, ${q(a.iata)}, ${q(a.name)}, ${q(a.meetingPointEs)}, ${q(a.meetingPointEn)}, ${a.lat}, ${a.lng}, ${a.active}, ${q(a.city ?? "Buenos Aires")}, ${q(a.shortName ?? null)}, ${aliases}, ${q(a.arrivalBufferMin ?? null)}, ${q(a.departureLeadMin ?? null)}, ${a.mostlyInternational ?? false}, ${a.sortOrder ?? 100}) on conflict do nothing;`);
 }
 for (const z of DEMO_ZONES) {
-  out.push(`insert into public.zones (id, operator_id, code, name, polygon) values (${q(z.id)}, ${OP}, ${q(z.code)}, ${q(z.name)}, ${j(z.polygon)}) on conflict do nothing;`);
+  out.push(`insert into public.zones (id, operator_id, code, name, polygon, city) values (${q(z.id)}, ${OP}, ${q(z.code)}, ${q(z.name)}, ${j(z.polygon)}, ${q(z.city ?? "Buenos Aires")}) on conflict do nothing;`);
 }
 out.push(`insert into public.policies (id, operator_id, version, label, is_demo, config, effective_from)
 values (${q(DEMO_POLICY.id)}, ${OP}, ${DEMO_POLICY.version}, ${q(DEMO_POLICY.label)}, true, ${j(DEMO_POLICY.config)}, '2026-01-01T00:00:00Z') on conflict do nothing;`);

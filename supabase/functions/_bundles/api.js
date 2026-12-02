@@ -48,6 +48,35 @@ function matchFare(rules, q) {
   };
 }
 
+// supabase/functions/_shared/domain/airports.ts
+var DEFAULT_CITY = "Buenos Aires";
+var CITY_PLACE_IATA = "CIU";
+var cityOfAirport = (a) => a?.city || DEFAULT_CITY;
+var cityOfZone = (z) => z?.city || DEFAULT_CITY;
+var order = (a) => a.sortOrder ?? (a.iata === "EZE" ? 10 : a.iata === "AEP" ? 20 : 100);
+function offeredAirports(cfg) {
+  return cfg.airports.filter((a) => a.active && a.iata !== CITY_PLACE_IATA).sort((a, b) => order(a) - order(b) || a.iata.localeCompare(b.iata));
+}
+function airportByIata(cfg, iata) {
+  const code = String(iata ?? "").toUpperCase();
+  return code ? cfg.airports.find((a) => a.iata === code) : void 0;
+}
+function zonesForAirport(cfg, iata) {
+  const active = cfg.zones.filter((z) => z.active);
+  const airport = airportByIata(cfg, iata);
+  if (!airport) return active;
+  const city = cityOfAirport(airport);
+  return active.filter((z) => cityOfZone(z) === city);
+}
+function mostlyInternational(a) {
+  return a.mostlyInternational ?? a.iata === "EZE";
+}
+function arrivalBuffers(cfg, policy) {
+  const out = {};
+  for (const a of cfg.airports) if (a.arrivalBufferMin != null) out[a.iata] = a.arrivalBufferMin;
+  return { ...out, ...policy };
+}
+
 // supabase/functions/_shared/domain/geo.ts
 function pointInRing(lng, lat, ring) {
   let inside = false;
@@ -190,6 +219,7 @@ function computeQuote(input, cfg, opts) {
   if (!airport) errors.push({ field: "airport", code: "unsupported_airport" });
   const zone = cfg.zones.find((z) => z.active && z.code === input.zoneCode);
   if (!zone) errors.push({ field: "zoneCode", code: "outside_service_area" });
+  else if (airport && cityOfZone(zone) !== cityOfAirport(airport)) errors.push({ field: "zoneCode", code: "zone_not_served_from_airport" });
   const text = String(input.place?.text ?? "").trim();
   if (text.length < 3) errors.push({ field: "place.text", code: "required" });
   if (text.length > 300) errors.push({ field: "place.text", code: "too_long" });
@@ -226,7 +256,7 @@ function computeQuote(input, cfg, opts) {
   let flightInfo = null;
   if (input.direction === "from_airport") {
     const arrival = localToUtc(input.date, input.time, tz);
-    let buffer = pol.arrival_buffer_minutes[airport.iata] ?? 45;
+    let buffer = pol.arrival_buffer_minutes[airport.iata] ?? airport.arrivalBufferMin ?? 45;
     if (input.pickupTime && isValidLocalTime(input.pickupTime)) {
       for (const day of [input.date, addDaysLocal(input.date, 1)]) {
         const asked = localToUtc(day, input.pickupTime, tz);
@@ -523,6 +553,11 @@ function areaOnly(text, zoneNames = []) {
 }
 
 // supabase/functions/_shared/geo/google.ts
+function nearAirport(cfg, iata) {
+  const a = airportByIata(cfg, iata);
+  const city = cityOfAirport(a);
+  return a && city !== "Buenos Aires" && Number.isFinite(a.lat) && Number.isFinite(a.lng) ? { city, lat: a.lat, lng: a.lng } : void 0;
+}
 var BA = { latitude: -34.6037, longitude: -58.3816 };
 var POI_TYPES = ["establishment", "point_of_interest", "airport", "premise", "subpremise", "transit_station", "train_station", "intersection", "lodging"];
 var PLACE_TYPES = [
@@ -686,11 +721,12 @@ function googleGeocoder(key2, fetchImpl = fetch) {
       console.warn(`google ${what}: ${status2}${msg ? ` (${String(msg).slice(0, 160)})` : ""}`);
     }
   }
-  async function places(q) {
+  const bias = (near) => ({ circle: { center: near ? { latitude: near.lat, longitude: near.lng } : BA, radius: near ? 4e4 : 5e4 } });
+  async function places(q, near) {
     const r = await fetchImpl("https://places.googleapis.com/v1/places:searchText", {
       method: "POST",
       headers: { "content-type": "application/json", "x-goog-api-key": key2, "x-goog-fieldmask": "places.displayName,places.formattedAddress,places.location,places.types" },
-      body: JSON.stringify({ textQuery: q, regionCode: "ar", languageCode: "es", maxResultCount: 5, locationBias: { circle: { center: BA, radius: 5e4 } } }),
+      body: JSON.stringify({ textQuery: q, regionCode: "ar", languageCode: "es", maxResultCount: 5, locationBias: bias(near) }),
       signal: AbortSignal.timeout(6e3)
     }).catch(() => null);
     if (r && !r.ok) warn("places", String(r.status), await r.text().catch(() => ""));
@@ -713,9 +749,10 @@ function googleGeocoder(key2, fetchImpl = fetch) {
     if (!p) console.log(JSON.stringify({ geo: "places_miss", q: q.slice(0, 80), got: list.slice(0, 3).map((x) => ({ name: x.displayName?.text ?? "", types: (x.types ?? []).slice(0, 5) })) }));
     return p ? tidy(p) : null;
   }
-  async function geocode(q) {
+  async function geocode(q, near) {
     const u = new URL("https://maps.googleapis.com/maps/api/geocode/json");
-    u.searchParams.set("address", /buenos aires|argentina|caba|tigre/i.test(q) ? q : `${q}, Buenos Aires, Argentina`);
+    const plain = (x) => x.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    u.searchParams.set("address", near ? plain(q).includes(plain(near.city)) || /argentina/i.test(q) ? q : `${q}, ${near.city}, Argentina` : /buenos aires|argentina|caba|tigre/i.test(q) ? q : `${q}, Buenos Aires, Argentina`);
     u.searchParams.set("region", "ar");
     u.searchParams.set("components", "country:AR");
     u.searchParams.set("language", "es");
@@ -747,24 +784,24 @@ function googleGeocoder(key2, fetchImpl = fetch) {
     if (!rt?.distanceMeters) return null;
     return { km: rt.distanceMeters / 1e3, min: Math.round(parseFloat(String(rt.duration ?? "0")) / 60) };
   }
-  async function findRaw(q) {
-    const local = localPlace(q);
+  async function findRaw(q, near) {
+    const local = near ? null : localPlace(q);
     if (local) {
       const hit = await geocode(local.search);
       if (hit) return { ...hit, label: `${local.name}, ${hit.label}` };
     }
     if (looksLikePlace(q)) {
-      const p = await places(q);
+      const p = await places(q, near);
       if (p) return p;
     }
-    return await geocode(q) ?? (looksLikePlace(q) ? null : await places(q));
+    return await geocode(q, near) ?? (looksLikePlace(q) ? null : await places(q, near));
   }
   return {
     route,
-    async find(text) {
+    async find(text, near) {
       const q = String(text ?? "").trim().slice(0, 200);
       if (q.length < 3) return null;
-      const hit = await findRaw(q);
+      const hit = await findRaw(q, near);
       if (hit && !hit.differs && !matchesTyped(q, hit.label)) {
         console.log(JSON.stringify({ geo: "name_mismatch", q: q.slice(0, 80), got: hit.label.slice(0, 80) }));
         return { ...hit, differs: true };
@@ -782,13 +819,13 @@ function googleGeocoder(key2, fetchImpl = fetch) {
       if (!top?.geometry?.location) return null;
       return { label: `${name} (barrio)`, lat: top.geometry.location.lat, lng: top.geometry.location.lng };
     },
-    async candidates(text) {
+    async candidates(text, near) {
       const q = String(text ?? "").trim().slice(0, 200);
       if (q.length < 3) return [];
       const r = await fetchImpl("https://places.googleapis.com/v1/places:searchText", {
         method: "POST",
         headers: { "content-type": "application/json", "x-goog-api-key": key2, "x-goog-fieldmask": "places.displayName,places.formattedAddress,places.location,places.types" },
-        body: JSON.stringify({ textQuery: q, regionCode: "ar", languageCode: "es", maxResultCount: 6, locationBias: { circle: { center: BA, radius: 5e4 } } }),
+        body: JSON.stringify({ textQuery: q, regionCode: "ar", languageCode: "es", maxResultCount: 6, locationBias: bias(near) }),
         signal: AbortSignal.timeout(6e3)
       }).catch(() => null);
       const j = r?.ok ? await r.json().catch(() => null) : null;
@@ -804,8 +841,10 @@ function keepTyped(result, side, typed) {
 async function quoteWithPlace(input, cfg, opts, geo2, zoneName, keepZone = false) {
   const plain = () => computeQuote(input, cfg, opts);
   if (!geo2 || !input.place?.text) return { result: plain(), found: null, zoneChangedTo: null, outsideZones: false };
+  const near = nearAirport(cfg, input.airport);
+  const cityZones = zonesForAirport(cfg, input.airport);
   const query = zoneName && !new RegExp(zoneName.split(/[ /(]/)[0], "i").test(input.place.text) ? `${input.place.text}, ${zoneName}` : input.place.text;
-  let found = await geo2.find(query).catch(() => null) ?? (query !== input.place.text ? await geo2.find(input.place.text).catch(() => null) : null);
+  let found = await geo2.find(query, near).catch(() => null) ?? (query !== input.place.text ? await geo2.find(input.place.text, near).catch(() => null) : null);
   if (found?.differs) {
     return { result: plain(), found: null, zoneChangedTo: null, outsideZones: false, suggestion: found.label };
   }
@@ -815,14 +854,14 @@ async function quoteWithPlace(input, cfg, opts, geo2, zoneName, keepZone = false
   let result = computeQuote(at, cfg, opts);
   let zoneChangedTo = null, outsideZones = false;
   if (result.kind === "invalid" && result.errors.some((e) => e.field === "place.coordinates")) {
-    const inside = keepZone ? [] : zonesContaining(found.lng, found.lat, cfg.zones);
-    const near = keepZone || inside.length ? void 0 : zoneFor(found.lng, found.lat, cfg.zones);
+    const inside = keepZone ? [] : zonesContaining(found.lng, found.lat, cityZones);
+    const nearest = keepZone || inside.length ? void 0 : zoneFor(found.lng, found.lat, cityZones);
     if (inside.length) {
       zoneChangedTo = inside[0].code;
       result = computeQuote({ ...at, zoneCode: inside[0].code }, cfg, opts);
-    } else if (near) {
-      if (near.code !== input.zoneCode) zoneChangedTo = near.code;
-      result = computeQuote({ ...input, zoneCode: near.code, place: { text: found.label } }, cfg, opts);
+    } else if (nearest) {
+      if (nearest.code !== input.zoneCode) zoneChangedTo = nearest.code;
+      result = computeQuote({ ...input, zoneCode: nearest.code, place: { text: found.label } }, cfg, opts);
       if (result.kind !== "invalid") {
         const city = result.journey.direction === "from_airport" ? result.journey.dropoff : result.journey.pickup;
         city.lat = found.lat;
@@ -1130,8 +1169,8 @@ async function getConfig(ctx) {
   return {
     operator: { slug: cfg.slug, name: cfg.name, timezone: cfg.timezone, demoMode: cfg.demoMode },
     vehicleClasses: cfg.vehicleClasses.filter((v) => v.active).sort((a, b) => a.sortOrder - b.sortOrder),
-    airports: cfg.airports.filter((a) => a.active).map(({ id: _id, ...a }) => a),
-    zones: cfg.zones.filter((z) => z.active).map((z) => ({ code: z.code, name: z.name })),
+    airports: offeredAirports(cfg).map(({ id: _id, aliases: _al, ...a }) => ({ ...a, city: cityOfAirport(a) })),
+    zones: cfg.zones.filter((z) => z.active).map((z) => ({ code: z.code, name: z.name, city: cityOfZone(z) })),
     policy: {
       version: cfg.policy.version,
       isDemo: cfg.policy.isDemo,
@@ -1139,7 +1178,7 @@ async function getConfig(ctx) {
       maxAdvanceDays: p.max_advance_days,
       quoteExpiryMinutes: p.quote_expiry_minutes,
       allowedPaymentModes: p.allowed_payment_modes,
-      arrivalBufferMinutes: p.arrival_buffer_minutes,
+      arrivalBufferMinutes: arrivalBuffers(cfg, p.arrival_buffer_minutes),
       cancellation: p.cancellation,
       waiting: p.waiting,
       turnaroundMinutes: p.turnaround_minutes,
@@ -1224,7 +1263,7 @@ async function postPickupSuggestion(req, ctx, now) {
     departure = departureFromLocal(date, time, cfg.timezone);
   }
   if (departure.getTime() < now.getTime()) throw new ApiError(422, "departure_in_past");
-  if (international === null) international = airport.iata === "EZE";
+  if (international === null) international = mostlyInternational(airport);
   const rules = cfg.fareRules.filter((r) => r.active && r.direction === "to_airport" && r.airportId === airport.id && (r.zoneId === (zone?.id ?? null) || r.zoneId === null));
   const driveMin = rules.length ? Math.max(...rules.map((r) => r.estDurationMin)) : 60;
   const pc = cfg.policy.config;
@@ -1387,6 +1426,25 @@ function parseDateRange(r) {
   return { from: m[1] || "0001-01-01", to: m[2] ? m[2] : null };
 }
 function rowsToConfig(op, vc, ap, zn, fr, pol) {
+  const airports = ap.map((a) => ({
+    id: a.id,
+    iata: a.iata,
+    name: a.name,
+    meetingPointEs: a.meeting_point_es,
+    meetingPointEn: a.meeting_point_en,
+    lat: a.lat,
+    lng: a.lng,
+    active: a.active,
+    // Per-airport settings (2 Dec); absent on databases before that migration.
+    ...a.city !== void 0 ? { city: a.city } : {},
+    ...a.short_name !== void 0 ? { shortName: a.short_name } : {},
+    ...Array.isArray(a.aliases) ? { aliases: a.aliases } : {},
+    ...a.arrival_buffer_minutes !== void 0 ? { arrivalBufferMin: a.arrival_buffer_minutes } : {},
+    ...a.departure_lead_minutes !== void 0 ? { departureLeadMin: a.departure_lead_minutes } : {},
+    ...a.mostly_international !== void 0 ? { mostlyInternational: a.mostly_international } : {},
+    ...a.sort_order !== void 0 ? { sortOrder: a.sort_order } : {}
+  }));
+  const config = { ...pol.config, arrival_buffer_minutes: arrivalBuffers({ airports }, pol.config?.arrival_buffer_minutes ?? {}) };
   return {
     operatorId: op.id,
     slug: op.slug,
@@ -1404,17 +1462,8 @@ function rowsToConfig(op, vc, ap, zn, fr, pol) {
       sortOrder: v.sort_order,
       active: v.active
     })),
-    airports: ap.map((a) => ({
-      id: a.id,
-      iata: a.iata,
-      name: a.name,
-      meetingPointEs: a.meeting_point_es,
-      meetingPointEn: a.meeting_point_en,
-      lat: a.lat,
-      lng: a.lng,
-      active: a.active
-    })),
-    zones: zn.map((z) => ({ id: z.id, code: z.code, name: z.name, polygon: z.polygon, active: z.active })),
+    airports,
+    zones: zn.map((z) => ({ id: z.id, code: z.code, name: z.name, polygon: z.polygon, active: z.active, ...z.city !== void 0 ? { city: z.city } : {} })),
     fareRules: fr.map((f) => {
       const eff = parseDateRange(String(f.effective));
       return {
@@ -1437,7 +1486,7 @@ function rowsToConfig(op, vc, ap, zn, fr, pol) {
         minTotalMinor: f.min_total_minor == null ? null : Number(f.min_total_minor)
       };
     }),
-    policy: { id: pol.id, version: pol.version, label: pol.label, isDemo: pol.is_demo, config: pol.config }
+    policy: { id: pol.id, version: pol.version, label: pol.label, isDemo: pol.is_demo, config }
   };
 }
 

@@ -14,6 +14,7 @@ import { ApiError, type CancelTerms, type Store } from "../api/store.ts";
 import type { BookingSummary } from "./engine.ts";
 import type { Outbound } from "./meta.ts";
 import { customerFacts, operatorFacts, type CustomerContext } from "./facts.ts";
+import { airportForZone } from "../domain/airports.ts";
 import { quoteCity, quoteWithPlace, type Geocoder } from "../geo/google.ts";
 
 // ------------------------------------------------------------------------------------------ tokens
@@ -200,7 +201,8 @@ const int = (v: unknown) => (Number.isInteger(v) ? (v as number) : typeof v === 
 
 const PROBLEM: Record<string, [string, string]> = {
   outside_service_area: ["esa zona no está en nuestro servicio", "that area isn't in our service zones"],
-  unsupported_airport: ["solo operamos Ezeiza y Aeroparque", "we only serve Ezeiza and Aeroparque"],
+  unsupported_airport: ["ese aeropuerto no lo operamos (solo los aeropuertos de la lista)", "we don't serve that airport (only the airports listed)"],
+  zone_not_served_from_airport: ["esa zona es de otra ciudad: cada aeropuerto lleva a las zonas de su ciudad", "that area is in another city: each airport serves its own city's areas"],
   invalid_flight: ["el número de vuelo no parece válido", "the flight number doesn't look valid"],
   required: ["falta un dato", "a detail is missing"],
   invalid_date: ["la fecha no es válida", "the date isn't valid"],
@@ -307,8 +309,10 @@ export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>)
           }
         }
       }
+      // An airport not said but a zone of a city with one airport (Godoy Cruz → MDZ): that airport.
+      const airportCode = city ? "" : str(args.airport, 3).toUpperCase() || (zone ? airportForZone(cfg, zone.code)?.iata ?? "" : "");
       const journey = {
-        direction, airport: city ? "" : str(args.airport, 3).toUpperCase(), zoneCode: zone?.code ?? str(args.zone, 40),
+        direction, airport: airportCode, zoneCode: zone?.code ?? str(args.zone, 40),
         place: { text: str(args.address), lat: null, lng: null }, date: str(args.date, 10), time: str(args.time, 5),
         ...(city ? { dropoff: { text: str(args.dropoffAddress) } } : {}),
         flightDesignator: direction === "from_airport" ? str(args.flight, 10) || null : null,

@@ -166,7 +166,8 @@ describe("zone gaps (30/11: Hotel Familiar Gorriti is 50 m south of the Palermo 
     expect(zoneFor(-58.4204, -34.5954, cfg.zones)?.code).toBe("palermo");          // Gorriti 3944
     expect(zoneFor(-58.43, -34.58, cfg.zones)?.code).toBe("palermo");              // inside
     expect(zoneFor(-58.5, -34.7, cfg.zones)).toBeUndefined();                       // really outside (≈10 km)
-    expect(zoneFor(-64.18, -31.4, cfg.zones)).toBeUndefined();                      // Córdoba
+    expect(zoneFor(-60.65, -32.95, cfg.zones)).toBeUndefined();                     // Rosario: no zones there
+    expect(zoneFor(-64.18, -31.41, cfg.zones)?.code).toBe("cordoba_centro");        // Córdoba has its own (demo) zones
   });
 
   it("quotes Gorriti 3944 as Palermo with the map point confirmed, for typed and shared locations", async () => {

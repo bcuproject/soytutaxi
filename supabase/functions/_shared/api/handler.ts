@@ -8,6 +8,7 @@ import type { BookingSource, ContactInput, JourneyInput, Locale, OperatorConfig,
 import { ApiError, type Actor, type Store } from "./store.ts";
 
 import type { FlightProvider } from "../flights/aerodatabox.ts";
+import { arrivalBuffers, cityOfAirport, cityOfZone, mostlyInternational, offeredAirports } from "../domain/airports.ts";
 import { AR_AIRPORTS, DEFAULT_PICKUP_CFG, departureFromLocal, suggestPickup } from "../domain/pickupSuggest.ts";
 
 export interface HandlerContext {
@@ -142,13 +143,13 @@ async function getConfig(ctx: HandlerContext) {
   return {
     operator: { slug: cfg.slug, name: cfg.name, timezone: cfg.timezone, demoMode: cfg.demoMode },
     vehicleClasses: cfg.vehicleClasses.filter((v) => v.active).sort((a, b) => a.sortOrder - b.sortOrder),
-    airports: cfg.airports.filter((a) => a.active).map(({ id: _id, ...a }) => a),
-    zones: cfg.zones.filter((z) => z.active).map((z) => ({ code: z.code, name: z.name })),
+    airports: offeredAirports(cfg).map(({ id: _id, aliases: _al, ...a }) => ({ ...a, city: cityOfAirport(a) })),
+    zones: cfg.zones.filter((z) => z.active).map((z) => ({ code: z.code, name: z.name, city: cityOfZone(z) })),
     policy: {
       version: cfg.policy.version, isDemo: cfg.policy.isDemo,
       leadTimeMinutes: p.lead_time_minutes, maxAdvanceDays: p.max_advance_days,
       quoteExpiryMinutes: p.quote_expiry_minutes, allowedPaymentModes: p.allowed_payment_modes,
-      arrivalBufferMinutes: p.arrival_buffer_minutes, cancellation: p.cancellation, waiting: p.waiting,
+      arrivalBufferMinutes: arrivalBuffers(cfg, p.arrival_buffer_minutes), cancellation: p.cancellation, waiting: p.waiting,
       turnaroundMinutes: p.turnaround_minutes, escalation: p.escalation,
     },
   };
@@ -233,7 +234,7 @@ async function postPickupSuggestion(req: Request, ctx: HandlerContext, now: Date
     departure = departureFromLocal(date, time, cfg.timezone);
   }
   if (departure.getTime() < now.getTime()) throw new ApiError(422, "departure_in_past");
-  if (international === null) international = airport.iata === "EZE";   // EZE is mostly international, AEP mostly domestic
+  if (international === null) international = mostlyInternational(airport);   // EZE mostly international, the rest domestic
   // Drive time: the longest the fares give for this zone → airport (any vehicle); 60 min if unknown.
   const rules = cfg.fareRules.filter((r) => r.active && r.direction === "to_airport" && r.airportId === airport.id
     && (r.zoneId === (zone?.id ?? null) || r.zoneId === null));
