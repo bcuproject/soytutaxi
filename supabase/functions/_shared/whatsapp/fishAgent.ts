@@ -162,7 +162,18 @@ export function agentConfig(src: Any, toolIds: string[]) {
   });
 }
 
-export interface FishSetupResult { agentId: string; toolIds: string[]; version: number | null; voice: Any; created: boolean }
+/**
+ * Our own revision of Sofía's Fish agent (tools and their descriptions). Raise it with every change to TOOLS or the
+ * agent config: the Central shows it after "Actualizar agente", so the team can see the agent has the latest code
+ * (Fish's own version number doesn't always change when only the tools change).
+ */
+export const AGENT_REVISION = 4;
+export const AGENT_REVISION_NOTE = "2 dic: reserva sin número de vuelo";
+
+export interface FishSetupResult {
+  agentId: string; toolIds: string[]; version: number | null; voice: Any; created: boolean;
+  revision: number; revisionNote: string; toolsUpdated: number; toolsFailed: string[];
+}
 
 /** Creates or updates Sofía's agent and tools, then publishes. Idempotent: run it again to refresh. */
 export async function setupFishAgent(opts: { key: string; toolUrl: string; existingAgentId?: string | null; sourceAgentId?: string; fetchImpl?: typeof fetch }): Promise<FishSetupResult> {
@@ -187,16 +198,21 @@ export async function setupFishAgent(opts: { key: string; toolUrl: string; exist
   // 2. Our tools: create the missing ones, update the rest.
   const existing: Any[] = items(await api("GET", "/v1/agent/tools?limit=100").catch(() => []));
   const toolIds: string[] = [];
+  const toolsFailed: string[] = [];
+  let toolsUpdated = 0;
   for (const t of TOOLS) {
     const payload = toolPayload(t, opts.toolUrl);
     const found = existing.find((x) => x?.name === t.name);
     const id = found?.id ?? found?.tool_id;
     if (id) {
-      await api("PATCH", `/v1/agent/tools/${id}`, payload).catch(() => null);
+      // A failed update used to be ignored, so the agent could keep an old tool without anyone knowing.
+      const ok = await api("PATCH", `/v1/agent/tools/${id}`, payload).then(() => true, () => false);
+      if (ok) toolsUpdated++; else toolsFailed.push(t.name);
       toolIds.push(id);
     } else {
       const c = await api("POST", "/v1/agent/tools", payload);
       toolIds.push(c?.id ?? c?.tool_id);
+      toolsUpdated++;
     }
   }
 
@@ -229,6 +245,8 @@ export async function setupFishAgent(opts: { key: string; toolUrl: string; exist
   if (!agentId) throw new Error("fish_agent_not_created");
 
   // 4. Publish: phone sessions run the published version.
-  const pub = await api("POST", `/v1/agent/agents/${agentId}/publish`, { version_title: `SoyTuTaxi ${new Date().toISOString().slice(0, 16)}` });
-  return { agentId, toolIds, version: pub?.version_number ?? null, voice: config.voice, created };
+  const pub = await api("POST", `/v1/agent/agents/${agentId}/publish`,
+    { version_title: `SoyTuTaxi r${AGENT_REVISION} ${new Date().toISOString().slice(0, 16)}` });
+  return { agentId, toolIds, version: pub?.version_number ?? null, voice: config.voice, created,
+    revision: AGENT_REVISION, revisionNote: AGENT_REVISION_NOTE, toolsUpdated, toolsFailed };
 }

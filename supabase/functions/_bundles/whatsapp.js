@@ -3299,6 +3299,8 @@ function agentConfig(src, toolIds) {
     tools: { enabled: true, tool_ids: toolIds, system_tools: { hang_up_call: true, hang_up_call_farewell_mode: "off" } }
   });
 }
+var AGENT_REVISION = 4;
+var AGENT_REVISION_NOTE = "2 dic: reserva sin n\xFAmero de vuelo";
 async function setupFishAgent(opts) {
   const f = opts.fetchImpl ?? fetch;
   async function api(method, path, body) {
@@ -3323,16 +3325,21 @@ async function setupFishAgent(opts) {
   const src = srcRaw?.config ?? srcRaw;
   const existing = items(await api("GET", "/v1/agent/tools?limit=100").catch(() => []));
   const toolIds = [];
+  const toolsFailed = [];
+  let toolsUpdated = 0;
   for (const t of TOOLS) {
     const payload = toolPayload(t, opts.toolUrl);
     const found = existing.find((x) => x?.name === t.name);
     const id = found?.id ?? found?.tool_id;
     if (id) {
-      await api("PATCH", `/v1/agent/tools/${id}`, payload).catch(() => null);
+      const ok = await api("PATCH", `/v1/agent/tools/${id}`, payload).then(() => true, () => false);
+      if (ok) toolsUpdated++;
+      else toolsFailed.push(t.name);
       toolIds.push(id);
     } else {
       const c = await api("POST", "/v1/agent/tools", payload);
       toolIds.push(c?.id ?? c?.tool_id);
+      toolsUpdated++;
     }
   }
   let agentId = opts.existingAgentId ?? null;
@@ -3358,8 +3365,22 @@ async function setupFishAgent(opts) {
     created = true;
   }
   if (!agentId) throw new Error("fish_agent_not_created");
-  const pub = await api("POST", `/v1/agent/agents/${agentId}/publish`, { version_title: `SoyTuTaxi ${(/* @__PURE__ */ new Date()).toISOString().slice(0, 16)}` });
-  return { agentId, toolIds, version: pub?.version_number ?? null, voice: config.voice, created };
+  const pub = await api(
+    "POST",
+    `/v1/agent/agents/${agentId}/publish`,
+    { version_title: `SoyTuTaxi r${AGENT_REVISION} ${(/* @__PURE__ */ new Date()).toISOString().slice(0, 16)}` }
+  );
+  return {
+    agentId,
+    toolIds,
+    version: pub?.version_number ?? null,
+    voice: config.voice,
+    created,
+    revision: AGENT_REVISION,
+    revisionNote: AGENT_REVISION_NOTE,
+    toolsUpdated,
+    toolsFailed
+  };
 }
 
 // supabase/functions/_shared/domain/livekit.ts
@@ -7581,6 +7602,11 @@ Deno.serve(async (req) => {
             tools: r2.toolIds.length,
             version: r2.version,
             created: r2.created,
+            revision: r2.revision,
+            revisionNote: r2.revisionNote,
+            toolsUpdated: r2.toolsUpdated,
+            toolsFailed: r2.toolsFailed,
+            updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
             voice: { voice_id: r2.voice?.voice_id ?? null, engine: r2.voice?.engine ?? null, speaking_language: r2.voice?.speaking_language ?? null }
           };
         } catch (e) {
@@ -7592,10 +7618,19 @@ Deno.serve(async (req) => {
         if (!agentId) return json(409, { error: { code: "fish_agent_missing" } });
         on = body2?.args?.on !== false;
       }
-      await rpc("wa_runtime_set", { p_phone: null, p_waba: null, p_templates: { "fish.agent": { name: agentId, language: on ? "fish" : "fish-off" } }, p_user: userId });
+      const rev = action === "fish_agent" && result && !result.toolsFailed.length ? { "fish.revision": { name: String(result.revision), language: String(result.updatedAt) } } : {};
+      await rpc("wa_runtime_set", { p_phone: null, p_waba: null, p_templates: { "fish.agent": { name: agentId, language: on ? "fish" : "fish-off" }, ...rev }, p_user: userId });
       await refreshRuntime(true);
       log({ level: "info", setup: action, on, by: userId ? "admin" : "server" });
-      return json(200, { ok: true, fish: { agentId, on }, ...result });
+      const fr = RT.templates["fish.revision"];
+      return json(200, { ok: true, fish: {
+        agentId,
+        on,
+        revision: Number(fr?.name) || null,
+        revisionAt: fr?.language ?? null,
+        latestRevision: AGENT_REVISION,
+        latestNote: AGENT_REVISION_NOTE
+      }, ...result });
     }
     if (action === "webhook" && !sec("WHATSAPP_VERIFY_TOKEN")) {
       await rpc("secrets_ensure_verify_token", {}).catch(() => false);
@@ -7631,7 +7666,14 @@ Deno.serve(async (req) => {
         google: !!sec("GOOGLE_MAPS_API_KEY"),
         flights: !!(sec("AVIATIONSTACK_API_KEY") || sec("FLIGHTS_API_KEY"))
       },
-      fish: RT.templates["fish.agent"] ? { agentId: RT.templates["fish.agent"].name, on: RT.templates["fish.agent"].language === "fish" } : null,
+      fish: RT.templates["fish.agent"] ? {
+        agentId: RT.templates["fish.agent"].name,
+        on: RT.templates["fish.agent"].language === "fish",
+        revision: Number(RT.templates["fish.revision"]?.name) || null,
+        revisionAt: RT.templates["fish.revision"]?.language ?? null,
+        latestRevision: AGENT_REVISION,
+        latestNote: AGENT_REVISION_NOTE
+      } : null,
       transferTranslate: transferTranslateOn(),
       onCallWhatsApp: !!(RT.templates["transfer.whatsapp"]?.name && RT.templates["transfer.whatsapp"]?.language !== "off"),
       connected: { phoneNumberId: RT.phoneId || null, wabaId: RT.wabaId || null, templates: Object.keys(RT.templates).length }
