@@ -193,7 +193,8 @@ export interface Backend {
   financeSettle(driverId: string, note: string): Promise<void>;
   driverStatement(batchId?: string | null): Promise<DriverStatement>;
   report(from: string, to: string): Promise<Report>;
-  joinTransfer(callId: string): Promise<{ url: string; token: string }>;
+  /** translate: start with the English ↔ Spanish interpreter on (the "Traducir" switch). */
+  joinTransfer(callId: string, translate?: boolean): Promise<{ url: string; token: string }>;
   /** Previous calls from this number (who answered, Sofía's note and transcript). */
   callerCalls(phone: string): Promise<PastCall[]>;
   /** WhatsApp connection setup (admin): runs on the server with the stored token. */
@@ -1160,12 +1161,12 @@ class SupabaseBackend implements Backend {
   async financeSettle(driverId: string, note: string) { await this.rpc("finance_settle", { p_driver: driverId, p_to: new Date().toISOString(), p_note: note }); }
   async driverStatement(batchId: string | null = null) { return this.rpc<DriverStatement>("driver_statement", { p_batch: batchId }); }
   async report(from: string, to: string) { return this.rpc<Report>("report_summary", { p_from: from, p_to: to }); }
-  async joinTransfer(callId: string) {
+  async joinTransfer(callId: string, translate = false) {
     const { data } = await this.sb.auth.getSession();
     if (!data.session) throw new CommandError("unauthenticated");
     const res = await fetch(`${this.url}/functions/v1/whatsapp/call-join`, {
       method: "POST", headers: { apikey: this.anonKey, authorization: `Bearer ${data.session.access_token}`, "content-type": "application/json" },
-      body: JSON.stringify({ callId }),
+      body: JSON.stringify({ callId, translate }),
     });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw new CommandError(body?.error?.code ?? "call_error", body?.error?.message);

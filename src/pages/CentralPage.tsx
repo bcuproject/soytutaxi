@@ -307,19 +307,20 @@ function StaffAlerts() {
 
 /** Sofía's voice: the Fish agent with Clara's voice (copied from the BA agent), or the previous LiveKit Sofía. */
 function SofiaEngine() {
-  const [st, setSt] = useState<{ fish: { agentId: string; on: boolean } | null; key: boolean } | null>(null);
+  const [st, setSt] = useState<{ fish: { agentId: string; on: boolean } | null; key: boolean; translate: boolean; onCall: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   useEffect(() => {
     if (backend.mode === "demo") return;
-    backend.waSetup("status").then((r) => setSt({ fish: r.fish ?? null, key: !!r.secrets?.fish })).catch(() => setSt(null));
+    backend.waSetup("status").then((r) => setSt({ fish: r.fish ?? null, key: !!r.secrets?.fish, translate: !!r.transferTranslate, onCall: !!r.onCallWhatsApp }))
+      .catch(() => setSt(null));
   }, []);
   if (!st) return null;
   async function run(action: "fish_agent" | "fish_engine", args: Record<string, unknown> = {}) {
     setBusy(true); setMsg(null);
     try {
       const r = await backend.waSetup(action, args);
-      setSt((s) => ({ key: s?.key ?? true, fish: r.fish ?? s?.fish ?? null }));
+      setSt((s) => ({ key: s?.key ?? true, fish: r.fish ?? s?.fish ?? null, translate: s?.translate ?? false, onCall: s?.onCall ?? false }));
       setMsg({ ok: true, text: action === "fish_agent"
         ? `Listo: agente de Sofía con la voz ${r.voice?.voice_id ?? "del agente BA"} (versión ${r.version ?? "—"}).`
         : r.fish?.on ? "Sofía atiende con la voz Clara." : "Sofía volvió a la voz anterior." });
@@ -342,8 +343,30 @@ function SofiaEngine() {
         title={st.key ? "" : "Falta FISH_AUDIO_API_KEY"}>{busy ? "Creando…" : st.fish ? "Actualizar agente" : "Usar la voz Clara (crear agente)"}</Button>
       {!st.key && <span className="text-[11px] text-amber-300">Falta FISH_AUDIO_API_KEY</span>}
       {msg && <span className={cx("text-xs", msg.ok ? "text-emerald-300" : "text-red-300")}>{msg.text}</span>}
+      <div className="flex w-full flex-wrap items-center gap-2" data-testid="transfer-translate">
+        <button type="button" role="switch" aria-checked={st.translate} disabled={busy} onClick={() => translateTransfers(!st.translate)}
+          className={cx("relative h-6 w-11 shrink-0 rounded-full transition", st.translate ? "bg-emerald-500" : "bg-ink-700")}>
+          <span className={cx("absolute top-0.5 h-5 w-5 rounded-full bg-white transition", st.translate ? "left-5" : "left-0.5")} />
+        </button>
+        <span className="text-xs text-white">🌐 Traducir las llamadas que me pasan al WhatsApp (inglés ↔ español)</span>
+        <span className="text-[11px] text-ink-400">
+          {st.onCall ? "Sofía se queda en la llamada: vos escuchás al cliente en inglés y él te escucha en español."
+            : "No hay un WhatsApp de guardia configurado: las transferencias sólo llegan a esta pantalla (ahí está el interruptor en cada llamada)."}
+        </span>
+      </div>
     </div>
   );
+
+  async function translateTransfers(on: boolean) {
+    setBusy(true); setMsg(null);
+    try {
+      const r = await backend.waSetup("transfer_translate", { on });
+      setSt((s) => s && { ...s, translate: !!r.transferTranslate });
+      setMsg({ ok: true, text: r.transferTranslate ? "Listo: las llamadas que te pasan al WhatsApp se traducen." : "Listo: sin traducción en el WhatsApp." });
+    } catch (e) {
+      setMsg({ ok: false, text: (e as Error).message });
+    } finally { setBusy(false); }
+  }
 }
 
 function CallsLog({ calls, onBook, callMode, onVoice, onDone, onChat }: {

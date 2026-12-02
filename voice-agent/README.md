@@ -35,3 +35,16 @@ token for the same room (identity `desk-…`, from `/whatsapp/call-join`). When 
 `run_call` returns when the caller or the agent leaves, and the hook then deletes the room (ending the WhatsApp call). If nobody joins within
 `TRANSFER_WAIT_S` (45 s), Sofía apologises, the call is marked for a WhatsApp callback, and she carries on.
 No change to the hook in `agent.py` is needed for this.
+
+## Interpreter ("Traducir" switch on the Central)
+`soytutaxi_translate.py` (copy it next to the other two files; tests: `python -m unittest test_soytutaxi_translate`).
+After a hand-over to a person in the Central's browser, the agent stays in the room. While that person's switch is on
+(their participant attribute `stt_translate=on`, set at **Atender** or flipped during the call), it transcribes each
+side, translates it (OpenAI, `SOYTUTAXI_TRANSLATE_MODEL`, default gpt-4.1-mini) and speaks it with Fish: Spanish on
+`translate-es`, which only the caller may hear, and English on `translate-en`, which only the person may hear, plus
+subtitles on the data topic `stt-subtitles`. The browser sends its microphone only to the agent while the switch is
+on. The on-call WhatsApp (`desk-wa-…`) gets the attribute when it is rung (the Central's setting "Traducir las
+llamadas que me pasan al WhatsApp"); a phone can't choose what it hears, so while translating the agent unsubscribes
+the caller and the phone from each other's tracks (RoomService.UpdateSubscriptions) and the phone also hears a short
+"Translation is on" line. Optional `SOYTUTAXI_TRANSLATE_EN_VOICE`: another Fish voice for the English side. If the
+module is missing or fails, the call simply carries on without translation.

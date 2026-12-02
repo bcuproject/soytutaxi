@@ -2429,7 +2429,8 @@ function liveKitVoiceBot(cfg, fetchImpl = fetch) {
         room_name: a.room,
         participant_identity: a.identity,
         participant_name: a.name,
-        ringing_timeout: `${a.ringSeconds}s`
+        ringing_timeout: `${a.ringSeconds}s`,
+        ...a.attributes ? { participant_attributes: a.attributes } : {}
       });
       return r?.whatsapp_call_id ?? r?.whatsappCallId ?? null;
     },
@@ -3277,7 +3278,8 @@ async function mintLiveKitToken(g) {
       canPublish: g.canPublish,
       canPublishSources: g.canPublish ? ["microphone"] : [],
       canSubscribe: true,
-      canPublishData: false
+      canPublishData: false,
+      ...g.canUpdateOwnMetadata ? { canUpdateOwnMetadata: true } : {}
     }
   };
   const head = b64url2(JSON.stringify({ alg: "HS256", typ: "JWT" }));
@@ -7077,6 +7079,9 @@ var waDb = {
     await rpc("wa_call_bot_note", { p_call_id: id, p_note: note, p_callback: callback });
   }
 };
+function transferTranslateOn() {
+  return RT.templates["transfer.translate"]?.language === "on";
+}
 async function ringStaff(call) {
   const to = (RT.templates["transfer.whatsapp"]?.name ?? "").replace(/\D/g, "");
   if (!to || RT.templates["transfer.whatsapp"]?.language === "off") return { ok: false, reason: "not_set" };
@@ -7084,7 +7089,14 @@ async function ringStaff(call) {
   const bot = configured() && sec("LIVEKIT_URL") && sec("LIVEKIT_API_KEY") && sec("LIVEKIT_API_SECRET") ? liveKitVoiceBot({ url: sec("LIVEKIT_URL"), apiKey: sec("LIVEKIT_API_KEY"), apiSecret: sec("LIVEKIT_API_SECRET"), phoneNumberId: RT.phoneId, waToken: sec("WHATSAPP_ACCESS_TOKEN") }) : null;
   if (!bot?.dial) return { ok: false, reason: "voice_not_configured" };
   try {
-    const id = await bot.dial({ room: call.botRoom, to, identity: `desk-wa-${to}`, name: "Central", ringSeconds: 40 });
+    const id = await bot.dial({
+      room: call.botRoom,
+      to,
+      identity: `desk-wa-${to}`,
+      name: "Central",
+      ringSeconds: 40,
+      attributes: { stt_translate: transferTranslateOn() ? "on" : "off" }
+    });
     log({ level: "info", where: "transfer", rang: to.slice(-4), staffCall: id });
     return { ok: true };
   } catch (e) {
@@ -7378,6 +7390,13 @@ Deno.serve(async (req) => {
       log({ level: "info", setup: "driver_line", phone, by: userId ? "admin" : "server" });
       return json(200, { ok: true, driverLine: { phoneNumberId: phone, wabaId: waba, number: info.data?.display_phone_number ?? null, webhook: info.data?.webhook_configuration ?? null } });
     }
+    if (action === "transfer_translate") {
+      const on = body2?.args?.on === true;
+      await rpc("wa_runtime_set", { p_phone: null, p_waba: null, p_templates: { "transfer.translate": { name: "whatsapp", language: on ? "on" : "off" } }, p_user: userId });
+      await refreshRuntime(true);
+      log({ level: "info", setup: action, on, by: userId ? "admin" : "server" });
+      return json(200, { ok: true, transferTranslate: on });
+    }
     if (action === "fish_agent" || action === "fish_engine") {
       const cur = RT.templates["fish.agent"];
       let agentId = cur?.name ?? null, on = cur ? cur.language !== "fish-off" : false, result = {};
@@ -7444,6 +7463,8 @@ Deno.serve(async (req) => {
         flights: !!(sec("AVIATIONSTACK_API_KEY") || sec("FLIGHTS_API_KEY"))
       },
       fish: RT.templates["fish.agent"] ? { agentId: RT.templates["fish.agent"].name, on: RT.templates["fish.agent"].language === "fish" } : null,
+      transferTranslate: transferTranslateOn(),
+      onCallWhatsApp: !!(RT.templates["transfer.whatsapp"]?.name && RT.templates["transfer.whatsapp"]?.language !== "off"),
       connected: { phoneNumberId: RT.phoneId || null, wabaId: RT.wabaId || null, templates: Object.keys(RT.templates).length }
     });
   }
@@ -7466,7 +7487,9 @@ Deno.serve(async (req) => {
       room: c.bot_room,
       canPublish: true,
       ttlSeconds: 3600,
-      metadata: { kind: "desk" }
+      metadata: { kind: "desk" },
+      attributes: { stt_translate: body2?.translate === true ? "on" : "off" },
+      canUpdateOwnMetadata: true
     });
     return json(200, { url: lk.url, token, room: c.bot_room });
   }

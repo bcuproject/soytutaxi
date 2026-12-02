@@ -21,6 +21,8 @@ export interface RadioGrant {
   metadata?: Record<string, unknown>;
   /** Participant attributes (read by the voice agent). */
   attributes?: Record<string, string>;
+  /** May change its own attributes during the call (the Central's "Traducir" switch). */
+  canUpdateOwnMetadata?: boolean;
   /** Agents dispatched to the room when this participant creates it. */
   agents?: string[];
   now?: Date;
@@ -45,6 +47,7 @@ export async function mintLiveKitToken(g: RadioGrant): Promise<string> {
       canPublishSources: g.canPublish ? ["microphone"] : [],
       canSubscribe: true,
       canPublishData: false,
+      ...(g.canUpdateOwnMetadata ? { canUpdateOwnMetadata: true } : {}),
     },
   };
   const head = b64url(JSON.stringify({ alg: "HS256", typ: "JWT" }));
