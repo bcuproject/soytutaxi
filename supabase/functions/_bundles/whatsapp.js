@@ -3326,15 +3326,24 @@ async function setupFishAgent(opts) {
   const existing = items(await api("GET", "/v1/agent/tools?limit=100").catch(() => []));
   const toolIds = [];
   const toolsFailed = [];
+  const toolErrors = [];
   let toolsUpdated = 0;
   for (const t of TOOLS) {
     const payload = toolPayload(t, opts.toolUrl);
     const found = existing.find((x) => x?.name === t.name);
     const id = found?.id ?? found?.tool_id;
     if (id) {
-      const ok = await api("PATCH", `/v1/agent/tools/${id}`, payload).then(() => true, () => false);
+      const { tool_type: _type, name: _name, ...changes } = payload;
+      let why = "";
+      const ok = await api("PATCH", `/v1/agent/tools/${id}`, payload).then(() => true, (e1) => api("PATCH", `/v1/agent/tools/${id}`, changes).then(() => true, (e2) => {
+        why = `${e2?.status ?? e1?.status ?? "?"}: ${JSON.stringify(e2?.data ?? e1?.data ?? "").slice(0, 300)}`;
+        return false;
+      }));
       if (ok) toolsUpdated++;
-      else toolsFailed.push(t.name);
+      else {
+        toolsFailed.push(t.name);
+        toolErrors.push(`${t.name} \u2192 ${why}`);
+      }
       toolIds.push(id);
     } else {
       const c = await api("POST", "/v1/agent/tools", payload);
@@ -3379,7 +3388,8 @@ async function setupFishAgent(opts) {
     revision: AGENT_REVISION,
     revisionNote: AGENT_REVISION_NOTE,
     toolsUpdated,
-    toolsFailed
+    toolsFailed,
+    toolErrors
   };
 }
 
@@ -7597,6 +7607,7 @@ Deno.serve(async (req) => {
           const r2 = await setupFishAgent({ key, toolUrl: `${SUPABASE_URL.replace(/\/$/, "")}/functions/v1/whatsapp/fish-tool`, existingAgentId: agentId });
           agentId = r2.agentId;
           on = true;
+          if (r2.toolErrors.length) log({ level: "warn", setup: "fish_agent", toolErrors: r2.toolErrors.join(" | ").slice(0, 2e3) });
           result = {
             agentId: r2.agentId,
             tools: r2.toolIds.length,
@@ -7606,6 +7617,7 @@ Deno.serve(async (req) => {
             revisionNote: r2.revisionNote,
             toolsUpdated: r2.toolsUpdated,
             toolsFailed: r2.toolsFailed,
+            toolError: r2.toolErrors[0] ?? null,
             updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
             voice: { voice_id: r2.voice?.voice_id ?? null, engine: r2.voice?.engine ?? null, speaking_language: r2.voice?.speaking_language ?? null }
           };

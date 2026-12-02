@@ -76,8 +76,31 @@ describe("Sofía on a Fish agent", () => {
     }) as unknown as typeof fetch;
     const r = await setupFishAgent({ key: "K", toolUrl: "https://x/fish-tool", existingAgentId: "agentsoytutaxi0001", fetchImpl });
     expect(r.toolsFailed).toEqual([TOOLS[1].name]);
+    expect(r.toolErrors[0]).toMatch(new RegExp(`^${TOOLS[1].name} → 500`));
     expect(r.toolsUpdated).toBe(TOOLS.length - 1);
     expect(r.version).toBe(3);
+  });
+
+  it("retries an update without tool_type and name when Fish refuses them", async () => {
+    const tools = TOOLS.map((t, i) => ({ id: `tool${i}`, name: t.name }));
+    const patched: Record<string, unknown>[] = [];
+    const fetchImpl = (async (u: string, init: RequestInit) => {
+      const path = String(u).replace("https://api.fish.audio", ""), m = init.method!;
+      const ok = (d: unknown) => new Response(JSON.stringify(d), { status: 200 });
+      if (m === "GET" && path.startsWith("/v1/agent/tools")) return ok({ items: tools });
+      if (m === "PATCH" && path.startsWith("/v1/agent/tools/")) {
+        const b = JSON.parse(String(init.body));
+        if ("tool_type" in b) return new Response(JSON.stringify({ detail: "tool_type: extra fields not permitted" }), { status: 422 });
+        patched.push(b);
+        return ok({});
+      }
+      if (path.endsWith("/publish")) return ok({ version_number: 4 });
+      return ok({ voice: { voice_id: "clara" } });
+    }) as unknown as typeof fetch;
+    const r = await setupFishAgent({ key: "K", toolUrl: "https://x/fish-tool", existingAgentId: "a1", fetchImpl });
+    expect(r).toMatchObject({ toolsFailed: [], toolsUpdated: TOOLS.length, version: 4 });
+    expect(patched[0]).not.toHaveProperty("name");
+    expect(patched[0]).toHaveProperty("description");
   });
 });
 
