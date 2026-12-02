@@ -2517,6 +2517,18 @@ function liveKitVoiceBot(cfg, fetchImpl = fetch) {
   };
 }
 var TRIP_TALK = /aeropuerto|ezeiza|aeroparque|reserv|traslado|vuelo|aterriz|\bairport\b|\bbook|\bflight\b|\btaxi\b/i;
+function callbackFollowUp(call, lang) {
+  if (!call.wantsCallback || call.bookingId || call.transferRequested) return null;
+  const first2 = (call.name ?? "").trim().split(/\s+/)[0] ?? "";
+  const note = (call.note ?? "").replace(/\s+/g, " ").trim().slice(0, 400);
+  return lang === "en" ? `Hi${first2 ? " " + first2 : ""}! We got your request from your call with Sof\xEDa${note ? `:
+_${note}_` : "."}
+
+A team member will message you here to finish it. If something was missing (for example the flight number), just send it in this chat.` : `\xA1Hola${first2 ? " " + first2 : ""}! Recibimos tu pedido de la llamada con Sof\xEDa${note ? `:
+_${note}_` : "."}
+
+Una persona del equipo te escribe por ac\xE1 para terminarlo. Si falt\xF3 alg\xFAn dato (por ejemplo el n\xFAmero de vuelo), mandalo en este chat.`;
+}
 function hangUpFollowUp(call, transcript, lang) {
   if (call.bookingId || call.wantsCallback || call.transferRequested) return null;
   const lines = transcript.split("\n").map((l) => l.trim()).filter(Boolean);
@@ -2608,7 +2620,8 @@ async function voiceTool(deps2, input) {
       await deps2.saveTranscript?.(callId, transcript);
       const said = transcript.split("\n").filter((l) => /^Cliente:/.test(l)).join(" ");
       const english = (said.match(/\b(the|please|thanks|thank you|want|need|from|to the|I'm|my)\b/gi) ?? []).length > (said.match(/\b(quiero|por favor|gracias|desde|para|necesito|el|la|mi)\b/gi) ?? []).length;
-      const text = deps2.followUp ? hangUpFollowUp(call, transcript, lang === "en" || english ? "en" : "es-AR") : null;
+      const lc = lang === "en" || english ? "en" : "es-AR";
+      const text = deps2.followUp ? hangUpFollowUp(call, transcript, lc) ?? callbackFollowUp(call, lc) : null;
       const followUp = text ? await deps2.followUp(call, text).catch(() => "not_sent") : null;
       return { status: 200, body: { ok: true, ...followUp ? { followUp } : {} } };
     }
@@ -7200,7 +7213,8 @@ var waDb = {
       channel: data.channel === "web" ? "web" : "whatsapp",
       bookingId: data.booking_id ?? null,
       wantsCallback: !!data.wants_callback,
-      transferRequested: !!data.transfer_requested_at
+      transferRequested: !!data.transfer_requested_at,
+      note: data.bot_note ?? null
     } : null;
   },
   callNote: async (id, note, callback) => {

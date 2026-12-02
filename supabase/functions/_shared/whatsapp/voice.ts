@@ -113,6 +113,8 @@ export interface VoiceCall {
   bookingId?: string | null;
   wantsCallback?: boolean;
   transferRequested?: boolean;
+  /** What Sofía noted for the team (leave_note), e.g. the trip details of a callback request. */
+  note?: string | null;
 }
 
 /** Talk of an airport transfer in a call transcript (Spanish or English). */
@@ -123,6 +125,20 @@ const TRIP_TALK = /aeropuerto|ezeiza|aeroparque|reserv|traslado|vuelo|aterriz|\b
  * The text for a WhatsApp to a caller who was booking a trip and left without one; null when none is due:
  * a booking was made, a callback or a person was arranged, or the call was too short to be a booking attempt.
  */
+/**
+ * Callback follow-up (2 Dec: Nicolás asked for a Córdoba trip without a flight number; Sofía said "el equipo te
+ * contacta por WhatsApp" and nothing arrived). When Sofía left a callback request and nothing was booked or put
+ * through, the caller gets the trip as noted and is asked to answer in that chat.
+ */
+export function callbackFollowUp(call: VoiceCall, lang: Locale): string | null {
+  if (!call.wantsCallback || call.bookingId || call.transferRequested) return null;
+  const first = (call.name ?? "").trim().split(/\s+/)[0] ?? "";
+  const note = (call.note ?? "").replace(/\s+/g, " ").trim().slice(0, 400);
+  return lang === "en"
+    ? `Hi${first ? " " + first : ""}! We got your request from your call with Sofía${note ? `:\n_${note}_` : "."}\n\nA team member will message you here to finish it. If something was missing (for example the flight number), just send it in this chat.`
+    : `¡Hola${first ? " " + first : ""}! Recibimos tu pedido de la llamada con Sofía${note ? `:\n_${note}_` : "."}\n\nUna persona del equipo te escribe por acá para terminarlo. Si faltó algún dato (por ejemplo el número de vuelo), mandalo en este chat.`;
+}
+
 export function hangUpFollowUp(call: VoiceCall, transcript: string, lang: Locale): string | null {
   if (call.bookingId || call.wantsCallback || call.transferRequested) return null;
   const lines = transcript.split("\n").map((l) => l.trim()).filter(Boolean);
@@ -268,7 +284,9 @@ export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>)
       const said = transcript.split("\n").filter((l) => /^Cliente:/.test(l)).join(" ");
       const english = (said.match(/\b(the|please|thanks|thank you|want|need|from|to the|I'm|my)\b/gi) ?? []).length
         > (said.match(/\b(quiero|por favor|gracias|desde|para|necesito|el|la|mi)\b/gi) ?? []).length;
-      const text = deps.followUp ? hangUpFollowUp(call, transcript, lang === "en" || english ? "en" : "es-AR") : null;
+      const lc: Locale = lang === "en" || english ? "en" : "es-AR";
+      // Left mid-booking → offer to finish on WhatsApp; a callback request → the trip as noted, the team will write.
+      const text = deps.followUp ? hangUpFollowUp(call, transcript, lc) ?? callbackFollowUp(call, lc) : null;
       const followUp = text ? await deps.followUp!(call, text).catch(() => "not_sent" as const) : null;
       return { status: 200, body: { ok: true, ...(followUp ? { followUp } : {}) } };
     }
