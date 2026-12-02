@@ -343,7 +343,8 @@ function SofiaEngine() {
       const failed: string[] = r.toolsFailed ?? [];
       setMsg(action === "fish_agent"
         ? failed.length
-          ? { ok: false, text: `Ojo: no se actualizaron ${failed.length} herramienta(s) (${failed.join(", ")}). Tocá Actualizar agente de nuevo.` }
+          ? { ok: false, text: `Ojo: no se actualizaron ${failed.length} herramienta(s) (${failed.join(", ")}).`
+              + (r.toolError ? ` Fish respondió: ${r.toolError}` : " Tocá Actualizar agente de nuevo.") }
           : { ok: true, text: `Listo: agente actualizado a la revisión ${r.revision ?? "—"} (${r.revisionNote ?? ""}) · `
               + `${r.toolsUpdated ?? r.tools}/${r.tools} herramientas · versión Fish ${r.version ?? "—"}.` }
         : { ok: true, text: r.fish?.on ? "Sofía atiende con la voz Clara." : "Sofía volvió a la voz anterior." });
