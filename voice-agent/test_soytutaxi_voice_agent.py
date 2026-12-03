@@ -48,6 +48,49 @@ class PromptAndGreeting(unittest.TestCase):
         self.assertEqual(stt.quote_args("to_airport", "eze", "Palermo", "Gorriti 4800", "2026-11-29", "09:00", 2, 2, 1, "", "")["airport"], "EZE")
 
 
+class OwnPipeline(unittest.TestCase):
+    def test_gpt6_luna_uses_the_responses_api_with_reasoning_off(self):
+        made = []
+
+        class Responses:
+            @staticmethod
+            def LLM(**kw):
+                made.append(("responses", kw))
+                return "R"
+        fake = SimpleNamespace(responses=Responses, LLM=lambda **kw: made.append(("chat", kw)) or "C")
+        self.assertEqual(stt.make_llm(fake, "gpt-6-luna"), "R")
+        self.assertEqual(made[-1], ("responses", {"model": "gpt-6-luna", "reasoning": {"effort": "none"}}))
+        # No Responses client in this plugin version: Chat Completions with reasoning off (tools need it there).
+        self.assertEqual(stt.make_llm(SimpleNamespace(LLM=lambda **kw: made.append(("chat", kw)) or "C"), "gpt-6-luna"), "C")
+        self.assertEqual(made[-1], ("chat", {"model": "gpt-6-luna", "reasoning_effort": "none"}))
+        # An older model keeps the plain client.
+        stt.make_llm(SimpleNamespace(LLM=lambda **kw: made.append(("chat", kw)) or "C"), "gpt-4.1-mini")
+        self.assertEqual(made[-1], ("chat", {"model": "gpt-4.1-mini", "temperature": 0.3}))
+        self.assertEqual(stt.LLM_MODEL, "gpt-6-luna")
+
+    def test_side_by_side_list_diverts_only_listed_callers(self):
+        import os
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
+            json.dump({"phones_last4": ["3544"], "web": False}, fh)
+        try:
+            self.assertTrue(stt.own_pipeline_test({"caller_phone": "+5491100003544"}, fh.name))
+            self.assertFalse(stt.own_pipeline_test({"caller_phone": "+5491100009999"}, fh.name))
+            self.assertFalse(stt.own_pipeline_test({"caller_phone": "+5491100003544", "call_channel": "web"}, fh.name))
+            self.assertFalse(stt.own_pipeline_test({"caller_phone": ""}, fh.name))
+        finally:
+            os.unlink(fh.name)
+        self.assertFalse(stt.own_pipeline_test({"caller_phone": "+5491100003544"}, "/nonexistent/x.json"))
+
+    def test_timing_summary_matches_the_fish_line(self):
+        seen = {"eou": [500, 700], "llm": [400, 600, 800], "tts": [200, 300], "llm_in": [5000, 5200, 5400], "llm_cached": [0, 4800, 5100]}
+        line = stt.timing_summary(seen)
+        self.assertTrue(line.startswith("turns=3 · v2v≈1450ms"))
+        self.assertIn("llm median=600ms max=800ms", line)
+        self.assertIn("llm_tokens_in=15600 cached=9900", line)
+        self.assertEqual(stt.timing_summary({"llm": []}), "")
+
+
 class Session(unittest.IsolatedAsyncioTestCase):
     async def test_session_starts_greets_and_exposes_strict_tools(self):
         from livekit.agents.llm.utils import build_strict_openai_schema

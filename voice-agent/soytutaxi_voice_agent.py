@@ -33,7 +33,9 @@ ASSISTANT = "soytutaxi"
 # Fish voice: per-operator choice from the Central (stt_voice), else server env, else Fish's default voice.
 DEFAULT_VOICE = os.environ.get("SOYTUTAXI_FISH_VOICE", "")
 FISH_MODEL = os.environ.get("SOYTUTAXI_FISH_MODEL", "s2.1-pro")
-LLM_MODEL = os.environ.get("SOYTUTAXI_LLM_MODEL", "gpt-4.1-mini")
+# 3 Dec (max): GPT-6 Luna, OpenAI's current cheap tier ($0.10 in / $0.01 cached / $0.50 out per million tokens);
+# gpt-4.1-mini is deprecated. Tools need the Responses API (or reasoning off on Chat Completions): see make_llm().
+LLM_MODEL = os.environ.get("SOYTUTAXI_LLM_MODEL", "gpt-6-luna")
 STT_MODEL = os.environ.get("SOYTUTAXI_STT_MODEL", "gpt-4o-transcribe")
 TRANSFER_WAIT_S = 45     # how long the caller holds while the Central picks up
 KEYTERMS = ["SoyTuTaxi", "Ezeiza", "Aeroparque", "Jorge Newbery", "Aerolíneas Argentinas", "LATAM", "Flybondi", "JetSMART",
@@ -76,8 +78,48 @@ def make_stt(openai):
         return openai.STT(**base)
 
 
+def make_llm(openai, model=None):
+    """GPT-6 Luna through the Responses API when this LiveKit plugin has it (full tool support, automatic prompt
+    caching); else Chat Completions with reasoning off, which GPT-6 models need for tools there. Older models
+    (gpt-4.x) keep the plain client with temperature 0.3."""
+    model = model or LLM_MODEL
+    if not model.startswith("gpt-6"):
+        return openai.LLM(model=model, temperature=0.3)
+    responses = getattr(openai, "responses", None)
+    if responses is not None and hasattr(responses, "LLM"):
+        for kw in ({"reasoning": {"effort": "none"}}, {}):
+            try:
+                return responses.LLM(model=model, **kw)
+            except TypeError:
+                continue
+    for kw in ({"reasoning_effort": "none"}, {}):
+        try:
+            return openai.LLM(model=model, **kw)
+        except TypeError:
+            continue
+
+
+# Side-by-side test (3 Dec): callers on this list get Sofía's own pipeline even when the call is marked for the
+# Fish agent, so the two can be compared on real calls. Read at each call, so the list changes without a restart.
+# Format: {"phones_last4": ["1234"], "web": false}. No file / empty list: nobody is diverted.
+PIPELINE_TEST_FILE = os.environ.get("SOYTUTAXI_PIPELINE_TEST_FILE", "/opt/bcu-livekit/soytutaxi_pipeline_test.json")
+
+
+def own_pipeline_test(attributes, path=None) -> bool:
+    try:
+        with open(path or PIPELINE_TEST_FILE, encoding="utf-8") as fh:
+            cfg = json.load(fh)
+    except Exception:  # noqa: BLE001 - no file: no test
+        return False
+    a = attributes or {}
+    if a.get("call_channel") == "web":
+        return bool(cfg.get("web"))
+    last4 = str(a.get("caller_phone", ""))[-4:]
+    return bool(last4) and last4 in [str(x)[-4:] for x in cfg.get("phones_last4") or []]
+
+
 def make_session(AgentSession, silero, openai, fishaudio, tts_args):
-    parts = dict(vad=silero.VAD.load(), stt=make_stt(openai), llm=openai.LLM(model=LLM_MODEL, temperature=0.3),
+    parts = dict(vad=silero.VAD.load(), stt=make_stt(openai), llm=make_llm(openai),
                  tts=fishaudio.TTS(**tts_args))
     # preemptive_generation: start thinking on the live transcript while the caller finishes the sentence.
     turns = dict(min_endpointing_delay=MIN_ENDPOINTING_S, max_endpointing_delay=MAX_ENDPOINTING_S)
@@ -91,23 +133,56 @@ def make_session(AgentSession, silero, openai, fishaudio, tts_args):
 
 
 def log_turn_metrics(session):
-    """One log line per step (eou / llm / tts) with the delays that make up Sofía's response time."""
+    """One log line per step (eou / llm / tts) with the delays that make up Sofía's response time. Returns the
+    collected values for timing_summary() at the end of the call."""
+    seen = {"eou": [], "llm": [], "tts": [], "llm_in": [], "llm_cached": []}
+
     def on(ev):
         m = getattr(ev, "metrics", None)
         kind = type(m).__name__
         try:
             if kind == "EOUMetrics":
                 log.info("timing eou=%.2fs transcript=%.2fs", m.end_of_utterance_delay, m.transcription_delay)
+                seen["eou"].append(m.end_of_utterance_delay * 1000)
             elif kind == "LLMMetrics":
                 log.info("timing llm_first_token=%.2fs llm_total=%.2fs", m.ttft, m.duration)
+                seen["llm"].append(m.ttft * 1000)
+                seen["llm_in"].append(getattr(m, "prompt_tokens", 0) or 0)
+                seen["llm_cached"].append(getattr(m, "prompt_cached_tokens", 0) or 0)
             elif kind == "TTSMetrics":
                 log.info("timing tts_first_audio=%.2fs", m.ttfb)
+                seen["tts"].append(m.ttfb * 1000)
         except Exception:  # noqa: BLE001 - metrics are best effort
             pass
     try:
         session.on("metrics_collected", on)
     except Exception:  # noqa: BLE001
         pass
+    return seen
+
+
+def _median(xs):
+    xs = sorted(x for x in xs if x is not None and x >= 0)
+    n = len(xs)
+    return (xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2) if n else None
+
+
+def timing_summary(seen) -> str:
+    """Same shape as the Fish agent's "timing turns=…" line, so the two pipelines compare in the logs. v2v here is
+    the sum of the medians (end-of-turn wait + LLM first token + voice first audio)."""
+    if not seen or not seen.get("llm"):
+        return ""
+    med = {k: _median(seen.get(k) or []) for k in ("eou", "llm", "tts")}
+    parts = [f"turns={len(seen['llm'])}"]
+    if all(v is not None for v in med.values()):
+        parts.append(f"v2v≈{sum(med.values()):.0f}ms")
+    for k in ("eou", "llm", "tts"):
+        if med[k] is not None:
+            parts.append(f"{k} median={med[k]:.0f}ms max={max(seen[k]):.0f}ms")
+    tokens_in, cached = sum(seen.get("llm_in") or []), sum(seen.get("llm_cached") or [])
+    if tokens_in:
+        parts.append(f"llm_tokens_in={tokens_in} cached={cached}")
+    return " · ".join(parts)
 
 
 def greeting(facts) -> str:
@@ -411,7 +486,10 @@ async def run_call(ctx, caller):
 
         # Sofía on the Fish agent (Clara's voice) when SoyTuTaxi marked the call for it; if Fish can't start,
         # the caller gets the LiveKit Sofía below without noticing.
-        if fish_engine is not None and fish_engine.selected(attrs):
+        test_own = own_pipeline_test(attrs)
+        if test_own:
+            log.info("soytutaxi engine=own (side-by-side test list) llm=%s", LLM_MODEL)
+        if fish_engine is not None and fish_engine.selected(attrs) and not test_own:
             try:
                 await fish_engine.run_call(ctx, caller, http, tools, build_prompt(facts), greeting(facts))
                 return
@@ -554,7 +632,7 @@ async def run_call(ctx, caller):
         if voice:
             tts_args["voice_id"] = voice
         session = make_session(AgentSession, silero, openai, fishaudio, tts_args)
-        log_turn_metrics(session)
+        seen = log_turn_metrics(session)
         room = ctx.room
 
         def joined(p):
@@ -597,4 +675,7 @@ async def run_call(ctx, caller):
                 await session.aclose()
             except Exception:  # noqa: BLE001
                 pass
+            summary = timing_summary(seen)
+            if summary:
+                log.info("soytutaxi own timing llm=%s %s", LLM_MODEL, summary)
             log.info("soytutaxi call ended")
