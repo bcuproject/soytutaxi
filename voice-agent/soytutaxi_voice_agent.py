@@ -38,7 +38,10 @@ LLM_MODEL = os.environ.get("SOYTUTAXI_LLM_MODEL", "gpt-4.1-mini")
 # replace the deprecated gpt-4.1-mini. Tried first on the side-by-side test list only (see own_pipeline_test); the
 # fallback for everyone else when Fish is down keeps LLM_MODEL until the comparison is in.
 TEST_LLM_MODEL = os.environ.get("SOYTUTAXI_TEST_LLM_MODEL", "gpt-6-luna")
-STT_MODEL = os.environ.get("SOYTUTAXI_STT_MODEL", "gpt-4o-transcribe")
+# gpt-live-transcribe takes the expected languages as a list (es + en), so English callers are written in English;
+# gpt-4o-transcribe with auto-detect turned some English phrases into Spanish (3 Dec calls).
+STT_MODEL = os.environ.get("SOYTUTAXI_STT_MODEL", "gpt-live-transcribe")
+STT_LANGUAGES = ["es", "en"]
 TRANSFER_WAIT_S = 45     # how long the caller holds while the Central picks up
 KEYTERMS = ["SoyTuTaxi", "Ezeiza", "Aeroparque", "Jorge Newbery", "Aerolíneas Argentinas", "LATAM", "Flybondi", "JetSMART",
             # The other cities' airports and sample zones (3 Dec, same words as the Fish agent's list).
@@ -67,13 +70,21 @@ MIN_ENDPOINTING_S = float(os.environ.get("SOYTUTAXI_MIN_ENDPOINTING", "0.5"))
 MAX_ENDPOINTING_S = float(os.environ.get("SOYTUTAXI_MAX_ENDPOINTING", "1.5"))  # cap: 5 s waits felt like dead air
 # Barge-in: the caller must talk this long and say this many words before Sofía stops (coughs, "mm-hm" and
 # street noise no longer cut her off). If it was only noise she carries on where she was.
+# 3 Dec: 2 words cut Sofía off mid-sentence too often on WhatsApp calls, so 3 words now.
 MIN_INTERRUPT_S = float(os.environ.get("SOYTUTAXI_MIN_INTERRUPT_S", "1.0"))
-MIN_INTERRUPT_WORDS = int(os.environ.get("SOYTUTAXI_MIN_INTERRUPT_WORDS", "2"))
+MIN_INTERRUPT_WORDS = int(os.environ.get("SOYTUTAXI_MIN_INTERRUPT_WORDS", "3"))
 
 
-def make_stt(openai):
-    """Live (streaming) transcription when this LiveKit version offers it, else the batch transcriber."""
-    base = dict(model=STT_MODEL, language="es", detect_language=True, prompt=STT_PROMPT + ", ".join(KEYTERMS))
+def make_stt(openai, model=None):
+    """Live (streaming) transcription. gpt-live-transcribe / gpt-transcribe get the language list and the
+    terms as keywords; older models auto-detect the language with the terms in the prompt."""
+    model = model or STT_MODEL
+    if model.startswith(("gpt-live-transcribe", "gpt-transcribe")):
+        try:
+            return openai.STT(model=model, language=STT_LANGUAGES, keywords=KEYTERMS, prompt=STT_PROMPT.replace(" Terms: ", ""))
+        except (TypeError, ValueError):
+            model = "gpt-4o-transcribe"  # this plugin version can't: the previous setup
+    base = dict(model=model, language="es", detect_language=True, prompt=STT_PROMPT + ", ".join(KEYTERMS))
     try:
         return openai.STT(**base, use_realtime=True)
     except TypeError:
@@ -107,11 +118,20 @@ def make_llm(openai, model=None):
 PIPELINE_TEST_FILE = os.environ.get("SOYTUTAXI_PIPELINE_TEST_FILE", "/opt/bcu-livekit/soytutaxi_pipeline_test.json")
 
 
-def own_pipeline_test(attributes, path=None) -> bool:
+def pipeline_cfg(path=None) -> dict:
+    """The pipeline file, read at each call. Besides who gets the own pipeline it can override, without a restart:
+    "stt_model" (e.g. "gpt-4o-transcribe" to go back), "interrupt_words", "interrupt_s"."""
     try:
         with open(path or PIPELINE_TEST_FILE, encoding="utf-8") as fh:
             cfg = json.load(fh)
-    except Exception:  # noqa: BLE001 - no file: no test
+        return cfg if isinstance(cfg, dict) else {}
+    except Exception:  # noqa: BLE001 - no file: defaults
+        return {}
+
+
+def own_pipeline_test(attributes, path=None) -> bool:
+    cfg = pipeline_cfg(path)
+    if not cfg:
         return False
     if cfg.get("all"):  # every caller on the own pipeline; set "all": false to go back to Fish
         return True
@@ -122,12 +142,14 @@ def own_pipeline_test(attributes, path=None) -> bool:
     return bool(last4) and last4 in [str(x)[-4:] for x in cfg.get("phones_last4") or []]
 
 
-def make_session(AgentSession, silero, openai, fishaudio, tts_args, llm_model=None):
-    parts = dict(vad=silero.VAD.load(), stt=make_stt(openai), llm=make_llm(openai, llm_model),
+def make_session(AgentSession, silero, openai, fishaudio, tts_args, llm_model=None, cfg=None):
+    cfg = pipeline_cfg() if cfg is None else cfg
+    parts = dict(vad=silero.VAD.load(), stt=make_stt(openai, cfg.get("stt_model")), llm=make_llm(openai, llm_model),
                  tts=fishaudio.TTS(**tts_args))
     # preemptive_generation: start thinking on the live transcript while the caller finishes the sentence.
     turns = dict(min_endpointing_delay=MIN_ENDPOINTING_S, max_endpointing_delay=MAX_ENDPOINTING_S)
-    barge = dict(min_interruption_duration=MIN_INTERRUPT_S, min_interruption_words=MIN_INTERRUPT_WORDS,
+    barge = dict(min_interruption_duration=float(cfg.get("interrupt_s", MIN_INTERRUPT_S)),
+                 min_interruption_words=int(cfg.get("interrupt_words", MIN_INTERRUPT_WORDS)),
                  resume_false_interruption=True)
     for extra in ({**turns, **barge, "preemptive_generation": True}, {**turns, **barge}, turns, {}):
         try:
@@ -328,7 +350,8 @@ WHAT YOU CAN DO:
    number one digit at a time and wait for a yes: "Gorriti, tres nueve cuatro cuatro, ¿es así?", "A R, uno tres
    nueve tres, ¿es así?". If they correct you, use the corrected one. A flight number is two letters (or a letter
    and a digit) and then 1 to 4 digits: if you heard only 3 digits after AR or LA ("AR131"), ask "¿Son tres o
-   cuatro números?" once. Pass the exact street and number you confirmed.
+   cuatro números?" once. Pass the exact street and number you confirmed. Once the caller said yes to the
+   address, don't ask about it again: in the final read-back just say it, without a question.
    FLIGHT NUMBER: ask for it ONCE ("¿Tenés el número de vuelo a mano?") and read it back. If the caller doesn't
    have it, isn't sure, or what you heard looks incomplete (e.g. "R023"), DON'T ask again and don't invent one: go
    on WITHOUT it. Use the scheduled landing time they give as time, leave flight empty, quote and book as usual.

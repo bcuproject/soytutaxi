@@ -82,6 +82,19 @@ class OwnPipeline(unittest.TestCase):
             os.unlink(fh.name)
         self.assertFalse(stt.own_pipeline_test({"caller_phone": "+5491100003544"}, "/nonexistent/x.json"))
 
+    def test_stt_hears_spanish_and_english(self):
+        made = []
+        fake = SimpleNamespace(STT=lambda **kw: made.append(kw) or "S")
+        stt.make_stt(fake)
+        self.assertEqual(made[-1]["model"], "gpt-live-transcribe")
+        self.assertEqual(made[-1]["language"], ["es", "en"])
+        self.assertIn("Ezeiza", made[-1]["keywords"])
+        self.assertNotIn("detect_language", made[-1])
+        # The pipeline file can switch back to the old transcriber without a restart.
+        stt.make_stt(fake, "gpt-4o-transcribe")
+        self.assertEqual((made[-1]["model"], made[-1]["detect_language"]), ("gpt-4o-transcribe", True))
+        self.assertEqual(stt.MIN_INTERRUPT_WORDS, 3)
+
     def test_all_flag_puts_every_caller_on_the_own_pipeline(self):
         import os
         import tempfile
@@ -142,7 +155,7 @@ class Session(unittest.IsolatedAsyncioTestCase):
         for t in captured:
             self.assertIs(t["function"]["parameters"].get("additionalProperties"), False)
         self.assertTrue(said and said[0].startswith("¡Hola Ana!"))
-        self.assertTrue(stt_kwargs["detect_language"])
+        self.assertEqual(stt_kwargs["language"], ["es", "en"])   # Spanish and English, no auto-detect
         self.assertEqual(tts_kwargs["voice_id"], "voice12345")
         self.assertEqual(tts_kwargs["output_format"], "pcm")
 
