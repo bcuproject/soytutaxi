@@ -117,7 +117,11 @@ export function fishArgs(action: string, raw: Record<string, unknown>): Record<s
 
 /** Words Sofía's listening should expect: airports and the Buenos Aires neighbourhoods callers go to
  *  (1 Dec: "Caballito" was heard as "Cachito"). Fish takes 50 at most, no commas or semicolons. */
-export const KEYTERMS = ["Ezeiza", "Aeroparque", "Jorge Newbery", "Aerolíneas Argentinas", "LATAM", "Flybondi", "JetSMART",
+// 3 Dec: the other cities' airports and their sample zones (added on 2 Dec) were missing, so a caller saying
+// "Plumerillo" or "Godoy Cruz" could be misheard. Airports first: Fish keeps 50 words, the console's own first.
+export const KEYTERMS = ["Ezeiza", "Aeroparque", "Jorge Newbery", "Bariloche", "Mendoza", "Córdoba", "El Plumerillo", "Pajas Blancas",
+  "Taravella", "Godoy Cruz", "Chacras de Coria", "Cerro Catedral", "Bustillo", "Nueva Córdoba", "Villa Carlos Paz", "Cerro de las Rosas",
+  "Aerolíneas Argentinas", "LATAM", "Flybondi", "JetSMART",
   "Palermo", "Recoleta", "Microcentro", "Retiro", "Puerto Madero", "Belgrano", "Tigre", "San Telmo", "Caballito", "Almagro",
   "Villa Crespo", "Boedo", "Balvanera", "Colegiales", "Chacarita", "Núñez", "Saavedra", "Villa Urquiza", "Villa Devoto",
   "Flores", "Barracas", "La Boca", "Monserrat", "San Nicolás", "Vicente López", "Olivos", "San Isidro", "Martínez",
@@ -167,8 +171,8 @@ export function agentConfig(src: Any, toolIds: string[]) {
  * agent config: the Central shows it after "Actualizar agente", so the team can see the agent has the latest code
  * (Fish's own version number doesn't always change when only the tools change).
  */
-export const AGENT_REVISION = 4;
-export const AGENT_REVISION_NOTE = "2 dic: reserva sin número de vuelo";
+export const AGENT_REVISION = 5;
+export const AGENT_REVISION_NOTE = "3 dic: nombres de Bariloche, Mendoza y Córdoba";
 
 export interface FishSetupResult {
   agentId: string; toolIds: string[]; version: number | null; voice: Any; created: boolean;

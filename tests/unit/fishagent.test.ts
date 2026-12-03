@@ -111,3 +111,12 @@ it("Sofía on Fish can change a booking: tool listed, arguments mapped (01/12)",
   expect(map("change", { reference: " STT-3YTEAR ", quote_id: "q-1", confirm: "true" })).toEqual({ reference: "STT-3YTEAR", quoteId: "q-1", confirm: true });
   expect(map("change", { reference: "STT-3YTEAR", quote_id: "q-1", confirm: "false" })).toMatchObject({ confirm: false });
 });
+
+it("Sofía's word list has the other cities' airports and zones, ahead of the rest (3 Dec)", async () => {
+  const { KEYTERMS: k, mergeKeyterms: merge } = await import("@shared/whatsapp/fishAgent.ts");
+  for (const w of ["Bariloche", "Mendoza", "Córdoba", "El Plumerillo", "Pajas Blancas", "Godoy Cruz", "Cerro Catedral", "Villa Carlos Paz"]) expect(k).toContain(w);
+  expect(k.length).toBeLessThanOrEqual(50);
+  // Even with 20 street names already tuned in the Fish console, the airports stay in.
+  const tuned = Array.from({ length: 20 }, (_, i) => `Calle ${i}`);
+  expect(merge(tuned)).toEqual(expect.arrayContaining(["Bariloche", "El Plumerillo", "Godoy Cruz"]));
+});

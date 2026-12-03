@@ -3229,6 +3229,19 @@ var KEYTERMS = [
   "Ezeiza",
   "Aeroparque",
   "Jorge Newbery",
+  "Bariloche",
+  "Mendoza",
+  "C\xF3rdoba",
+  "El Plumerillo",
+  "Pajas Blancas",
+  "Taravella",
+  "Godoy Cruz",
+  "Chacras de Coria",
+  "Cerro Catedral",
+  "Bustillo",
+  "Nueva C\xF3rdoba",
+  "Villa Carlos Paz",
+  "Cerro de las Rosas",
   "Aerol\xEDneas Argentinas",
   "LATAM",
   "Flybondi",
@@ -3301,8 +3314,8 @@ function agentConfig(src, toolIds) {
     tools: { enabled: true, tool_ids: toolIds, system_tools: { hang_up_call: true, hang_up_call_farewell_mode: "off" } }
   });
 }
-var AGENT_REVISION = 4;
-var AGENT_REVISION_NOTE = "2 dic: reserva sin n\xFAmero de vuelo";
+var AGENT_REVISION = 5;
+var AGENT_REVISION_NOTE = "3 dic: nombres de Bariloche, Mendoza y C\xF3rdoba";
 async function setupFishAgent(opts) {
   const f = opts.fetchImpl ?? fetch;
   async function api(method, path, body) {
