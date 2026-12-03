@@ -320,7 +320,7 @@ export async function quoteWithPlace(input: JourneyInput, cfg: OperatorConfig, o
   const near = nearAirport(cfg, input.airport);
   const cityZones = zonesForAirport(cfg, input.airport);
   // A zone name helps Google with short addresses ("Honduras 5600" → in Palermo).
-  const query = zoneName && !new RegExp(zoneName.split(/[ /(]/)[0], "i").test(input.place.text) ? `${input.place.text}, ${zoneName}` : input.place.text;
+  const query = zoneName && !new RegExp(zoneName.split(/[ /(]/)[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i").test(input.place.text) ? `${input.place.text}, ${zoneName}` : input.place.text;
   let found = await geo.find(query, near).catch(() => null) ?? (query !== input.place.text ? await geo.find(input.place.text, near).catch(() => null) : null);
   if (found?.differs) {      // never swap the house number silently
     return { result: plain(), found: null, zoneChangedTo: null, outsideZones: false, suggestion: found.label };
@@ -330,7 +330,10 @@ export async function quoteWithPlace(input: JourneyInput, cfg: OperatorConfig, o
   const at = { ...input, place: { text: found.label, lat: found.lat, lng: found.lng } };
   let result = computeQuote(at, cfg, opts);
   let zoneChangedTo: string | null = null, outsideZones = false;
-  if (result.kind === "invalid" && result.errors.some((e) => e.field === "place.coordinates")) {
+  // A neighbourhood that isn't one of our zones ("Caballito"): the zone comes from where the address is on the map
+  // (3 Dec: Gainza 1053, Caballito was refused as "no service" although it's next to Palermo).
+  const unknownZone = !cfg.zones.some((z) => z.active && z.code === input.zoneCode);
+  if (result.kind === "invalid" && result.errors.some((e) => e.field === "place.coordinates" || (unknownZone && e.field === "zoneCode"))) {
     // keepZone (website): the passenger chose the zone and saw its price; keep it and only save the point.
     const inside = keepZone ? [] : zonesContaining(found.lng, found.lat, cityZones);
     const nearest = keepZone || inside.length ? undefined : zoneFor(found.lng, found.lat, cityZones);

@@ -106,6 +106,28 @@ describe("Google address check", () => {
     expect(none.result.journey.pickup).toMatchObject({ label: "Honduras 5600", lat: null });
   });
 
+  it("a neighbourhood that isn't a zone (Caballito) is priced from the zone the address is in or next to", async () => {
+    // 3 Dec: "General Martín de Gainza 1053, Caballito" was refused as "no service" from Ezeiza and to Aeroparque.
+    const gainza = fake({ gainza: { label: "Gral. Martín de Gainza 1053, C1405 CABA", lat: -34.609, lng: -58.447 } });
+    const near = await quoteWithPlace(trip({ zoneCode: "Caballito", place: { text: "General Martín de Gainza 1053" } }), cfg, { now: NOW }, gainza, "Caballito");
+    expect(gainza.asked[0]).toBe("General Martín de Gainza 1053, Caballito");
+    expect(near.result.kind).toBe("priced");
+    expect(near.zoneChangedTo).toBe("palermo");
+    if (near.result.kind === "invalid") throw new Error();
+    expect(near.result.journey.pickup).toMatchObject({ lat: -34.609, verified: true });
+
+    // Inside one of our zones although the caller named another neighbourhood: that zone.
+    const inside = await quoteWithPlace(trip({ zoneCode: "Barrio Norte", place: { text: "Honduras 5600" } }), cfg, { now: NOW },
+      fake({ honduras: { label: "Posadas 1350, CABA", lat: -34.59, lng: -58.39 } }), "Barrio Norte");
+    expect(inside.zoneChangedTo).toBe("recoleta");
+    expect(inside.result.kind).toBe("priced");
+
+    // Really far from every zone: still refused (no zone to price from).
+    const far = await quoteWithPlace(trip({ zoneCode: "Lugano", place: { text: "Honduras 5600" } }), cfg, { now: NOW },
+      fake({ honduras: { label: "Lejos", lat: -34.68, lng: -58.47 } }), "Lugano");
+    expect(far.result.kind).toBe("invalid");
+  });
+
   it("WhatsApp bot: asks once for street and number when the address isn't on the map", async () => {
     const store = new MemoryStore(() => NOW);
     const geo = fake({ "honduras 5600": { label: "Honduras 5600, CABA", lat: -34.579, lng: -58.433 } });
