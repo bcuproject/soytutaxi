@@ -3229,6 +3229,19 @@ var KEYTERMS = [
   "Ezeiza",
   "Aeroparque",
   "Jorge Newbery",
+  "Bariloche",
+  "Mendoza",
+  "C\xF3rdoba",
+  "El Plumerillo",
+  "Pajas Blancas",
+  "Taravella",
+  "Godoy Cruz",
+  "Chacras de Coria",
+  "Cerro Catedral",
+  "Bustillo",
+  "Nueva C\xF3rdoba",
+  "Villa Carlos Paz",
+  "Cerro de las Rosas",
   "Aerol\xEDneas Argentinas",
   "LATAM",
   "Flybondi",
@@ -3301,8 +3314,8 @@ function agentConfig(src, toolIds) {
     tools: { enabled: true, tool_ids: toolIds, system_tools: { hang_up_call: true, hang_up_call_farewell_mode: "off" } }
   });
 }
-var AGENT_REVISION = 4;
-var AGENT_REVISION_NOTE = "2 dic: reserva sin n\xFAmero de vuelo";
+var AGENT_REVISION = 5;
+var AGENT_REVISION_NOTE = "3 dic: nombres de Bariloche, Mendoza y C\xF3rdoba";
 async function setupFishAgent(opts) {
   const f = opts.fetchImpl ?? fetch;
   async function api(method, path, body) {
@@ -5754,6 +5767,29 @@ var Turn = class {
   resetDraft() {
     this.draft = { name: this.draft.name, lastRef: this.draft.lastRef, lastUrl: this.draft.lastUrl };
   }
+  /** A "city" trip that turns out to start or end at one of our airports becomes an airport trip. */
+  cityToAirport(direction, airport) {
+    const d = this.draft;
+    d.direction = direction;
+    d.airport = airport;
+    delete d.dropoffText;
+    delete d.dropGeoLabel;
+    delete d.dropLat;
+    delete d.dropLng;
+    delete d.dropArea;
+    delete d.dropTyped;
+    if (direction === "from_airport") {
+      delete d.placeText;
+      delete d.geoLabel;
+      delete d.lat;
+      delete d.lng;
+      delete d.zoneCode;
+      delete d.placeArea;
+    }
+    delete d.zoneLooked;
+    this.clearQuote();
+    return true;
+  }
   clearQuote() {
     delete this.draft.quoteId;
     delete this.draft.quoteExpiresAt;
@@ -5998,6 +6034,9 @@ ${lines.join("\n\n")}`);
     const t = this.text;
     switch (this.step) {
       case "address":
+        if (this.draft.direction === "city" && e.airport && !e.placeText && offeredAirports(this.deps.cfg).some((a) => a.iata === e.airport)) {
+          return this.cityToAirport("from_airport", e.airport);
+        }
         if (this.draft.placeArea && t.length >= 3 && !hasTripDetails({ ...e, placeText: void 0, zoneCode: void 0 })) {
           const area = this.draft.placeArea;
           delete this.draft.placeArea;
@@ -6010,6 +6049,12 @@ ${lines.join("\n\n")}`);
         }
         if (e.placeText && hasTripDetails({ ...e, placeText: void 0 })) {
           this.draft.placeText = e.placeText;
+          this.clearQuote();
+          return true;
+        }
+        const onlyArea = !!e.zoneCode && !hasTripDetails({ ...e, zoneCode: void 0, placeText: void 0 });
+        if (!e.placeText && onlyArea && /\d/.test(t) && t.length >= 5) {
+          this.draft.placeText = t.slice(0, 200);
           this.clearQuote();
           return true;
         }
@@ -6042,6 +6087,9 @@ ${lines.join("\n\n")}`);
         return true;
       }
       case "dropoff":
+        if (this.draft.direction === "city" && e.airport && !e.dropoffText && offeredAirports(this.deps.cfg).some((a) => a.iata === e.airport)) {
+          return this.cityToAirport("to_airport", e.airport);
+        }
         if (this.draft.dropArea && t.length >= 3 && !hasTripDetails({ ...e, placeText: void 0, zoneCode: void 0 })) {
           const area = this.draft.dropArea;
           delete this.draft.dropArea;
