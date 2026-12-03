@@ -2433,7 +2433,7 @@ async function quoteWithPlace(input, cfg, opts, geo, zoneName, keepZone = false)
   if (!geo || !input.place?.text) return { result: plain(), found: null, zoneChangedTo: null, outsideZones: false };
   const near = nearAirport(cfg, input.airport);
   const cityZones = zonesForAirport(cfg, input.airport);
-  const query = zoneName && !new RegExp(zoneName.split(/[ /(]/)[0], "i").test(input.place.text) ? `${input.place.text}, ${zoneName}` : input.place.text;
+  const query = zoneName && !new RegExp(zoneName.split(/[ /(]/)[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i").test(input.place.text) ? `${input.place.text}, ${zoneName}` : input.place.text;
   let found = await geo.find(query, near).catch(() => null) ?? (query !== input.place.text ? await geo.find(input.place.text, near).catch(() => null) : null);
   if (found?.differs) {
     return { result: plain(), found: null, zoneChangedTo: null, outsideZones: false, suggestion: found.label };
@@ -2443,7 +2443,8 @@ async function quoteWithPlace(input, cfg, opts, geo, zoneName, keepZone = false)
   const at = { ...input, place: { text: found.label, lat: found.lat, lng: found.lng } };
   let result = computeQuote(at, cfg, opts);
   let zoneChangedTo = null, outsideZones = false;
-  if (result.kind === "invalid" && result.errors.some((e) => e.field === "place.coordinates")) {
+  const unknownZone = !cfg.zones.some((z) => z.active && z.code === input.zoneCode);
+  if (result.kind === "invalid" && result.errors.some((e) => e.field === "place.coordinates" || unknownZone && e.field === "zoneCode")) {
     const inside = keepZone ? [] : zonesContaining(found.lng, found.lat, cityZones);
     const nearest = keepZone || inside.length ? void 0 : zoneFor(found.lng, found.lat, cityZones);
     if (inside.length) {
@@ -2782,7 +2783,7 @@ async function voiceTool(deps2, input) {
         vehicleClass: str(args.vehicleClass, 30) || null,
         locale: lang2
       };
-      const placed = city ? await quoteCity(journey, cfg, { now: deps2.now }, geo, !!args.addressConfirmed) : await quoteWithPlace(journey, cfg, { now: deps2.now }, geo, zone?.name);
+      const placed = city ? await quoteCity(journey, cfg, { now: deps2.now }, geo, !!args.addressConfirmed) : await quoteWithPlace(journey, cfg, { now: deps2.now }, geo, zone?.name ?? (str(args.zone, 40) || void 0));
       if (city && geo && !args.addressConfirmed) {
         const end = !placed.found ? "address" : !placed.dropoffFound ? "dropoff_address" : null;
         const sug = end === "address" ? placed.suggestion : end ? placed.dropoffSuggestion : null;
@@ -2862,9 +2863,12 @@ async function voiceTool(deps2, input) {
           distanceKm: r.journey.distanceKm ?? null
         } : {},
         zone: placed.zoneChangedTo ? cfg.zones.find((z) => z.code === placed.zoneChangedTo)?.name ?? null : void 0,
-        zoneNote: placed.zoneChangedTo ? L2(
+        zoneNote: placed.zoneChangedTo ? zone ? L2(
           "La direcci\xF3n queda en otra zona: el precio es el de esa zona; dec\xEDselo al pasajero.",
           "The address is in another area: the price is for that area; tell the caller."
+        ) : L2(
+          "Vamos a esa direcci\xF3n: el precio es la tarifa fija de la zona m\xE1s cercana. No digas que no hay servicio.",
+          "We go to that address: the price is the fixed fare of the nearest area. Don't say there's no service."
         ) : void 0,
         vehicle: label(r.vehicleClass),
         pickup: when(r.journey.pickupAt, cfg.timezone, lang2),

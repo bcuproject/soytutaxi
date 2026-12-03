@@ -691,6 +691,15 @@ function matchesTyped(typed, label) {
   const lw = l.split(/[^a-z0-9ñ]+/).filter(Boolean);
   return words.some((w) => lw.includes(w) || lw.some((x) => w.length >= 5 && Math.abs(x.length - w.length) <= 2 && editDistance(w, x) <= (w.length >= 8 ? 2 : 1)));
 }
+function matchesPlaceName(typed, label) {
+  if (!looksLikePlace(typed)) return true;
+  const parts = String(label ?? "").split(",");
+  if (parts.length < 2 || /\d/.test(parts[0])) return true;
+  const words = nameWords(typed.split(",")[0]);
+  if (!words.length) return true;
+  const nw = fold2(parts[0]).split(/[^a-z0-9ñ]+/).filter(Boolean);
+  return words.some((w) => nw.includes(w) || nw.some((x) => w.length >= 5 && Math.abs(x.length - w.length) <= 2 && editDistance(w, x) <= (w.length >= 8 ? 2 : 1)));
+}
 function editDistance(a, b) {
   const d = Array.from({ length: b.length + 1 }, (_, i) => i);
   for (let i = 1; i <= a.length; i++) {
@@ -743,7 +752,9 @@ function googleGeocoder(key2, fetchImpl = fetch) {
       const other = list.find((x) => (x.types ?? []).some((t) => PLACE_TYPES.includes(t)));
       return other ? tidy(other, true) : null;
     }
-    const p = list.find((x) => (x.types ?? []).some((t) => PLACE_TYPES.includes(t))) ?? list.find((x) => (x.types ?? []).length > 0 && !(x.types ?? []).every((t) => BROAD_TYPES.includes(t)));
+    const named = (x) => matchesPlaceName(q, placeLabel(x.displayName?.text ?? "", x.formattedAddress ?? ""));
+    const isPlace = (x) => (x.types ?? []).some((t) => PLACE_TYPES.includes(t));
+    const p = list.find((x) => isPlace(x) && named(x)) ?? list.find((x) => isPlace(x)) ?? list.find((x) => (x.types ?? []).length > 0 && !(x.types ?? []).every((t) => BROAD_TYPES.includes(t)));
     if (!p) console.log(JSON.stringify({ geo: "places_miss", q: q.slice(0, 80), got: list.slice(0, 3).map((x) => ({ name: x.displayName?.text ?? "", types: (x.types ?? []).slice(0, 5) })) }));
     return p ? tidy(p) : null;
   }
@@ -804,6 +815,10 @@ function googleGeocoder(key2, fetchImpl = fetch) {
         console.log(JSON.stringify({ geo: "name_mismatch", q: q.slice(0, 80), got: hit.label.slice(0, 80) }));
         return { ...hit, differs: true };
       }
+      if (hit && !hit.differs && !matchesPlaceName(q, hit.label)) {
+        console.log(JSON.stringify({ geo: "place_name_mismatch", q: q.slice(0, 80), got: hit.label.slice(0, 80) }));
+        return { ...hit, differs: true };
+      }
       return hit;
     },
     async area(name) {
@@ -841,7 +856,7 @@ async function quoteWithPlace(input, cfg, opts, geo2, zoneName, keepZone = false
   if (!geo2 || !input.place?.text) return { result: plain(), found: null, zoneChangedTo: null, outsideZones: false };
   const near = nearAirport(cfg, input.airport);
   const cityZones = zonesForAirport(cfg, input.airport);
-  const query = zoneName && !new RegExp(zoneName.split(/[ /(]/)[0], "i").test(input.place.text) ? `${input.place.text}, ${zoneName}` : input.place.text;
+  const query = zoneName && !new RegExp(zoneName.split(/[ /(]/)[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i").test(input.place.text) ? `${input.place.text}, ${zoneName}` : input.place.text;
   let found = await geo2.find(query, near).catch(() => null) ?? (query !== input.place.text ? await geo2.find(input.place.text, near).catch(() => null) : null);
   if (found?.differs) {
     return { result: plain(), found: null, zoneChangedTo: null, outsideZones: false, suggestion: found.label };
@@ -851,7 +866,8 @@ async function quoteWithPlace(input, cfg, opts, geo2, zoneName, keepZone = false
   const at = { ...input, place: { text: found.label, lat: found.lat, lng: found.lng } };
   let result = computeQuote(at, cfg, opts);
   let zoneChangedTo = null, outsideZones = false;
-  if (result.kind === "invalid" && result.errors.some((e) => e.field === "place.coordinates")) {
+  const unknownZone = !cfg.zones.some((z) => z.active && z.code === input.zoneCode);
+  if (result.kind === "invalid" && result.errors.some((e) => e.field === "place.coordinates" || unknownZone && e.field === "zoneCode")) {
     const inside = keepZone ? [] : zonesContaining(found.lng, found.lat, cityZones);
     const nearest = keepZone || inside.length ? void 0 : zoneFor(found.lng, found.lat, cityZones);
     if (inside.length) {
