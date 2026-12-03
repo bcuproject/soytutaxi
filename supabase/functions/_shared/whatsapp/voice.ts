@@ -365,7 +365,8 @@ export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>)
       };
       const placed = city
         ? await quoteCity(journey, cfg, { now: deps.now }, geo, !!args.addressConfirmed)
-        : await quoteWithPlace(journey, cfg, { now: deps.now }, geo, zone?.name);
+        // A neighbourhood that isn't a zone ("Caballito") still helps the map find a short address.
+        : await quoteWithPlace(journey, cfg, { now: deps.now }, geo, zone?.name ?? (str(args.zone, 40) || undefined));
       if (city && geo && !args.addressConfirmed) {
         const end = !placed.found ? "address" : !(placed as { dropoffFound?: unknown }).dropoffFound ? "dropoff_address" : null;
         const sug = end === "address" ? placed.suggestion : end ? (placed as { dropoffSuggestion?: string | null }).dropoffSuggestion : null;
@@ -416,8 +417,11 @@ export async function voiceTool(deps: VoiceDeps, input: Record<string, unknown>)
         ...(city ? { dropoffAddress: (placed as { dropoffFound?: { label: string } | null }).dropoffFound?.label ?? null,
           distanceKm: r.journey.distanceKm ?? null } : {}),
         zone: placed.zoneChangedTo ? cfg.zones.find((z) => z.code === placed.zoneChangedTo)?.name ?? null : undefined,
-        zoneNote: placed.zoneChangedTo ? L("La dirección queda en otra zona: el precio es el de esa zona; decíselo al pasajero.",
-          "The address is in another area: the price is for that area; tell the caller.") : undefined,
+        zoneNote: placed.zoneChangedTo ? (zone
+          ? L("La dirección queda en otra zona: el precio es el de esa zona; decíselo al pasajero.",
+              "The address is in another area: the price is for that area; tell the caller.")
+          : L("Vamos a esa dirección: el precio es la tarifa fija de la zona más cercana. No digas que no hay servicio.",
+              "We go to that address: the price is the fixed fare of the nearest area. Don't say there's no service.")) : undefined,
         vehicle: label(r.vehicleClass), pickup: when(r.journey.pickupAt, cfg.timezone, lang),
         pickupNote: r.journey.flight ? L(`El chofer espera ${r.journey.flight.bufferMinutes} minutos después del aterrizaje programado y sigue el vuelo.`,
           `The driver meets you ${r.journey.flight.bufferMinutes} minutes after the scheduled landing and tracks the flight.`)

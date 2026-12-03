@@ -841,7 +841,7 @@ async function quoteWithPlace(input, cfg, opts, geo2, zoneName, keepZone = false
   if (!geo2 || !input.place?.text) return { result: plain(), found: null, zoneChangedTo: null, outsideZones: false };
   const near = nearAirport(cfg, input.airport);
   const cityZones = zonesForAirport(cfg, input.airport);
-  const query = zoneName && !new RegExp(zoneName.split(/[ /(]/)[0], "i").test(input.place.text) ? `${input.place.text}, ${zoneName}` : input.place.text;
+  const query = zoneName && !new RegExp(zoneName.split(/[ /(]/)[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i").test(input.place.text) ? `${input.place.text}, ${zoneName}` : input.place.text;
   let found = await geo2.find(query, near).catch(() => null) ?? (query !== input.place.text ? await geo2.find(input.place.text, near).catch(() => null) : null);
   if (found?.differs) {
     return { result: plain(), found: null, zoneChangedTo: null, outsideZones: false, suggestion: found.label };
@@ -851,7 +851,8 @@ async function quoteWithPlace(input, cfg, opts, geo2, zoneName, keepZone = false
   const at = { ...input, place: { text: found.label, lat: found.lat, lng: found.lng } };
   let result = computeQuote(at, cfg, opts);
   let zoneChangedTo = null, outsideZones = false;
-  if (result.kind === "invalid" && result.errors.some((e) => e.field === "place.coordinates")) {
+  const unknownZone = !cfg.zones.some((z) => z.active && z.code === input.zoneCode);
+  if (result.kind === "invalid" && result.errors.some((e) => e.field === "place.coordinates" || unknownZone && e.field === "zoneCode")) {
     const inside = keepZone ? [] : zonesContaining(found.lng, found.lat, cityZones);
     const nearest = keepZone || inside.length ? void 0 : zoneFor(found.lng, found.lat, cityZones);
     if (inside.length) {
