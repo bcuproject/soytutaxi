@@ -1477,8 +1477,10 @@ function parseDate(text2, today, locale) {
       return d ? { date: d } : null;
     }
   }
-  m = /\b(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2,4}))?\b/.exec(t);
+  m = /\b(\d{1,2})([/.-])(\d{1,2})(?:[/.-](\d{2,4}))?\b/.exec(t);
+  if (m && m[2] === "." && !m[4] && +m[1] <= 23 && m[3].length === 2 && +m[3] <= 59) m = null;
   if (m) {
+    m = [m[0], m[1], m[3], m[4]];
     const a = +m[1], b = +m[2];
     const year = m[3] ? m[3].length === 2 ? 2e3 + +m[3] : +m[3] : null;
     const mk = (mo, d) => year ? isValidLocalDate(iso(year, mo, d)) ? iso(year, mo, d) : null : withYear(today, mo, d);
@@ -2277,6 +2279,16 @@ function matchesPlaceName(typed, label) {
   const nw = fold2(parts[0]).split(/[^a-z0-9ñ]+/).filter(Boolean);
   return words.some((w) => nw.includes(w) || nw.some((x) => w.length >= 5 && Math.abs(x.length - w.length) <= 2 && editDistance(w, x) <= (w.length >= 8 ? 2 : 1)));
 }
+function onlyCityName(typed, near) {
+  if (!looksLikePlace(typed)) return false;
+  const words = nameWords(typed.split(",")[0]);
+  const city = fold2(near?.city ?? "Buenos Aires").split(/[^a-z0-9ñ]+/).filter(Boolean);
+  return words.length > 0 && words.every((w) => city.includes(w));
+}
+function sameName(typed, label) {
+  const key = (x) => fold2(x).split(/[^a-z0-9ñ]+/).filter((w) => w && !GENERIC.has(w)).sort().join(" ");
+  return key(typed.split(",")[0]) === key(String(label ?? "").split(",")[0]);
+}
 function editDistance(a, b) {
   const d = Array.from({ length: b.length + 1 }, (_, i) => i);
   for (let i = 1; i <= a.length; i++) {
@@ -2394,6 +2406,10 @@ function googleGeocoder(key, fetchImpl = fetch) {
       }
       if (hit && !hit.differs && !matchesPlaceName(q, hit.label)) {
         console.log(JSON.stringify({ geo: "place_name_mismatch", q: q.slice(0, 80), got: hit.label.slice(0, 80) }));
+        return { ...hit, differs: true };
+      }
+      if (hit && !hit.differs && onlyCityName(q, near) && !sameName(q, hit.label)) {
+        console.log(JSON.stringify({ geo: "place_name_generic", q: q.slice(0, 80), got: hit.label.slice(0, 80) }));
         return { ...hit, differs: true };
       }
       return hit;
@@ -4680,6 +4696,7 @@ var es = {
   payMode_pay_on_pickup_cash: "en efectivo al chofer",
   payMode_pay_on_pickup_card: "con tarjeta al chofer",
   pickupNote: "\n_Te esperamos {buffer} min despu\xE9s del aterrizaje._",
+  pickupAskedOff: "\u26A0\uFE0F Pediste que te busquemos a las *{asked}*, pero el vuelo aterriza a las *{landing}*: es m\xE1s de 6 h despu\xE9s, as\xED que te esperamos al aterrizar ({at}). Si la hora del vuelo o la del traslado no es esa, toc\xE1 *\u270F\uFE0F Cambiar*.",
   demo: " (tarifa de prueba)",
   btnConfirm: "\u2705 Confirmar",
   btnChange: "\u270F\uFE0F Cambiar",
@@ -4919,6 +4936,7 @@ Or tap a button (or type *1* book \xB7 *2* my booking \xB7 *3* talk to a person)
   payMode_pay_on_pickup_cash: "cash to the driver",
   payMode_pay_on_pickup_card: "by card to the driver",
   pickupNote: "\n_Your driver meets you {buffer} min after landing._",
+  pickupAskedOff: "\u26A0\uFE0F You asked to be picked up at *{asked}*, but the flight lands at *{landing}*: that is more than 6 h later, so your driver meets you after landing ({at}). If the flight or pickup time is wrong, tap *\u270F\uFE0F Change*.",
   demo: " (test fare)",
   btnConfirm: "\u2705 Confirm",
   btnChange: "\u270F\uFE0F Change",
@@ -5146,8 +5164,17 @@ async function flightChat(c) {
   const before = c.locale;
   if (lg) c.locale = lg;
   if (c.step === "fs_origin") {
-    const city = citiesIn(c.text).find((x) => !isOurAirport(c, x.iata));
+    const found = citiesIn(c.text);
+    const city = found.find((x) => x.iata !== c.draft.airport);
     if (city) return search(c, city);
+    if (found.length) {
+      text(c, L(
+        c,
+        "Ese es el aeropuerto donde aterriz\xE1s \u{1F642} \xBFDesde qu\xE9 ciudad *sale* el vuelo? (o escrib\xED el n\xFAmero de vuelo)",
+        "That's the airport you land at \u{1F642} Which city does the flight *leave* from? (or type the flight number)"
+      ));
+      return true;
+    }
     if (parseFlight(c.text, true)) {
       c.step = "flight";
       return false;
@@ -5210,7 +5237,7 @@ async function startSearch(c, said) {
     text(c, L(c, "Para buscar tu vuelo necesito primero el aeropuerto y el d\xEDa de llegada.", "To find your flight I first need the airport and the arrival day."));
     return true;
   }
-  const city = citiesIn(said).find((x) => !isOurAirport(c, x.iata));
+  const city = citiesIn(said).find((x) => x.iata !== c.draft.airport);
   if (city) return search(c, city);
   c.step = "fs_origin";
   text(c, L(c, "\u{1F50E} \xBFDesde qu\xE9 ciudad sale tu vuelo? (ej. *Madrid*, *Santiago*, *C\xF3rdoba*)", "\u{1F50E} Which city does your flight leave from? (e.g. *Madrid*, *Santiago*, *Miami*)"));
@@ -5266,6 +5293,7 @@ async function pickFlight(c, i) {
   if (!f) return false;
   const tz = tzOf(cityByIata(c.draft.airport) ?? cityByIata("EZE"));
   const landing = localParts(f.r, tz);
+  const typed = c.draft.time;
   c.draft.flight = f.n.replace(/\s+/g, "");
   c.draft.time = landing.time;
   if (landing.date !== c.draft.date) c.draft.date = landing.date;
@@ -5275,11 +5303,15 @@ async function pickFlight(c, i) {
   delete c.draft.quoteExpiresAt;
   delete c.draft.options;
   c.step = "flight";
-  text(c, L(
+  const live = f.sim ? L(c, "", "") : L(c, " Lo seguimos en vivo y el chofer te espera aunque se atrase.", " We track it live and the driver waits even if it's late.");
+  const differs = typed && typed !== landing.time ? L(
     c,
-    `\u2708\uFE0F Listo: *${f.n}* (${f.a}), aterriza a las *${landing.time}*. Lo seguimos en vivo y el chofer te espera aunque se atrase.`,
-    `\u2708\uFE0F Done: *${f.n}* (${f.a}), landing at *${landing.time}*. We track it live and the driver waits even if it's late.`
-  ) + (f.sim ? L(c, "\n_\u26A0\uFE0F Horario simulado (demo): confirmalo con tu pasaje._", "\n_\u26A0\uFE0F Simulated time (demo): check it on your ticket._") : ""));
+    `
+\u26A0\uFE0F Nos hab\xEDas dicho que aterriza a las *${typed}*; usamos la hora de este vuelo (*${landing.time}*). Si no es tu vuelo, toc\xE1 *\u270F\uFE0F Cambiar*.`,
+    `
+\u26A0\uFE0F You told us it lands at *${typed}*; we use this flight's time (*${landing.time}*). If it isn't your flight, tap *\u270F\uFE0F Change*.`
+  ) : "";
+  text(c, L(c, `\u2708\uFE0F Listo: *${f.n}* (${f.a}), aterriza a las *${landing.time}*.${live}`, `\u2708\uFE0F Done: *${f.n}* (${f.a}), landing at *${landing.time}*.${live}`) + (f.sim ? L(c, "\n_\u26A0\uFE0F Horario simulado (demo): confirmalo con tu pasaje._", "\n_\u26A0\uFE0F Simulated time (demo): check it on your ticket._") : "") + differs);
   await c.next();
   return true;
 }
@@ -6321,6 +6353,11 @@ ${lines.join("\n\n")}`);
         this.clearQuote();
       }
     }
+    if (e.pickupTime && arriving && !e.flight && this.draft.time === e.pickupTime && (!e.time || e.time === e.pickupTime)) {
+      delete this.draft.time;
+      changed = true;
+      this.clearQuote();
+    }
     if (!(arriving && e.pickupTime && e.time === e.pickupTime)) set("time", e.time);
     if (e.flightDeparts) {
       this.draft.flightDeparts = e.flightDeparts;
@@ -6854,6 +6891,9 @@ ${this.t("flowHint")}`,
     d.pickupAt = r.journey.pickupAt;
     d.buffer = r.journey.flight?.bufferMinutes ?? null;
     if (repriced) this.textOut(this.t("repriced"));
+    if (d.direction === "from_airport" && d.pickupTime && d.time && this.when(r.journey.pickupAt).slice(-5) !== d.pickupTime) {
+      this.textOut(this.t("pickupAskedOff", { asked: d.pickupTime, landing: d.time, at: this.when(r.journey.pickupAt).slice(-5) }));
+    }
     return this.showReview();
   }
   /** A place chosen from the list keeps the passenger's own words on the booking (learned when the trip completes). */

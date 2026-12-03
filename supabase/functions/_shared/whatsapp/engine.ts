@@ -836,6 +836,11 @@ class Turn {
     // Arrivals: "pasanos a buscar a las 8:15" is the pickup, not the landing time.
     const arriving = (e.direction ?? this.draft.direction) === "from_airport";
     if (e.pickupTime && arriving) { if (this.draft.pickupTime !== e.pickupTime) { this.draft.pickupTime = e.pickupTime; changed = true; this.clearQuote(); } }
+    // 3 Dec: an earlier message saved "taxi a las 16" as the LANDING; said again, it is the pickup, and the landing is
+    // asked (a landing at the exact minute of the pickup asked for is that old reading, not a time they gave).
+    if (e.pickupTime && arriving && !e.flight && this.draft.time === e.pickupTime && (!e.time || e.time === e.pickupTime)) {
+      delete this.draft.time; changed = true; this.clearQuote();
+    }
     if (!(arriving && e.pickupTime && e.time === e.pickupTime)) set("time", e.time);
     if (e.flightDeparts) { this.draft.flightDeparts = e.flightDeparts; changed = true; }
     set("flight", e.flight);
@@ -1214,6 +1219,10 @@ class Turn {
     (d as Record<string, unknown>).pickupAt = r.journey.pickupAt;
     (d as Record<string, unknown>).buffer = r.journey.flight?.bufferMinutes ?? null;
     if (repriced) this.textOut(this.t("repriced"));
+    // A pickup time asked for that the quote couldn't use (before landing or > 6 h after): say so, never drop it silently.
+    if (d.direction === "from_airport" && d.pickupTime && d.time && this.when(r.journey.pickupAt).slice(-5) !== d.pickupTime) {
+      this.textOut(this.t("pickupAskedOff", { asked: d.pickupTime, landing: d.time, at: this.when(r.journey.pickupAt).slice(-5) }));
+    }
     return this.showReview();
   }
 

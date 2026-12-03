@@ -144,8 +144,11 @@ export function parseDate(text: string, today: string, locale: Locale): { date?:
   }
 
   // 28/11, 28/11/2026, 11-28 …
-  m = /\b(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2,4}))?\b/.exec(t);
+  m = /\b(\d{1,2})([/.-])(\d{1,2})(?:[/.-](\d{2,4}))?\b/.exec(t);
+  // "12.30" / "9.15" with no year is a clock time, not a date (3 Dec: a landing time "12.30" became 30 December).
+  if (m && m[2] === "." && !m[4] && +m[1] <= 23 && m[3].length === 2 && +m[3] <= 59) m = null;
   if (m) {
+    m = [m[0], m[1], m[3], m[4]] as unknown as RegExpExecArray;
     const a = +m[1], b = +m[2];
     const year = m[3] ? (m[3].length === 2 ? 2000 + +m[3] : +m[3]) : null;
     const mk = (mo: number, d: number) => (year ? (isValidLocalDate(iso(year, mo, d)) ? iso(year, mo, d) : null) : withYear(today, mo, d));

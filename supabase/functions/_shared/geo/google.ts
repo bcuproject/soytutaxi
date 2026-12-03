@@ -149,6 +149,19 @@ export function matchesPlaceName(typed: string, label: string): boolean {
   return words.some((w) => nw.includes(w) || nw.some((x) => w.length >= 5 && Math.abs(x.length - w.length) <= 2 && editDistance(w, x) <= (w.length >= 8 ? 2 : 1)));
 }
 
+/** The typed place name is just the city's name plus generic words ("hotel Córdoba", "hotel Mendoza"). */
+export function onlyCityName(typed: string, near?: Near): boolean {
+  if (!looksLikePlace(typed)) return false;
+  const words = nameWords(typed.split(",")[0]);
+  const city = fold(near?.city ?? "Buenos Aires").split(/[^a-z0-9ñ]+/).filter(Boolean);
+  return words.length > 0 && words.every((w) => city.includes(w));
+}
+/** Google's place name is what was typed (generic words like "hotel" aside): "Hotel Córdoba" = "Córdoba Hotel". */
+export function sameName(typed: string, label: string): boolean {
+  const key = (x: string) => fold(x).split(/[^a-z0-9ñ]+/).filter((w) => w && !GENERIC.has(w)).sort().join(" ");
+  return key(typed.split(",")[0]) === key(String(label ?? "").split(",")[0]);
+}
+
 function editDistance(a: string, b: string): number {
   const d = Array.from({ length: b.length + 1 }, (_, i) => i);
   for (let i = 1; i <= a.length; i++) {
@@ -275,6 +288,12 @@ export function googleGeocoder(key: string, fetchImpl: typeof fetch = fetch): Ge
       // Córdoba became "Hostel Alvear, Gral. Alvear 158, X5000 Córdoba" because the city is in the address.
       if (hit && !hit.differs && !matchesPlaceName(q, hit.label)) {
         console.log(JSON.stringify({ geo: "place_name_mismatch", q: q.slice(0, 80), got: hit.label.slice(0, 80) }));
+        return { ...hit, differs: true };
+      }
+      // A name that is only the city's ("hotel Córdoba" in Córdoba: NH Córdoba Urbano? NH Córdoba Panorama?) names no
+      // one place: unless Google has a place with exactly that name, the passenger chooses from the list.
+      if (hit && !hit.differs && onlyCityName(q, near) && !sameName(q, hit.label)) {
+        console.log(JSON.stringify({ geo: "place_name_generic", q: q.slice(0, 80), got: hit.label.slice(0, 80) }));
         return { ...hit, differs: true };
       }
       return hit;
