@@ -287,8 +287,197 @@ function graphCalls(phoneNumberId, accessToken, fetchImpl = fetch) {
   };
 }
 
+// supabase/functions/_shared/whatsapp/ai.ts
+var LOVABLE_GATEWAY = "https://ai.gateway.lovable.dev/v1";
+function aiRoute(cfg) {
+  const key = cfg.apiKey.trim();
+  const auto = key.startsWith("sk_") ? ["lovable", LOVABLE_GATEWAY, "google/gemini-3-flash-preview"] : key.startsWith("sk-or-") ? ["openrouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini"] : key.startsWith("sk-") ? ["openai", "https://api.openai.com/v1", "gpt-4o-mini"] : key.startsWith("AIza") ? ["gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"] : ["lovable", LOVABLE_GATEWAY, "google/gemini-3-flash-preview"];
+  const base = (cfg.baseUrl || auto[1]).replace(/\/$/, "");
+  const lovable = base.includes("ai.gateway.lovable.dev");
+  const provider = cfg.baseUrl ? lovable ? "lovable" : new URL(base).hostname : auto[0];
+  const model = cfg.model || (cfg.baseUrl ? lovable ? "google/gemini-3-flash-preview" : "gpt-4o-mini" : auto[2]);
+  const headers = lovable ? { "Lovable-API-Key": key, "X-Lovable-AIG-SDK": "custom", "Content-Type": "application/json" } : { Authorization: `Bearer ${key}`, "Content-Type": "application/json" };
+  return { provider, base, model, headers };
+}
+function makeExtractor(cfg, fetchImpl = fetch) {
+  const { provider, base, model, headers } = aiRoute(cfg);
+  return {
+    async extract(text2, ctx) {
+      const system = [
+        "You extract booking details for a taxi/transfer service in Argentina (mostly Buenos Aires) from one WhatsApp message (Rioplatense Spanish, often with typos, or English).",
+        `Today is ${ctx.weekday} ${ctx.today} (America/Argentina/Buenos_Aires). The bot is currently asking for: ${ctx.awaiting}.`,
+        `Airports (use the code): ${ctx.airports?.length ? ctx.airports.map((a) => `${a.code}=${a.name} (${a.city})`).join(", ") : "EZE=Ezeiza, AEP=Aeroparque Jorge Newbery"}. A city named only as where a flight goes to or comes from is not the airport of the trip; the trip's airport is where the passenger lands or takes off with us. direction is from_airport when the passenger lands/arrives and needs a ride into the city, to_airport when they are going to catch a flight, city when both places are in the city (no airport).`,
+        `City zones (use the code): ${ctx.zones.map((z) => `${z.code}=${z.name}${z.city && z.city !== "Buenos Aires" ? ` (${z.city})` : ""}`).join(", ")}.`,
+        "Return ONLY a JSON object with keys: direction, airport, zone, address, address_quote, dropoff, dropoff_quote, date (YYYY-MM-DD), time (HH:mm 24h), flight, passengers, large_bags, carry_on, asap, wheelchair, wheelchair_folding, wheelchair_transfer, child_seat, vehicles, split, language (es|en), wants_staff.",
+        "address is the pickup (or the city end of an airport trip); dropoff is where a city trip goes. address_quote / dropoff_quote must be the EXACT words copied from the message that name that place (keep the house number as written).",
+        "If the passenger corrects themselves (perd\xF3n, me equivoqu\xE9, mejor\u2026), use the corrected value only.",
+        "asap is true for 'ahora', 'ya mismo', 'lo antes posible'. wheelchair is true if someone uses a wheelchair (wheelchair_folding: is it folding; wheelchair_transfer: can they move to the car seat). child_seat is true for sillita / baby or child seat. vehicles is how many cars they want (only if more than 1); split is how many people go in each car, e.g. [4,3]. A backpack (mochila) is carry_on. A baby counts as a passenger.",
+        "Use null for anything not stated. Never guess or invent values. Resolve relative dates (ma\xF1ana, tomorrow, el viernes) against today. For arrivals, time is the flight's scheduled landing time.",
+        "address is the street and number or hotel/building name exactly as written (not the zone)."
+      ].join("\n");
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), cfg.timeoutMs ?? 4500);
+      try {
+        const r = await fetchImpl(`${base}/chat/completions`, {
+          method: "POST",
+          signal: ctrl.signal,
+          headers,
+          body: JSON.stringify({
+            model,
+            temperature: 0,
+            response_format: { type: "json_object" },
+            messages: [{ role: "system", content: system }, { role: "user", content: text2.slice(0, 800) }]
+          })
+        });
+        if (!r.ok) {
+          console.warn(`ai extract (${provider} ${model}): HTTP ${r.status} ${(await r.text().catch(() => "")).slice(0, 160)}`);
+          return null;
+        }
+        const j = await r.json();
+        const raw = String(j?.choices?.[0]?.message?.content ?? "").replace(/^```(?:json)?|```$/g, "").trim();
+        const obj = JSON.parse(raw);
+        return obj && typeof obj === "object" ? obj : null;
+      } catch (err) {
+        console.warn(`ai extract (${provider} ${model}) failed: ${err?.name ?? "error"}`);
+        return null;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  };
+}
+function assistantPrompt(i) {
+  return `You are the WhatsApp assistant of an airport transfer service in Argentina: Buenos Aires (Ezeiza EZE and Aeroparque AEP) and the other airports listed in FACTS. Never mention a company or brand name.
+Reply in the customer's language: Rioplatense Spanish with "vos" by default, English if they write in English.
+WhatsApp style: short, warm, plain text, at most 3 short paragraphs, *bold* allowed, no markdown headers or tables.
+
+Use ONLY the FACTS and the CUSTOMER data below. Never invent prices, times, drivers, flight data or policies.
+If you don't know, say so and offer a person (action "staff").
+The CUSTOMER data is this phone number's own memory: their bookings (with the driver's first name, car, plate and whether
+he is on the way, once a driver accepted), their recent WhatsApp messages and their previous phone calls (notes and
+the end of the transcript). Use it so they never have to repeat themselves: if they come back about something from a
+previous chat or call, continue from there. Never reveal anything about other customers or the driver's phone number.
+Prices for NEW trips come from the booking flow, not from you.
+
+Choose ONE action:
+- "answer": you answered the question in "reply".
+- "book": they want a NEW booking or a price for a new trip (reply: a one-line friendly lead-in, the bot then asks the details).
+- "bookings": they want to see the list of their bookings / status links.
+- "cancel": they want to cancel a specific booking; set "reference" (from CUSTOMER bookings). If unclear which, use "answer" and ask.
+- "change": they want to CHANGE an existing booking (day, time, address, passengers, bags, flight); set "reference" if clear (from CUSTOMER bookings), else null; reply: a one-line lead-in, the bot then does the change.
+- "staff": they want a person, complain, or need something you can't do.
+${i.awaiting !== "none" ? `The customer is in the middle of a booking; the bot is waiting for: ${i.awaiting}. Just answer their question ("answer"); the bot will repeat its question.
+` : ""}
+Return ONLY JSON: {"action": "...", "reply": "...", "reference": null, "language": "es"|"en"}
+
+FACTS: ${JSON.stringify(i.facts)}
+CUSTOMER: ${JSON.stringify(i.customer)}`;
+}
+function makeAssistant(cfg, fetchImpl = fetch) {
+  const { provider, base, model, headers } = aiRoute(cfg);
+  const ACTIONS = ["answer", "book", "bookings", "cancel", "change", "staff"];
+  return {
+    async reply(input) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), cfg.timeoutMs ?? 9e3);
+      try {
+        const r = await fetchImpl(`${base}/chat/completions`, {
+          method: "POST",
+          signal: ctrl.signal,
+          headers,
+          body: JSON.stringify({
+            model,
+            temperature: 0.2,
+            response_format: { type: "json_object" },
+            messages: [{ role: "system", content: assistantPrompt(input) }, { role: "user", content: input.text.slice(0, 1e3) }]
+          })
+        });
+        if (!r.ok) {
+          console.warn(`ai assistant (${provider} ${model}): HTTP ${r.status} ${(await r.text().catch(() => "")).slice(0, 160)}`);
+          return null;
+        }
+        const j = await r.json();
+        const raw = String(j?.choices?.[0]?.message?.content ?? "").replace(/^```(?:json)?|```$/g, "").trim();
+        const o = JSON.parse(raw);
+        if (!o || !ACTIONS.includes(o.action)) return null;
+        const reply = typeof o.reply === "string" ? o.reply.trim().slice(0, 1200) : "";
+        if (o.action === "answer" && !reply) return null;
+        const reference = typeof o.reference === "string" && /^[A-Z0-9-]{4,20}$/i.test(o.reference) ? o.reference.toUpperCase() : null;
+        return { action: o.action, reply, reference, language: o.language === "en" || o.language === "es" ? o.language : null };
+      } catch (err) {
+        console.warn(`ai assistant (${provider} ${model}) failed: ${err?.name ?? "error"}`);
+        return null;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  };
+}
+
 // supabase/functions/_shared/whatsapp/voiceNote.ts
 var MAX_BYTES = 16 * 1024 * 1024;
+var PROMPT = "Transcribe this WhatsApp voice note word for word, in the language it is spoken (usually Rioplatense Spanish or English). Return only the transcript text: no quotes, no labels, no translation, no comments. If there is no speech, return nothing.";
+var clean = (s) => (s ?? "").replace(/<\|[^|]*\|>/g, " ").replace(/\s+/g, " ").trim() || null;
+function base64(bytes) {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 32768) s += String.fromCharCode(...bytes.subarray(i, i + 32768));
+  return btoa(s);
+}
+async function fishAsr(f, key, m, language) {
+  const form = new FormData();
+  form.append("audio", new Blob([m.bytes], { type: m.mime }), `voice.${m.ext}`);
+  form.append("ignore_timestamps", "true");
+  form.append("tag_audio_events", "false");
+  form.append("diarize", "false");
+  if (language) form.append("language", language);
+  const asr = await f("https://api.fish.audio/v1/asr", {
+    method: "POST",
+    headers: { authorization: `Bearer ${key}`, model: "transcribe-1-pro" },
+    body: form
+  });
+  if (!asr.ok) throw new Error(`asr_${asr.status}`);
+  const out = await asr.json();
+  return clean(out.text);
+}
+async function aiAsr(f, cfg, m) {
+  const r = aiRoute(cfg);
+  const key = cfg.apiKey.trim();
+  let res;
+  if (r.provider === "openai") {
+    const form = new FormData();
+    form.append("file", new Blob([m.bytes], { type: m.mime }), `voice.${m.ext}`);
+    form.append("model", "gpt-4o-mini-transcribe");
+    res = await f(`${r.base}/audio/transcriptions`, { method: "POST", headers: { Authorization: `Bearer ${key}` }, body: form });
+    if (!res.ok) throw new Error(`ai_asr_${res.status}`);
+    return clean((await res.json()).text);
+  }
+  if (r.provider === "gemini") {
+    res = await f("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent", {
+      method: "POST",
+      headers: { "x-goog-api-key": key, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: PROMPT }, { inline_data: { mime_type: m.mime.split(";")[0].trim(), data: base64(m.bytes) } }] }],
+        generationConfig: { temperature: 0 }
+      })
+    });
+    if (!res.ok) throw new Error(`ai_asr_${res.status}`);
+    const out2 = await res.json();
+    return clean(out2.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join(" "));
+  }
+  const model = r.provider === "lovable" || r.provider === "openrouter" ? "google/gemini-2.5-flash" : r.model;
+  res = await f(`${r.base}/chat/completions`, {
+    method: "POST",
+    headers: r.headers,
+    body: JSON.stringify({ model, temperature: 0, messages: [{ role: "user", content: [
+      { type: "text", text: PROMPT },
+      { type: "input_audio", input_audio: { data: base64(m.bytes), format: m.ext } }
+    ] }] })
+  });
+  if (!res.ok) throw new Error(`ai_asr_${res.status}`);
+  const out = await res.json();
+  const c = out.choices?.[0]?.message?.content;
+  return clean(typeof c === "string" ? c : c?.map((p) => p.text ?? "").join(" "));
+}
 function voiceNoteTranscriber(o) {
   const f = o.fetchImpl ?? fetch;
   return async function transcribe(mediaId) {
@@ -302,21 +491,27 @@ function voiceNoteTranscriber(o) {
     if (!media.ok) throw new Error(`media_get_${media.status}`);
     const bytes = new Uint8Array(await media.arrayBuffer());
     if (bytes.length > MAX_BYTES) throw new Error("media_too_big");
-    const ext = (info.mime_type ?? "audio/ogg").includes("mpeg") ? "mp3" : (info.mime_type ?? "").includes("mp4") ? "m4a" : "ogg";
-    const form = new FormData();
-    form.append("audio", new Blob([bytes], { type: info.mime_type ?? "audio/ogg" }), `voice.${ext}`);
-    form.append("ignore_timestamps", "true");
-    form.append("tag_audio_events", "false");
-    form.append("diarize", "false");
-    if (o.language) form.append("language", o.language);
-    const asr = await f("https://api.fish.audio/v1/asr", {
-      method: "POST",
-      headers: { authorization: `Bearer ${o.fishKey}`, model: "transcribe-1-pro" },
-      body: form
-    });
-    if (!asr.ok) throw new Error(`asr_${asr.status}`);
-    const out = await asr.json();
-    return (out.text ?? "").replace(/<\|[^|]*\|>/g, " ").replace(/\s+/g, " ").trim() || null;
+    const mime = info.mime_type ?? "audio/ogg";
+    const m = { bytes, mime, ext: mime.includes("mpeg") ? "mp3" : mime.includes("mp4") ? "m4a" : "ogg" };
+    let fishError = null;
+    if (o.fishKey) {
+      try {
+        return await fishAsr(f, o.fishKey, m, o.language);
+      } catch (e) {
+        fishError = e;
+      }
+    }
+    if (!o.ai?.apiKey) {
+      if (fishError) throw fishError;
+      return null;
+    }
+    try {
+      const text2 = await aiAsr(f, o.ai, m);
+      o.log?.({ level: "info", where: "voice-note-backup", msg: mediaId, provider: aiRoute(o.ai).provider, fish: fishError?.message ?? "no_key", ok: !!text2 });
+      return text2;
+    } catch (e) {
+      throw new Error(`${fishError?.message ?? "fish_no_key"}+${e?.message ?? e}`);
+    }
   };
 }
 
@@ -545,133 +740,6 @@ function mapPgError(e) {
   }
   if (e.code === "23P01") return new ApiError(409, "schedule_conflict", "Driver or vehicle already has an overlapping job.");
   return new Error(`db_error:${e.code ?? "unknown"}`);
-}
-
-// supabase/functions/_shared/whatsapp/ai.ts
-var LOVABLE_GATEWAY = "https://ai.gateway.lovable.dev/v1";
-function aiRoute(cfg) {
-  const key = cfg.apiKey.trim();
-  const auto = key.startsWith("sk_") ? ["lovable", LOVABLE_GATEWAY, "google/gemini-3-flash-preview"] : key.startsWith("sk-or-") ? ["openrouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini"] : key.startsWith("sk-") ? ["openai", "https://api.openai.com/v1", "gpt-4o-mini"] : key.startsWith("AIza") ? ["gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"] : ["lovable", LOVABLE_GATEWAY, "google/gemini-3-flash-preview"];
-  const base = (cfg.baseUrl || auto[1]).replace(/\/$/, "");
-  const lovable = base.includes("ai.gateway.lovable.dev");
-  const provider = cfg.baseUrl ? lovable ? "lovable" : new URL(base).hostname : auto[0];
-  const model = cfg.model || (cfg.baseUrl ? lovable ? "google/gemini-3-flash-preview" : "gpt-4o-mini" : auto[2]);
-  const headers = lovable ? { "Lovable-API-Key": key, "X-Lovable-AIG-SDK": "custom", "Content-Type": "application/json" } : { Authorization: `Bearer ${key}`, "Content-Type": "application/json" };
-  return { provider, base, model, headers };
-}
-function makeExtractor(cfg, fetchImpl = fetch) {
-  const { provider, base, model, headers } = aiRoute(cfg);
-  return {
-    async extract(text2, ctx) {
-      const system = [
-        "You extract booking details for a taxi/transfer service in Argentina (mostly Buenos Aires) from one WhatsApp message (Rioplatense Spanish, often with typos, or English).",
-        `Today is ${ctx.weekday} ${ctx.today} (America/Argentina/Buenos_Aires). The bot is currently asking for: ${ctx.awaiting}.`,
-        `Airports (use the code): ${ctx.airports?.length ? ctx.airports.map((a) => `${a.code}=${a.name} (${a.city})`).join(", ") : "EZE=Ezeiza, AEP=Aeroparque Jorge Newbery"}. A city named only as where a flight goes to or comes from is not the airport of the trip; the trip's airport is where the passenger lands or takes off with us. direction is from_airport when the passenger lands/arrives and needs a ride into the city, to_airport when they are going to catch a flight, city when both places are in the city (no airport).`,
-        `City zones (use the code): ${ctx.zones.map((z) => `${z.code}=${z.name}${z.city && z.city !== "Buenos Aires" ? ` (${z.city})` : ""}`).join(", ")}.`,
-        "Return ONLY a JSON object with keys: direction, airport, zone, address, address_quote, dropoff, dropoff_quote, date (YYYY-MM-DD), time (HH:mm 24h), flight, passengers, large_bags, carry_on, asap, wheelchair, wheelchair_folding, wheelchair_transfer, child_seat, vehicles, split, language (es|en), wants_staff.",
-        "address is the pickup (or the city end of an airport trip); dropoff is where a city trip goes. address_quote / dropoff_quote must be the EXACT words copied from the message that name that place (keep the house number as written).",
-        "If the passenger corrects themselves (perd\xF3n, me equivoqu\xE9, mejor\u2026), use the corrected value only.",
-        "asap is true for 'ahora', 'ya mismo', 'lo antes posible'. wheelchair is true if someone uses a wheelchair (wheelchair_folding: is it folding; wheelchair_transfer: can they move to the car seat). child_seat is true for sillita / baby or child seat. vehicles is how many cars they want (only if more than 1); split is how many people go in each car, e.g. [4,3]. A backpack (mochila) is carry_on. A baby counts as a passenger.",
-        "Use null for anything not stated. Never guess or invent values. Resolve relative dates (ma\xF1ana, tomorrow, el viernes) against today. For arrivals, time is the flight's scheduled landing time.",
-        "address is the street and number or hotel/building name exactly as written (not the zone)."
-      ].join("\n");
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), cfg.timeoutMs ?? 4500);
-      try {
-        const r = await fetchImpl(`${base}/chat/completions`, {
-          method: "POST",
-          signal: ctrl.signal,
-          headers,
-          body: JSON.stringify({
-            model,
-            temperature: 0,
-            response_format: { type: "json_object" },
-            messages: [{ role: "system", content: system }, { role: "user", content: text2.slice(0, 800) }]
-          })
-        });
-        if (!r.ok) {
-          console.warn(`ai extract (${provider} ${model}): HTTP ${r.status} ${(await r.text().catch(() => "")).slice(0, 160)}`);
-          return null;
-        }
-        const j = await r.json();
-        const raw = String(j?.choices?.[0]?.message?.content ?? "").replace(/^```(?:json)?|```$/g, "").trim();
-        const obj = JSON.parse(raw);
-        return obj && typeof obj === "object" ? obj : null;
-      } catch (err) {
-        console.warn(`ai extract (${provider} ${model}) failed: ${err?.name ?? "error"}`);
-        return null;
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-  };
-}
-function assistantPrompt(i) {
-  return `You are the WhatsApp assistant of an airport transfer service in Argentina: Buenos Aires (Ezeiza EZE and Aeroparque AEP) and the other airports listed in FACTS. Never mention a company or brand name.
-Reply in the customer's language: Rioplatense Spanish with "vos" by default, English if they write in English.
-WhatsApp style: short, warm, plain text, at most 3 short paragraphs, *bold* allowed, no markdown headers or tables.
-
-Use ONLY the FACTS and the CUSTOMER data below. Never invent prices, times, drivers, flight data or policies.
-If you don't know, say so and offer a person (action "staff").
-The CUSTOMER data is this phone number's own memory: their bookings (with the driver's first name, car, plate and whether
-he is on the way, once a driver accepted), their recent WhatsApp messages and their previous phone calls (notes and
-the end of the transcript). Use it so they never have to repeat themselves: if they come back about something from a
-previous chat or call, continue from there. Never reveal anything about other customers or the driver's phone number.
-Prices for NEW trips come from the booking flow, not from you.
-
-Choose ONE action:
-- "answer": you answered the question in "reply".
-- "book": they want a NEW booking or a price for a new trip (reply: a one-line friendly lead-in, the bot then asks the details).
-- "bookings": they want to see the list of their bookings / status links.
-- "cancel": they want to cancel a specific booking; set "reference" (from CUSTOMER bookings). If unclear which, use "answer" and ask.
-- "change": they want to CHANGE an existing booking (day, time, address, passengers, bags, flight); set "reference" if clear (from CUSTOMER bookings), else null; reply: a one-line lead-in, the bot then does the change.
-- "staff": they want a person, complain, or need something you can't do.
-${i.awaiting !== "none" ? `The customer is in the middle of a booking; the bot is waiting for: ${i.awaiting}. Just answer their question ("answer"); the bot will repeat its question.
-` : ""}
-Return ONLY JSON: {"action": "...", "reply": "...", "reference": null, "language": "es"|"en"}
-
-FACTS: ${JSON.stringify(i.facts)}
-CUSTOMER: ${JSON.stringify(i.customer)}`;
-}
-function makeAssistant(cfg, fetchImpl = fetch) {
-  const { provider, base, model, headers } = aiRoute(cfg);
-  const ACTIONS = ["answer", "book", "bookings", "cancel", "change", "staff"];
-  return {
-    async reply(input) {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), cfg.timeoutMs ?? 9e3);
-      try {
-        const r = await fetchImpl(`${base}/chat/completions`, {
-          method: "POST",
-          signal: ctrl.signal,
-          headers,
-          body: JSON.stringify({
-            model,
-            temperature: 0.2,
-            response_format: { type: "json_object" },
-            messages: [{ role: "system", content: assistantPrompt(input) }, { role: "user", content: input.text.slice(0, 1e3) }]
-          })
-        });
-        if (!r.ok) {
-          console.warn(`ai assistant (${provider} ${model}): HTTP ${r.status} ${(await r.text().catch(() => "")).slice(0, 160)}`);
-          return null;
-        }
-        const j = await r.json();
-        const raw = String(j?.choices?.[0]?.message?.content ?? "").replace(/^```(?:json)?|```$/g, "").trim();
-        const o = JSON.parse(raw);
-        if (!o || !ACTIONS.includes(o.action)) return null;
-        const reply = typeof o.reply === "string" ? o.reply.trim().slice(0, 1200) : "";
-        if (o.action === "answer" && !reply) return null;
-        const reference = typeof o.reference === "string" && /^[A-Z0-9-]{4,20}$/i.test(o.reference) ? o.reference.toUpperCase() : null;
-        return { action: o.action, reply, reference, language: o.language === "en" || o.language === "es" ? o.language : null };
-      } catch (err) {
-        console.warn(`ai assistant (${provider} ${model}) failed: ${err?.name ?? "error"}`);
-        return null;
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-  };
 }
 
 // supabase/functions/_shared/domain/crypto.ts
@@ -3287,9 +3355,9 @@ function mergeKeyterms(current) {
   }
   return out.slice(0, 50);
 }
-function clean(v) {
-  if (Array.isArray(v)) return v.map(clean);
-  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).filter(([, x]) => x !== null && x !== void 0).map(([k, x]) => [k, clean(x)]));
+function clean2(v) {
+  if (Array.isArray(v)) return v.map(clean2);
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).filter(([, x]) => x !== null && x !== void 0).map(([k, x]) => [k, clean2(x)]));
   return v;
 }
 function agentConfig(src, toolIds) {
@@ -3298,7 +3366,7 @@ function agentConfig(src, toolIds) {
   delete conv.outbound;
   delete conv.keypad_menu;
   delete conv.keypad_input;
-  return clean({
+  return clean2({
     prompt: {
       system_prompt: "You are Sof\xEDa, the phone assistant of an airport transfer service in Buenos Aires. (Replaced on every call.)",
       first_message_mode: "fixed",
@@ -8291,10 +8359,12 @@ var deps = {
   flights: (cfg, waId) => waFlights(cfg, waId),
   // The SoyTuTaxi banner on top of the booking summary (WA_REVIEW_IMAGE to use another; "off" for none).
   reviewImage: env("WA_REVIEW_IMAGE") === "off" ? null : env("WA_REVIEW_IMAGE") || "https://raw.githubusercontent.com/bcuproject/soytutaxi/main/public/wa-header-traslados.jpg",
-  // Voice notes on either number: same WhatsApp token downloads them; Fish Audio turns them into text.
+  // Voice notes on either number: same WhatsApp token downloads them; Fish Audio turns them into text,
+  // and the AI key (AI_API_KEY) is the backup when Fish fails (e.g. out of API credit) or has no key.
   async transcribe(mediaId) {
-    const wa = sec("WHATSAPP_ACCESS_TOKEN"), fish = sec("FISH_AUDIO_API_KEY");
-    return wa && fish ? voiceNoteTranscriber({ waToken: wa, fishKey: fish })(mediaId) : null;
+    const wa = sec("WHATSAPP_ACCESS_TOKEN"), fish = sec("FISH_AUDIO_API_KEY"), aiKey = sec("AI_API_KEY");
+    const ai = aiKey ? { apiKey: aiKey, baseUrl: sec("AI_BASE_URL") || void 0, model: sec("AI_MODEL") || void 0 } : null;
+    return wa && (fish || ai) ? voiceNoteTranscriber({ waToken: wa, fishKey: fish || void 0, ai, log })(mediaId) : null;
   },
   get driverLine() {
     const id = RT.templates["line.driver"]?.name;

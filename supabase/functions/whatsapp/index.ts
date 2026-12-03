@@ -331,10 +331,12 @@ const deps: ServiceDeps = {
   flights: (cfg, waId) => waFlights(cfg, waId),
   // The SoyTuTaxi banner on top of the booking summary (WA_REVIEW_IMAGE to use another; "off" for none).
   reviewImage: env("WA_REVIEW_IMAGE") === "off" ? null : env("WA_REVIEW_IMAGE") || "https://raw.githubusercontent.com/bcuproject/soytutaxi/main/public/wa-header-traslados.jpg",
-  // Voice notes on either number: same WhatsApp token downloads them; Fish Audio turns them into text.
+  // Voice notes on either number: same WhatsApp token downloads them; Fish Audio turns them into text,
+  // and the AI key (AI_API_KEY) is the backup when Fish fails (e.g. out of API credit) or has no key.
   async transcribe(mediaId: string) {
-    const wa = sec("WHATSAPP_ACCESS_TOKEN"), fish = sec("FISH_AUDIO_API_KEY");
-    return wa && fish ? voiceNoteTranscriber({ waToken: wa, fishKey: fish })(mediaId) : null;
+    const wa = sec("WHATSAPP_ACCESS_TOKEN"), fish = sec("FISH_AUDIO_API_KEY"), aiKey = sec("AI_API_KEY");
+    const ai = aiKey ? { apiKey: aiKey, baseUrl: sec("AI_BASE_URL") || undefined, model: sec("AI_MODEL") || undefined } : null;
+    return wa && (fish || ai) ? voiceNoteTranscriber({ waToken: wa, fishKey: fish || undefined, ai, log })(mediaId) : null;
   },
   get driverLine() {
     const id = RT.templates["line.driver"]?.name;
