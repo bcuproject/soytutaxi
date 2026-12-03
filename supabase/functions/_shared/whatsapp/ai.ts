@@ -143,7 +143,7 @@ Prices for NEW trips come from the booking flow, not from you.
 
 Choose ONE action:
 - "answer": you answered the question in "reply".
-- "book": they want a NEW booking or a price for a new trip (reply: a one-line friendly lead-in, the bot then asks the details).
+- "book": they want a NEW booking or a price for a new trip (reply: a one-line friendly lead-in with NO question and no read-back of the details; the bot then shows and asks the details itself).
 - "bookings": they want to see the list of their bookings / status links.
 - "cancel": they want to cancel a specific booking; set "reference" (from CUSTOMER bookings). If unclear which, use "answer" and ask.
 - "change": they want to CHANGE an existing booking (day, time, address, passengers, bags, flight); set "reference" if clear (from CUSTOMER bookings), else null; reply: a one-line lead-in, the bot then does the change.

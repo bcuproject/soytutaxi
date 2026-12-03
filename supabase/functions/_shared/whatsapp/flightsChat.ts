@@ -218,9 +218,14 @@ async function pickFlight(c: FlightCtx, i: number): Promise<boolean> {
   const tz = tzOf(cityByIata(c.draft.airport) ?? cityByIata("EZE")!);
   const landing = localParts(f.r, tz);
   const typed = c.draft.time;
+  const typedDate = c.draft.date;
   c.draft.flight = f.n.replace(/\s+/g, "");
   c.draft.time = landing.time;
   if (landing.date !== c.draft.date) c.draft.date = landing.date;
+  // A flight landing on another day than the trip moves the trip: say so, never silently (3 Dec: tomorrow → 30 Dec).
+  const dayMoved = typedDate && typedDate !== landing.date
+    ? L(c, `\n⚠️ Este vuelo llega el *${landing.date.split("-").reverse().join("/")}*, no el *${typedDate.split("-").reverse().join("/")}* que nos dijiste: cambiamos el día del traslado. Si no es tu vuelo, tocá *✏️ Cambiar*.`,
+      `\n⚠️ This flight lands on *${landing.date.split("-").reverse().join("/")}*, not *${typedDate.split("-").reverse().join("/")}* as you told us: we moved the transfer to that day. If it isn't your flight, tap *✏️ Change*.`) : "";
   delete c.draft.flightPending; delete c.draft.fs; delete c.draft.quoteId; delete c.draft.quoteExpiresAt; delete c.draft.options;
   c.step = "flight";
   const live = f.sim ? L(c, "", "") : L(c, " Lo seguimos en vivo y el chofer te espera aunque se atrase.", " We track it live and the driver waits even if it's late.");
@@ -229,7 +234,7 @@ async function pickFlight(c: FlightCtx, i: number): Promise<boolean> {
     ? L(c, `\n⚠️ Nos habías dicho que aterriza a las *${typed}*; usamos la hora de este vuelo (*${landing.time}*). Si no es tu vuelo, tocá *✏️ Cambiar*.`,
       `\n⚠️ You told us it lands at *${typed}*; we use this flight's time (*${landing.time}*). If it isn't your flight, tap *✏️ Change*.`) : "";
   text(c, L(c, `✈️ Listo: *${f.n}* (${f.a}), aterriza a las *${landing.time}*.${live}`, `✈️ Done: *${f.n}* (${f.a}), landing at *${landing.time}*.${live}`)
-    + (f.sim ? L(c, "\n_⚠️ Horario simulado (demo): confirmalo con tu pasaje._", "\n_⚠️ Simulated time (demo): check it on your ticket._") : "") + differs);
+    + (f.sim ? L(c, "\n_⚠️ Horario simulado (demo): confirmalo con tu pasaje._", "\n_⚠️ Simulated time (demo): check it on your ticket._") : "") + differs + dayMoved);
   await c.next();
   return true;
 }

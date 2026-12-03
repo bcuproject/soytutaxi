@@ -361,7 +361,7 @@ Prices for NEW trips come from the booking flow, not from you.
 
 Choose ONE action:
 - "answer": you answered the question in "reply".
-- "book": they want a NEW booking or a price for a new trip (reply: a one-line friendly lead-in, the bot then asks the details).
+- "book": they want a NEW booking or a price for a new trip (reply: a one-line friendly lead-in with NO question and no read-back of the details; the bot then shows and asks the details itself).
 - "bookings": they want to see the list of their bookings / status links.
 - "cancel": they want to cancel a specific booking; set "reference" (from CUSTOMER bookings). If unclear which, use "answer" and ask.
 - "change": they want to CHANGE an existing booking (day, time, address, passengers, bags, flight); set "reference" if clear (from CUSTOMER bookings), else null; reply: a one-line lead-in, the bot then does the change.
@@ -5294,9 +5294,17 @@ async function pickFlight(c, i) {
   const tz = tzOf(cityByIata(c.draft.airport) ?? cityByIata("EZE"));
   const landing = localParts(f.r, tz);
   const typed = c.draft.time;
+  const typedDate = c.draft.date;
   c.draft.flight = f.n.replace(/\s+/g, "");
   c.draft.time = landing.time;
   if (landing.date !== c.draft.date) c.draft.date = landing.date;
+  const dayMoved = typedDate && typedDate !== landing.date ? L(
+    c,
+    `
+\u26A0\uFE0F Este vuelo llega el *${landing.date.split("-").reverse().join("/")}*, no el *${typedDate.split("-").reverse().join("/")}* que nos dijiste: cambiamos el d\xEDa del traslado. Si no es tu vuelo, toc\xE1 *\u270F\uFE0F Cambiar*.`,
+    `
+\u26A0\uFE0F This flight lands on *${landing.date.split("-").reverse().join("/")}*, not *${typedDate.split("-").reverse().join("/")}* as you told us: we moved the transfer to that day. If it isn't your flight, tap *\u270F\uFE0F Change*.`
+  ) : "";
   delete c.draft.flightPending;
   delete c.draft.fs;
   delete c.draft.quoteId;
@@ -5311,7 +5319,7 @@ async function pickFlight(c, i) {
     `
 \u26A0\uFE0F You told us it lands at *${typed}*; we use this flight's time (*${landing.time}*). If it isn't your flight, tap *\u270F\uFE0F Change*.`
   ) : "";
-  text(c, L(c, `\u2708\uFE0F Listo: *${f.n}* (${f.a}), aterriza a las *${landing.time}*.${live}`, `\u2708\uFE0F Done: *${f.n}* (${f.a}), landing at *${landing.time}*.${live}`) + (f.sim ? L(c, "\n_\u26A0\uFE0F Horario simulado (demo): confirmalo con tu pasaje._", "\n_\u26A0\uFE0F Simulated time (demo): check it on your ticket._") : "") + differs);
+  text(c, L(c, `\u2708\uFE0F Listo: *${f.n}* (${f.a}), aterriza a las *${landing.time}*.${live}`, `\u2708\uFE0F Done: *${f.n}* (${f.a}), landing at *${landing.time}*.${live}`) + (f.sim ? L(c, "\n_\u26A0\uFE0F Horario simulado (demo): confirmalo con tu pasaje._", "\n_\u26A0\uFE0F Simulated time (demo): check it on your ticket._") : "") + differs + dayMoved);
   await c.next();
   return true;
 }
@@ -5747,12 +5755,14 @@ var Turn = class {
       return;
     }
     if (this.deps.assistant && !["menu", "done", "handoff", "review"].includes(this.step) && looksLikeQuestion(this.text) && !hasTripDetails(extractAll(this.text, this.deps.cfg.zones, this.today, this.locale))) {
-      if (await this.askAssistant(this.step) === "handled") return this.next();
+      const a = await this.askAssistant(this.step);
+      if (a === "staff") return;
+      if (a === "handled") return this.next();
     }
     let wantsNewTrip = false;
     if (this.deps.assistant && ["menu", "done"].includes(this.step) && !wantsMenu(this.text) && this.text.trim().length >= 3) {
       const r = await this.askAssistant("none");
-      if (r === "handled") return;
+      if (r === "handled" || r === "staff") return;
       wantsNewTrip = r === "book";
     }
     const extracted = await this.understand();
@@ -5842,12 +5852,11 @@ var Turn = class {
     });
     if (!r) return "none";
     if (r.language && ["menu", "done"].includes(this.step)) this.locale = r.language === "en" ? "en" : "es-AR";
+    if (r.action === "staff") {
+      this.handoff("staffOn");
+      return "staff";
+    }
     if (awaiting !== "none") {
-      if (r.action === "staff") {
-        if (r.reply) this.textOut(r.reply);
-        this.handoff("staffOn");
-        return "none";
-      }
       if (!r.reply) return "none";
       this.textOut(r.reply);
       return "handled";
@@ -5860,10 +5869,6 @@ var Turn = class {
       case "bookings":
         if (r.reply) this.textOut(r.reply);
         await this.listBookings();
-        return "handled";
-      case "staff":
-        if (r.reply) this.textOut(r.reply);
-        this.handoff("staffOn");
         return "handled";
       case "cancel":
         if (r.reference && this.deps.cancelBooking) {
@@ -5886,7 +5891,7 @@ var Turn = class {
         this.handoff("staffOn");
         return "handled";
       case "book":
-        if (r.reply) this.textOut(r.reply);
+        if (r.reply && !r.reply.includes("?") && r.reply.length <= 160) this.textOut(r.reply);
         return "book";
     }
     return "none";

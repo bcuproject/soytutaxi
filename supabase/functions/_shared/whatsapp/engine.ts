@@ -372,14 +372,16 @@ class Turn {
     // …but a message that carries trip details ("¿qué tal? llego mañana a las seis al hotel…") is booking data, not a question.
     if (this.deps.assistant && !["menu", "done", "handoff", "review"].includes(this.step) && looksLikeQuestion(this.text)
         && !hasTripDetails(extractAll(this.text, this.deps.cfg.zones, this.today, this.locale))) {
-      if ((await this.askAssistant(this.step)) === "handled") return this.next();
+      const a = await this.askAssistant(this.step);
+      if (a === "staff") return;                     // handed to a person: no menu, no repeated question after it
+      if (a === "handled") return this.next();
     }
 
     // Outside a booking, the assistant reads the message first (an existing ride vs. a new trip).
     let wantsNewTrip = false;
     if (this.deps.assistant && ["menu", "done"].includes(this.step) && !wantsMenu(this.text) && this.text.trim().length >= 3) {
       const r = await this.askAssistant("none");
-      if (r === "handled") return;
+      if (r === "handled" || r === "staff") return;
       wantsNewTrip = r === "book";
     }
 
@@ -466,7 +468,7 @@ class Turn {
   }
 
   /** Ask the AI assistant. Returns false when it couldn't help (the classic menu takes over). */
-  private async askAssistant(awaiting: string): Promise<"handled" | "book" | "none"> {
+  private async askAssistant(awaiting: string): Promise<"handled" | "book" | "staff" | "none"> {
     const memory = this.deps.customerContext ? await this.deps.customerContext(this.phone).catch(() => null) : null;
     const r = await this.deps.assistant!.reply({
       text: this.text, locale: this.locale, awaiting,
@@ -474,8 +476,10 @@ class Turn {
     });
     if (!r) return "none";
     if (r.language && ["menu", "done"].includes(this.step)) this.locale = r.language === "en" ? "en" : "es-AR";
+    // A hand-off to a person is ONE message in the passenger's language: our own "someone from the team will reply"
+    // (3 Dec 23:13: an English text got the AI's Spanish "te voy a conectar…", our English line AND the welcome menu).
+    if (r.action === "staff") { this.handoff("staffOn"); return "staff"; }
     if (awaiting !== "none") {                       // mid-booking: only answers; the flow continues
-      if (r.action === "staff") { if (r.reply) this.textOut(r.reply); this.handoff("staffOn"); return "none"; }
       if (!r.reply) return "none";
       this.textOut(r.reply);
       return "handled";
@@ -483,7 +487,6 @@ class Turn {
     switch (r.action) {
       case "answer": this.textOut(r.reply); if (this.step === "menu") this.step = "done"; return "handled";
       case "bookings": if (r.reply) this.textOut(r.reply); await this.listBookings(); return "handled";
-      case "staff": if (r.reply) this.textOut(r.reply); this.handoff("staffOn"); return "handled";
       case "cancel":
         if (r.reference && this.deps.cancelBooking) { if (r.reply) this.textOut(r.reply); await this.selfCancel(r.reference, "cancel"); return "handled"; }
         if (r.reply) { this.textOut(r.reply); return "handled"; }
@@ -493,8 +496,10 @@ class Turn {
         if (r.reply) this.textOut(r.reply);
         this.handoff("staffOn"); return "handled";
       case "book":
-        if (r.reply) this.textOut(r.reply);
-        return "book";                               // the guided flow takes the trip details from the same message
+        // Only a short lead-in with no question: the flow asks the next question itself (3 Dec 23:42: the AI's
+        // "¿…a las 16:00, ¿correcto? ¿Es así?" came 2 s before the flight question, two questions at once).
+        if (r.reply && !r.reply.includes("?") && r.reply.length <= 160) this.textOut(r.reply);
+        return "book";                             // the guided flow takes the trip details from the same message
     }
     return "none";
   }
