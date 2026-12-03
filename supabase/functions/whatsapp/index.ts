@@ -538,9 +538,10 @@ Deno.serve(async (req) => {
           const r = await setupFishAgent({ key, toolUrl: `${SUPABASE_URL.replace(/\/$/, "")}/functions/v1/whatsapp/fish-tool`, existingAgentId: agentId });
           agentId = r.agentId; on = true;
           if (r.toolErrors.length) log({ level: "warn", setup: "fish_agent", toolErrors: r.toolErrors.join(" | ").slice(0, 2000) });
+          log({ level: "info", setup: "fish_agent", latency: r.latency });
           result = { agentId: r.agentId, tools: r.toolIds.length, version: r.version, created: r.created,
             revision: r.revision, revisionNote: r.revisionNote, toolsUpdated: r.toolsUpdated, toolsFailed: r.toolsFailed,
-            toolError: r.toolErrors[0] ?? null,
+            toolError: r.toolErrors[0] ?? null, latency: r.latency,
             updatedAt: new Date().toISOString(),
             voice: { voice_id: r.voice?.voice_id ?? null, engine: r.voice?.engine ?? null, speaking_language: r.voice?.speaking_language ?? null } };
         } catch (e) {
