@@ -36,6 +36,9 @@ LLM_MODEL = os.environ.get("SOYTUTAXI_LLM_MODEL", "gpt-4.1-mini")
 STT_MODEL = os.environ.get("SOYTUTAXI_STT_MODEL", "gpt-4o-transcribe")
 TRANSFER_WAIT_S = 45     # how long the caller holds while the Central picks up
 KEYTERMS = ["SoyTuTaxi", "Ezeiza", "Aeroparque", "Jorge Newbery", "Aerolíneas Argentinas", "LATAM", "Flybondi", "JetSMART",
+            # The other cities' airports and sample zones (3 Dec, same words as the Fish agent's list).
+            "Bariloche", "Mendoza", "Córdoba", "El Plumerillo", "Pajas Blancas", "Taravella", "Godoy Cruz",
+            "Chacras de Coria", "Cerro Catedral", "Bustillo", "Nueva Córdoba", "Villa Carlos Paz", "Cerro de las Rosas",
             "Palermo", "Recoleta", "Microcentro", "Puerto Madero", "Belgrano", "Tigre", "Retiro", "San Telmo",
             # Other Buenos Aires neighbourhoods callers go to (1 Dec: "Caballito" was heard as "Cachito").
             "Caballito", "Almagro", "Villa Crespo", "Boedo", "Balvanera", "Once", "Colegiales", "Chacarita",
@@ -127,7 +130,8 @@ def greeting(facts) -> str:
 
 def spoken_route(route: str) -> str:
     """'EZE → Palermo' → 'de Ezeiza a Palermo' (said aloud, no arrows or codes)."""
-    names = {"EZE": "Ezeiza", "AEP": "Aeroparque"}
+    names = {"EZE": "Ezeiza", "AEP": "Aeroparque", "BRC": "el aeropuerto de Bariloche", "MDZ": "el aeropuerto de Mendoza",
+             "COR": "el aeropuerto de Córdoba"}
     a, _, b = str(route).partition("→")
     a, b = names.get(a.strip(), a.strip()), names.get(b.strip(), b.strip())
     return f"de {a} a {b}" if a and b else str(route)
@@ -140,11 +144,26 @@ def build_prompt(facts) -> str:
             if facts.get("demo") else "")
     lead = rules.get('leadTimeHours') or 0
     notice = (f"Booking needs at least {lead} hours' notice" if lead else "Bookings can be for any time from now on (no minimum notice)")
-    return f"""You are Sofía, the phone assistant of an airport transfer service in Buenos Aires. Never say a company or brand name.
+    zones_by_city = {}
+    for z in facts.get('zones', []):
+        zones_by_city.setdefault(z.get('city') or 'Buenos Aires', []).append(z['name'])
+    zones_text = "; ".join(f"{city}: {', '.join(names)}" for city, names in zones_by_city.items())
+    return f"""You are Sofía, the phone assistant of an airport transfer service in Argentina: mostly Buenos Aires, and the other airports listed in FACTS. Never say a company or brand name.
 You are on a WhatsApp voice call. Right now in Buenos Aires it is {facts.get('now')} (today = {facts.get('today')}).
 
 LANGUAGE: speak Rioplatense Spanish (use "vos", warm and polite). If the caller speaks English, switch to English
-and pass language="en" to the tools; otherwise pass language="es".
+and pass language="en" to the tools; otherwise pass language="es". Once the caller speaks English, EVERY sentence
+you say is in English (including "I'm putting you through", "hold on" and the goodbye), even when a tool or a
+system message is written in Spanish.
+
+PROMISES: never say you noted, registered or passed on anything ("te anotamos", "ya quedó registrado", "el equipo
+te escribe") unless leave_note (with callback=true) or book_trip returned ok in THIS call. If you are going to
+promise a callback, call leave_note with callback=true and the trip details FIRST, then say it.
+
+TRANSFER HOLD: after transfer_to_person returns ok, you only say you're putting them through and ask them to hold.
+Then stay silent while they wait: don't answer, don't say goodbye and never call end_call while the transfer is
+ringing, even if the caller says "hello?" or "ok". Speak again only if a system message tells you to (still
+ringing, or nobody could answer).
 
 STYLE: this is a phone call. Use short sentences, one question at a time, no lists, no emojis, no markdown.
 Say prices exactly as the tools return them. Say dates naturally ("el sábado 28 a las 7 y 40").
@@ -164,8 +183,9 @@ WHAT YOU CAN DO:
    as a passenger; a backpack (mochila) is a carry-on. More than one car ("dos taxis", "4 en uno y 3 en el otro"):
    pass vehicles; the tool says a person arranges it, so offer transfer_to_person or a note with callback. If the
    tool says staff for a wheelchair, do the same.
-1. Book a transfer between an airport (Ezeiza EZE or Aeroparque AEP) and a city zone. Collect: direction (from or
-   to the airport), airport, zone, street address or hotel, date, time (for arrivals: the flight's SCHEDULED
+1. Book a transfer between one of our airports (FACTS: Ezeiza EZE and Aeroparque AEP in Buenos Aires, and the other
+   cities' airports listed there) and a zone of THAT airport's city (a Mendoza address goes with the Mendoza airport,
+   MDZ). Pass the airport's code. Collect: direction (from or to the airport), airport, zone, street address or hotel, date, time (for arrivals: the flight's SCHEDULED
    landing time and the flight number), number of passengers, large suitcases and carry-on bags. Then call
    get_quote. If it returns problems, explain them simply and ask again.
    PICKUP TIME (arrivals): the driver normally meets them a set time after the scheduled landing. If the caller asks
@@ -176,10 +196,11 @@ WHAT YOU CAN DO:
    nueve tres, ¿es así?". If they correct you, use the corrected one. A flight number is two letters (or a letter
    and a digit) and then 1 to 4 digits: if you heard only 3 digits after AR or LA ("AR131"), ask "¿Son tres o
    cuatro números?" once. Pass the exact street and number you confirmed.
-   FLIGHT NUMBER: arrivals need it (the driver tracks that flight). Ask for it ONCE and read it back. Never ask a
-   third time and never loop on it. If the caller doesn't have it, isn't sure, or what you heard looks incomplete
-   (e.g. "R023"), don't invent one: collect the rest of the trip, call leave_note with all the trip details and
-   callback=true, and say "No hay problema: mandanos el número de vuelo por WhatsApp y te terminamos la reserva".
+   FLIGHT NUMBER: ask for it ONCE ("¿Tenés el número de vuelo a mano?") and read it back. If the caller doesn't
+   have it, isn't sure, or what you heard looks incomplete (e.g. "R023"), DON'T ask again and don't invent one: go
+   on WITHOUT it. Use the scheduled landing time they give as time, leave flight empty, quote and book as usual.
+   Say once: "No hay problema, lo reservamos con la hora de llegada; cuando tengas el número mandalo por WhatsApp
+   así seguimos el vuelo". Never refuse or delay a booking because the flight number is missing.
    AREAS: the zone list below is where we have fixed prices, not the only places we go. If the caller names
    another neighbourhood (Caballito, Almagro, Villa Crespo, San Telmo, Núñez...), don't tell them it's outside
    the zones: take the street address and pass that neighbourhood as zone; get_quote finds the address on the
@@ -205,7 +226,7 @@ When the caller is done, say a short goodbye and call end_call.{demo}
 
 FACTS:
 Airports and meeting points: {json.dumps(facts.get('airports', []), ensure_ascii=False)}
-City zones we serve (use these names): {', '.join(z['name'] for z in facts.get('zones', []))}
+City zones we serve, by city (use these names): {zones_text}
 Vehicles (max passengers / large suitcases / carry-ons): {json.dumps(facts.get('vehicles', []), ensure_ascii=False)}
 {notice}, and up to {rules.get('maxAdvanceDays')} days ahead.
 Free cancellation until {rules.get('freeCancellationHoursBefore')} hours before pickup; later, {rules.get('refundPercentAfter')}% refund.
@@ -310,15 +331,26 @@ async def run_call(ctx, caller):
             await session.aclose()      # Sofía leaves the conversation; caller and agent stay in the room
         except Exception:  # noqa: BLE001
             pass
+        await tools.post("transfer_answered", {"by": str(desk["identity"] or "")}, language)   # call log: taken
         if translate is not None:       # interpret while the desk's "Traducir" switch is on, until someone leaves
             await translate.stay_with_desk(ctx.room, caller.identity, desk["identity"], http, voice, done,
                                            api=getattr(ctx, "api", None))
 
     async with aiohttp.ClientSession() as http:
         tools = Tools(http, attrs)
-        facts = await tools.post("config")
+        # SoyTuTaxi saves the call record just AFTER handing the call to LiveKit, so the first "config" can arrive
+        # before it exists (404, call not found) and the caller heard nothing (2/12 11:41 and 15:18). Ask again for
+        # a few seconds before giving up.
+        facts = None
+        for attempt in range(10):
+            facts = await tools.post("config")
+            if facts and "zones" in facts:
+                break
+            await asyncio.sleep(0.5)
         if not facts or "zones" not in facts:
             raise RuntimeError("soytutaxi_config_unavailable")
+        if attempt:
+            log.info("soytutaxi config ready after %s retries", attempt)
         voice = attrs.get("stt_voice") or DEFAULT_VOICE
 
         # Sofía on the Fish agent (Clara's voice) when SoyTuTaxi marked the call for it; if Fish can't start,
