@@ -1317,10 +1317,23 @@ function areaOnly(text2, zoneNames = []) {
 function parsePickupTime(text2) {
   const t = strip(text2);
   const m = /\b(?:pasa(?:me|nos)? a buscar|pasen a buscar(?:me|nos)?|busca(?:me|nos)|me busques|nos busques|me buscas|nos buscas|retira(?:me|nos)|pick (?:me|us) up)\b/.exec(t);
-  if (!m) return null;
+  if (!m) return bookedCarTime(text2);
   const rest = t.slice(m.index + m[0].length).split(/[.?!;]/)[0];
   if (!/\d|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce/.test(rest)) return null;
   return parseTime(rest.startsWith(" a l") || rest.startsWith(" at") ? rest : ` a las ${rest.replace(/^\s*(?:a |at )?/, "")}`) ?? null;
+}
+function bookedCarTime(text2) {
+  const plain = String(text2 ?? "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+  for (const sentence of plain.split(/[.?!;¿¡\n]+/)) {
+    const m = /\b(?:taxi|tazi|traslado|remis|remise|auto|coche|cab|ride|car|transfer)\b/.exec(sentence);
+    if (!m) continue;
+    if (/\b(?:aterriz\w*|llega\w*|llego|vuelo|sale|despega\w*|land\w*|arriv\w*|flight)\b/.test(sentence)) return null;
+    const rest = sentence.slice(m.index + m[0].length);
+    if (!/\ba las?\b|\bat\b|\d/.test(rest)) continue;
+    const time = parseTime(rest);
+    if (time) return time;
+  }
+  return null;
 }
 var ASAP = /\b(?:(?:para|tazi|taxi|auto|remis|uno|un auto)\s+(?:ahora|aora|ahorita)\b|(?:ahora|aora) mismo|ya mismo|lo antes posible|lo mas pronto posible|cuanto antes|lo antes que se pueda|asap|as soon as possible|right now|right away)/;
 var SMALL_NUM = {
@@ -2255,6 +2268,15 @@ function matchesTyped(typed, label) {
   const lw = l.split(/[^a-z0-9ñ]+/).filter(Boolean);
   return words.some((w) => lw.includes(w) || lw.some((x) => w.length >= 5 && Math.abs(x.length - w.length) <= 2 && editDistance(w, x) <= (w.length >= 8 ? 2 : 1)));
 }
+function matchesPlaceName(typed, label) {
+  if (!looksLikePlace(typed)) return true;
+  const parts = String(label ?? "").split(",");
+  if (parts.length < 2 || /\d/.test(parts[0])) return true;
+  const words = nameWords(typed.split(",")[0]);
+  if (!words.length) return true;
+  const nw = fold2(parts[0]).split(/[^a-z0-9ñ]+/).filter(Boolean);
+  return words.some((w) => nw.includes(w) || nw.some((x) => w.length >= 5 && Math.abs(x.length - w.length) <= 2 && editDistance(w, x) <= (w.length >= 8 ? 2 : 1)));
+}
 function editDistance(a, b) {
   const d = Array.from({ length: b.length + 1 }, (_, i) => i);
   for (let i = 1; i <= a.length; i++) {
@@ -2307,7 +2329,9 @@ function googleGeocoder(key, fetchImpl = fetch) {
       const other = list.find((x) => (x.types ?? []).some((t) => PLACE_TYPES.includes(t)));
       return other ? tidy(other, true) : null;
     }
-    const p = list.find((x) => (x.types ?? []).some((t) => PLACE_TYPES.includes(t))) ?? list.find((x) => (x.types ?? []).length > 0 && !(x.types ?? []).every((t) => BROAD_TYPES.includes(t)));
+    const named = (x) => matchesPlaceName(q, placeLabel(x.displayName?.text ?? "", x.formattedAddress ?? ""));
+    const isPlace = (x) => (x.types ?? []).some((t) => PLACE_TYPES.includes(t));
+    const p = list.find((x) => isPlace(x) && named(x)) ?? list.find((x) => isPlace(x)) ?? list.find((x) => (x.types ?? []).length > 0 && !(x.types ?? []).every((t) => BROAD_TYPES.includes(t)));
     if (!p) console.log(JSON.stringify({ geo: "places_miss", q: q.slice(0, 80), got: list.slice(0, 3).map((x) => ({ name: x.displayName?.text ?? "", types: (x.types ?? []).slice(0, 5) })) }));
     return p ? tidy(p) : null;
   }
@@ -2366,6 +2390,10 @@ function googleGeocoder(key, fetchImpl = fetch) {
       const hit = await findRaw(q, near);
       if (hit && !hit.differs && !matchesTyped(q, hit.label)) {
         console.log(JSON.stringify({ geo: "name_mismatch", q: q.slice(0, 80), got: hit.label.slice(0, 80) }));
+        return { ...hit, differs: true };
+      }
+      if (hit && !hit.differs && !matchesPlaceName(q, hit.label)) {
+        console.log(JSON.stringify({ geo: "place_name_mismatch", q: q.slice(0, 80), got: hit.label.slice(0, 80) }));
         return { ...hit, differs: true };
       }
       return hit;

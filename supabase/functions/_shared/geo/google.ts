@@ -134,6 +134,21 @@ export function matchesTyped(typed: string, label: string): boolean {
   return words.some((w) => lw.includes(w) || lw.some((x) => w.length >= 5 && Math.abs(x.length - w.length) <= 2 && editDistance(w, x) <= (w.length >= 8 ? 2 : 1)));
 }
 
+/**
+ * A place asked for by name ("hotel Córdoba", "Sheraton") — no house number — is only that place if one of the
+ * typed name words is in the found place's NAME (the label before its first comma), not merely in its street or
+ * city. Addresses (with a number) and labels with no separate name keep the plain matchesTyped rule.
+ */
+export function matchesPlaceName(typed: string, label: string): boolean {
+  if (!looksLikePlace(typed)) return true;
+  const parts = String(label ?? "").split(",");
+  if (parts.length < 2 || /\d/.test(parts[0])) return true;    // a plain address ("Gorriti 3944, …"): no place name
+  const words = nameWords(typed.split(",")[0]);
+  if (!words.length) return true;
+  const nw = fold(parts[0]).split(/[^a-z0-9ñ]+/).filter(Boolean);
+  return words.some((w) => nw.includes(w) || nw.some((x) => w.length >= 5 && Math.abs(x.length - w.length) <= 2 && editDistance(w, x) <= (w.length >= 8 ? 2 : 1)));
+}
+
 function editDistance(a: string, b: string): number {
   const d = Array.from({ length: b.length + 1 }, (_, i) => i);
   for (let i = 1; i <= a.length; i++) {
@@ -190,7 +205,10 @@ export function googleGeocoder(key: string, fetchImpl: typeof fetch = fetch): Ge
     }
     // A name (no house number): the best match that is a place people go to; else Google's best match that isn't
     // a whole street, neighbourhood or town. Misses are logged with what Google returned, to see why.
-    const p = list.find((x: Any) => (x.types ?? []).some((t: string) => PLACE_TYPES.includes(t)))
+    const named = (x: Any) => matchesPlaceName(q, placeLabel(x.displayName?.text ?? "", x.formattedAddress ?? ""));
+    const isPlace = (x: Any) => (x.types ?? []).some((t: string) => PLACE_TYPES.includes(t));
+    const p = list.find((x: Any) => isPlace(x) && named(x))
+      ?? list.find((x: Any) => isPlace(x))
       ?? list.find((x: Any) => (x.types ?? []).length > 0 && !(x.types ?? []).every((t: string) => BROAD_TYPES.includes(t)));
     if (!p) console.log(JSON.stringify({ geo: "places_miss", q: q.slice(0, 80), got: list.slice(0, 3).map((x: Any) => ({ name: x.displayName?.text ?? "", types: (x.types ?? []).slice(0, 5) })) }));
     return p ? tidy(p) : null;
@@ -251,6 +269,12 @@ export function googleGeocoder(key: string, fetchImpl: typeof fetch = fetch): Ge
       // Google answered about another street or town than the one named: only offered as "¿Quisiste decir…?".
       if (hit && !hit.differs && !matchesTyped(q, hit.label)) {
         console.log(JSON.stringify({ geo: "name_mismatch", q: q.slice(0, 80), got: hit.label.slice(0, 80) }));
+        return { ...hit, differs: true };
+      }
+      // A hotel or place NAME must be in the found place's name, not just in its address: 3 Dec "hotel Córdoba" in
+      // Córdoba became "Hostel Alvear, Gral. Alvear 158, X5000 Córdoba" because the city is in the address.
+      if (hit && !hit.differs && !matchesPlaceName(q, hit.label)) {
+        console.log(JSON.stringify({ geo: "place_name_mismatch", q: q.slice(0, 80), got: hit.label.slice(0, 80) }));
         return { ...hit, differs: true };
       }
       return hit;
