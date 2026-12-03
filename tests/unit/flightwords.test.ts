@@ -68,7 +68,9 @@ it("voice notes without the AI: spoken time, hotel, people and bags; a fresh req
   await say("Hola, ¿qué tal? Mira, llego mañana a las seis y necesito que me lleven hasta el hotel familiar Gorriti. Somos dos personas y llevamos dos valijas grandes.");
   expect(conv.draft).toMatchObject({ placeText: "Hotel Familiar Gorriti", time: "06:00", date: "2026-12-01", passengers: 2, largeBags: 2 });
   await say("Quiero reservar un taxi desde el aeropuerto de Ezeiza hasta el hotel Alvear Palace mañana a las tres de la tarde.");
-  expect(conv.draft).toMatchObject({ direction: "from_airport", airport: "EZE", placeText: "Hotel Alvear Palace", time: "15:00" });
+  // "un taxi … a las tres de la tarde" is when the car is wanted (pickup), not the landing (changed 3 Dec).
+  expect(conv.draft).toMatchObject({ direction: "from_airport", airport: "EZE", placeText: "Hotel Alvear Palace", pickupTime: "15:00" });
+  expect(conv.draft.time).toBeUndefined();
   expect(conv.draft.passengers).toBeUndefined();                              // the old trip's details are gone
 });
 

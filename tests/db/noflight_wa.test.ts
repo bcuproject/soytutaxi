@@ -134,6 +134,10 @@ describe("WhatsApp arrivals without a flight number (end to end)", () => {
     await voice("Hola, quiero un traslado desde Aeroparque a Recoleta pasado mañana a las 9 de la mañana, somos 3 con 3 valijas", W);
     let s = sent.length;
     await voice("Avenida Alvear 1891", W);
+    // "un traslado … a las 9" is the time for the car (a2fc330, 3 Dec): the landing time is asked, not assumed.
+    expect(out(s)).toMatch(/aterriza/);
+    s = sent.length;
+    await voice("Aterrizo a las 8 y media", W);
     expect(out(s)).toMatch(FLIGHT_Q);
     s = sent.length;
     await voice("No, todavía no lo tengo, te lo paso después", W);

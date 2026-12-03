@@ -41,10 +41,27 @@ export interface Extracted {
 export function parsePickupTime(text: string): string | null {
   const t = strip(text);
   const m = /\b(?:pasa(?:me|nos)? a buscar|pasen a buscar(?:me|nos)?|busca(?:me|nos)|me busques|nos busques|me buscas|nos buscas|retira(?:me|nos)|pick (?:me|us) up)\b/.exec(t);
-  if (!m) return null;
+  if (!m) return bookedCarTime(text);
   const rest = t.slice(m.index + m[0].length).split(/[.?!;]/)[0];
   if (!/\d|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce/.test(rest)) return null;
   return parseTime(rest.startsWith(" a l") || rest.startsWith(" at") ? rest : ` a las ${rest.replace(/^\s*(?:a |at )?/, "")}`) ?? null;
+}
+
+/** "Reservame un taxi para mañana a las cuatro de la tarde", "need a cab at 4pm": a time said for the car itself is
+ *  the pickup, not the landing (3 Dec: an arrival booked "taxi a las 16" got 16:00 as landing and a 16:30 pickup).
+ *  Not when the same sentence talks about the flight or landing ("taxi, aterrizo a las 16" = landing). */
+function bookedCarTime(text: string): string | null {
+  const plain = String(text ?? "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+  for (const sentence of plain.split(/[.?!;¿¡\n]+/)) {
+    const m = /\b(?:taxi|tazi|traslado|remis|remise|auto|coche|cab|ride|car|transfer)\b/.exec(sentence);
+    if (!m) continue;
+    if (/\b(?:aterriz\w*|llega\w*|llego|vuelo|sale|despega\w*|land\w*|arriv\w*|flight)\b/.test(sentence)) return null;
+    const rest = sentence.slice(m.index + m[0].length);
+    if (!/\ba las?\b|\bat\b|\d/.test(rest)) continue;
+    const time = parseTime(rest);
+    if (time) return time;
+  }
+  return null;
 }
 
 // ------------------------------------------------------------------------------------------ special requests
@@ -127,8 +144,11 @@ export function parseDate(text: string, today: string, locale: Locale): { date?:
   }
 
   // 28/11, 28/11/2026, 11-28 …
-  m = /\b(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2,4}))?\b/.exec(t);
+  m = /\b(\d{1,2})([/.-])(\d{1,2})(?:[/.-](\d{2,4}))?\b/.exec(t);
+  // "12.30" / "9.15" with no year is a clock time, not a date (3 Dec: a landing time "12.30" became 30 December).
+  if (m && m[2] === "." && !m[4] && +m[1] <= 23 && m[3].length === 2 && +m[3] <= 59) m = null;
   if (m) {
+    m = [m[0], m[1], m[3], m[4]] as unknown as RegExpExecArray;
     const a = +m[1], b = +m[2];
     const year = m[3] ? (m[3].length === 2 ? 2000 + +m[3] : +m[3]) : null;
     const mk = (mo: number, d: number) => (year ? (isValidLocalDate(iso(year, mo, d)) ? iso(year, mo, d) : null) : withYear(today, mo, d));
