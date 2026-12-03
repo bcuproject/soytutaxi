@@ -82,6 +82,29 @@ class OwnPipeline(unittest.TestCase):
             os.unlink(fh.name)
         self.assertFalse(stt.own_pipeline_test({"caller_phone": "+5491100003544"}, "/nonexistent/x.json"))
 
+    def test_own_pipeline_uses_the_fish_agents_voice(self):
+        import asyncio
+        import os
+        from unittest.mock import patch
+
+        class Resp:
+            status = 200
+            async def json(self, content_type=None):
+                return {"config": {"voice": {"voice_id": "clara123voice", "speaking_language": "es"}}}
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *a):
+                return False
+        calls = []
+        http = SimpleNamespace(get=lambda url, **kw: calls.append(url) or Resp())
+        stt._AGENT_VOICE.clear()
+        with patch.dict(os.environ, {"FISH_AUDIO_API_KEY": "k"}):
+            attrs = {"stt_fish_agent": "36a5c6aaaaaaaaaaaaaaaaaaaaaaaaaa"}
+            self.assertEqual(asyncio.run(stt.fish_agent_voice(http, attrs)), "clara123voice")
+            self.assertEqual(asyncio.run(stt.fish_agent_voice(http, attrs)), "clara123voice")
+            self.assertEqual(len(calls), 1)   # looked up once
+            self.assertEqual(asyncio.run(stt.fish_agent_voice(http, {})), "")
+
     def test_stt_hears_spanish_and_english(self):
         made = []
         fake = SimpleNamespace(STT=lambda **kw: made.append(kw) or "S")

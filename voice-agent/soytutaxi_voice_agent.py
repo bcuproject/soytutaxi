@@ -142,6 +142,33 @@ def own_pipeline_test(attributes, path=None) -> bool:
     return bool(last4) and last4 in [str(x)[-4:] for x in cfg.get("phones_last4") or []]
 
 
+_AGENT_VOICE: dict = {}   # Fish agent id -> its voice_id, looked up once per worker process
+
+
+async def fish_agent_voice(http, attributes) -> str:
+    """The voice of SoyTuTaxi's Fish agent (Clara, copied from the BA agent), so Sofía's own pipeline sounds the same.
+    3 Dec: without it the own pipeline used Fish's default voice, which testers found rough. "" if it can't tell."""
+    agent = str((attributes or {}).get("stt_fish_agent", ""))
+    key = os.environ.get("FISH_AUDIO_API_KEY")
+    if not agent or not key:
+        return ""
+    if agent not in _AGENT_VOICE:
+        try:
+            async with http.get(f"https://api.fish.audio/v1/agent/agents/{agent}/config",
+                                headers={"Authorization": f"Bearer {key}"},
+                                timeout=aiohttp.ClientTimeout(total=4)) as r:
+                data = await r.json(content_type=None) if r.status == 200 else {}
+            cfg = data.get("config", data) if isinstance(data, dict) else {}
+            v = (cfg.get("voice") or {}) if isinstance(cfg, dict) else {}
+            _AGENT_VOICE[agent] = str(v.get("voice_id") or v.get("reference_id") or "")
+            log.info("soytutaxi own voice from fish agent: %s (%s)", _AGENT_VOICE[agent][:8] or "none",
+                     ",".join(sorted(v)) if isinstance(v, dict) else "")
+        except Exception as exc:  # noqa: BLE001 - keep the default voice
+            log.warning("soytutaxi fish agent voice lookup failed (%s)", type(exc).__name__)
+            return ""
+    return _AGENT_VOICE[agent]
+
+
 def make_session(AgentSession, silero, openai, fishaudio, tts_args, llm_model=None, cfg=None):
     cfg = pipeline_cfg() if cfg is None else cfg
     parts = dict(vad=silero.VAD.load(), stt=make_stt(openai, cfg.get("stt_model")), llm=make_llm(openai, llm_model),
@@ -515,7 +542,9 @@ async def run_call(ctx, caller):
         # the caller gets the LiveKit Sofía below without noticing.
         test_own = own_pipeline_test(attrs)
         if test_own:
-            log.info("soytutaxi engine=own (side-by-side test list) llm=%s", TEST_LLM_MODEL)
+            voice = (pipeline_cfg().get("voice_id") or attrs.get("stt_voice") or await fish_agent_voice(http, attrs)
+                     or DEFAULT_VOICE)
+            log.info("soytutaxi engine=own (side-by-side test list) llm=%s voice=%s", TEST_LLM_MODEL, (voice or "default")[:8])
         if fish_engine is not None and fish_engine.selected(attrs) and not test_own:
             try:
                 await fish_engine.run_call(ctx, caller, http, tools, build_prompt(facts), greeting(facts))
