@@ -67,9 +67,10 @@ describe("hang-up follow-up", () => {
 });
 
 describe("Sofía's hearing words", () => {
-  it("keeps what was tuned on the agent first, adds the neighbourhoods, no duplicates, at most 50", () => {
+  it("our airports first, then what was tuned on the agent, then the neighbourhoods; no duplicates, at most 50", () => {
     const m = mergeKeyterms(["Gainza", "caballito", "bad, word", "Av. Corrientes"]);
-    expect(m.slice(0, 3)).toEqual(["Gainza", "caballito", "Av. Corrientes"]);
+    expect(m.slice(0, 16)).toEqual(KEYTERMS.slice(0, 16));
+    expect(m.slice(16, 18)).toEqual(["Gainza", "Av. Corrientes"]);       // "caballito" is ours: kept once, in our place
     expect(m).toContain("Villa Crespo");
     expect(m.filter((x) => x.toLowerCase() === "caballito")).toHaveLength(1);
     expect(mergeKeyterms(Array.from({ length: 60 }, (_, i) => `Calle ${i}`))).toHaveLength(50);
