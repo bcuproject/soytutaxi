@@ -31,6 +31,7 @@
           noMic: "Necesitamos permiso para usar el micrófono. Habilitalo en tu navegador y probá de nuevo.",
           busy: "Hiciste varias llamadas seguidas. Probá de nuevo en un rato o escribinos por WhatsApp.",
           fail: "No pudimos conectar la llamada. Probá de nuevo o escribinos por WhatsApp.", wa: "Escribir por WhatsApp", close: "Cerrar",
+          quiet: "No te escuchamos. Revisá que el micrófono no esté silenciado.",
           privacy: "La llamada puede grabarse y transcribirse para gestionar tu reserva." },
     en: { label: "Call Sofía", title: "Sofía", sub: "Transfer assistant · Ezeiza & Aeroparque",
           intro: "Book your transfer by voice: tell Sofía where from and to, the day and time, and she'll give you the price right away.",
@@ -41,6 +42,7 @@
           noMic: "We need permission to use your microphone. Allow it in your browser and try again.",
           busy: "You've made several calls in a row. Try again later or message us on WhatsApp.",
           fail: "We couldn't connect the call. Try again or message us on WhatsApp.", wa: "Message us on WhatsApp", close: "Close",
+          quiet: "We can't hear you. Check that your microphone isn't muted.",
           privacy: "The call may be recorded and transcribed to handle your booking." },
   }[LANG];
   var LABEL = attr("label", T.label);
@@ -70,7 +72,7 @@
     "</section>";
   var $ = function (s) { return root.querySelector(s); };
   var fab = $(".fab"), panel = $(".panel"), input = $("input"), stateEl = $(".state"), timeEl = $(".time"), muteBtn = $(".mute");
-  var room = null, timer = null, started = 0, waitTimer = null, muted = false, audioEls = [];
+  var room = null, timer = null, started = 0, waitTimer = null, muted = false, audioEls = [], micTrack = null, attempt = 0;
   input.value = store.get("phone");
 
   if (fab) fab.addEventListener("click", function () { panel.hidden ? open() : close(); });
@@ -113,18 +115,28 @@
     input.setCustomValidity("");
     store.set("phone", phone);
     show("live"); status(T.connecting); timeEl.textContent = "";
-    ring.start();   // inside the click: browsers allow sound now
-    // Microphone permission, the LiveKit library and the call token all at once (Sofía starts picking up meanwhile).
+    var mine = ++attempt;   // a hang-up while connecting cancels this attempt
+    // The microphone first, and this same track is the one the call sends. Before (3 Dec), the widget opened the
+    // microphone, closed it, started the ringtone's AudioContext and then let LiveKit open the microphone a second
+    // time: every website call from 2 Dec reached Sofía with no voice in it (WhatsApp calls were fine, and a test
+    // call with the same server and a synthetic microphone was heard), so the browser side now opens it once.
     var mic = navigator.mediaDevices && navigator.mediaDevices.getUserMedia
       ? navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
-          .then(function (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); }, function () { throw new Error("nomic"); })
+          .then(function (stream) {
+            if (mine !== attempt) { stream.getTracks().forEach(function (t) { t.stop(); }); return; }
+            micTrack = stream.getAudioTracks()[0] || null;
+            if (!micTrack) throw new Error("nomic");
+            ring.start();   // only once the microphone is open, so the ringtone never holds the audio device first
+          }, function () { throw new Error("nomic"); })
       : Promise.reject(new Error("nomic"));
+    // The LiveKit library and the call token meanwhile (Sofía starts picking up while the visitor allows the mic).
     var token = fetch(ENDPOINT, { method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ phone: phone, lang: LANG }) }).then(function (r) { return r.json().then(function (j) { return { s: r.status, j: j }; }); });
     Promise.all([loadLiveKit(), token, mic])
       .then(function (res) {
         var LK = res[0], r = res[1];
-        if (r.s === 400) { show("intro"); input.setCustomValidity(T.badPhone); input.reportValidity(); return; }
+        if (mine !== attempt || !micTrack) return;   // hung up while connecting
+        if (r.s === 400) { cleanup(); show("intro"); input.setCustomValidity(T.badPhone); input.reportValidity(); return; }
         if (r.s === 429) return finish(T.busy, true);
         if (r.s !== 200 || !r.j.token) return finish(T.fail, true);
         return connect(LK, r.j.url, r.j.token);
@@ -133,8 +145,7 @@
   }
 
   function connect(LK, url, token) {
-    room = new LK.Room({ adaptiveStream: false, dynacast: false,
-      audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    room = new LK.Room({ adaptiveStream: false, dynacast: false });
     room.on(LK.RoomEvent.TrackSubscribed, function (track) {
       if (track.kind !== "audio") return;
       var el = track.attach(); el.style.display = "none"; root.appendChild(el); audioEls.push(el);
@@ -146,7 +157,7 @@
       if (!started) return;
       var agent = speakers.some(function (p) { return p !== room.localParticipant; });
       if (agent) ring.stop();
-      status(agent ? T.talking : T.listening);
+      status(agent ? T.talking : meter.quiet() ? T.quiet : T.listening);
       panel.classList.toggle("speaking", agent);
     });
     room.on(LK.RoomEvent.Disconnected, function () { if (room) finish(T.ended, false); });
@@ -156,7 +167,10 @@
     return room.connect(url, token).then(function () {
       status(T.waiting);
       waitTimer = setTimeout(function () { if (!started) finish(T.fail, true); }, 20000);
-      return room.localParticipant.setMicrophoneEnabled(true);
+      // Publish the track the visitor already allowed (no second getUserMedia).
+      micTrack.addEventListener("ended", function () { console.warn("[sofia-call] microphone track ended"); status(T.quiet); });
+      meter.start(micTrack);
+      return room.localParticipant.publishTrack(micTrack, { source: LK.Track.Source.Microphone, name: "microphone" });
     }).then(function () { return room.startAudio(); });
   }
 
@@ -164,6 +178,7 @@
     if (started) return;
     started = Date.now(); clearTimeout(waitTimer);
     status(T.listening);
+    meter.watch();
     timer = setInterval(function () {
       var s = Math.floor((Date.now() - started) / 1000);
       timeEl.textContent = Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2);
@@ -172,12 +187,15 @@
 
   function hangUp() { if (room) { var r = room; room = null; r.disconnect(); } finish(T.ended, false); }
   function cleanup() {
+    attempt++;
     ring.stop();
     clearInterval(timer); clearTimeout(waitTimer); timer = null; started = 0; muted = false;
     muteBtn.classList.remove("off"); muteBtn.setAttribute("aria-label", T.mute);
     panel.classList.remove("speaking");
     audioEls.forEach(function (el) { el.remove(); }); audioEls = [];
     if (room) { var r = room; room = null; try { r.disconnect(); } catch (e) { /* already closed */ } }
+    meter.stop();
+    if (micTrack) { try { micTrack.stop(); } catch (e) { /* stopped */ } micTrack = null; }
   }
   function toggleMute() {
     if (!room) return;
@@ -187,6 +205,45 @@
     muteBtn.setAttribute("aria-label", muted ? T.unmute : T.mute);
   }
   function status(t) { stateEl.textContent = t; }
+
+  // Microphone level: if the visitor's microphone sends nothing but silence once Sofía has answered, say so on the
+  // panel (and in the console) instead of leaving them talking to nobody.
+  var meter = (function () {
+    var ac = null, an = null, data = null, iv = null, peak = 0, since = 0, warned = false;
+    function level() {
+      if (!an) return 0;
+      an.getFloatTimeDomainData(data);
+      var sum = 0; for (var i = 0; i < data.length; i++) sum += data[i] * data[i];
+      return Math.sqrt(sum / data.length);
+    }
+    return {
+      start: function (track) {
+        try {
+          var AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+          ac = new AC(); an = ac.createAnalyser(); an.fftSize = 1024; data = new Float32Array(an.fftSize);
+          ac.createMediaStreamSource(new MediaStream([track])).connect(an);
+          if (ac.state === "suspended" && ac.resume) ac.resume();
+        } catch (e) { ac = null; an = null; }
+      },
+      watch: function () {
+        if (iv || !an) return;
+        since = Date.now(); peak = 0; warned = false;
+        iv = setInterval(function () {
+          peak = Math.max(peak, level());
+          if (!warned && !muted && peak < 0.004 && Date.now() - since > 12000) {
+            warned = true;
+            console.warn("[sofia-call] no sound from the microphone in 12 s (peak " + peak.toFixed(4) + ")");
+            status(T.quiet);
+          }
+        }, 250);
+      },
+      quiet: function () { return warned && peak < 0.004; },
+      stop: function () {
+        clearInterval(iv); iv = null; an = null; peak = 0; warned = false;
+        if (ac) { var a = ac; ac = null; try { a.close(); } catch (e) { /* closed */ } }
+      },
+    };
+  })();
 
   // Ringback while Sofía picks up (425 Hz like Argentine phones, 1 s on / 2 s off; first ring right away).
   var ring = (function () {
@@ -206,6 +263,7 @@
           var AC = window.AudioContext || window.webkitAudioContext; if (!AC || ac) return;
           ac = new AC(); gain = ac.createGain(); gain.gain.value = 0; gain.connect(ac.destination);
           osc = ac.createOscillator(); osc.frequency.value = 425; osc.connect(gain); osc.start();
+          if (ac.state === "suspended" && ac.resume) ac.resume();   // started after the click (mic prompt first)
           beep(); iv = setInterval(beep, 3000);
         } catch (e) { ac = null; }
       },
