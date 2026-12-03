@@ -3277,10 +3277,12 @@ var KEYTERMS = [
   "valijas",
   "equipaje de mano"
 ];
+var PRIORITY = 16;
 function mergeKeyterms(current) {
+  const ours = new Set(KEYTERMS.map((k) => k.toLowerCase()));
+  const tuned = (Array.isArray(current) ? current : []).map((t) => String(t ?? "").trim()).filter((t) => t && !ours.has(t.toLowerCase()));
   const out = [];
-  for (const t of [...Array.isArray(current) ? current : [], ...KEYTERMS]) {
-    const s = String(t ?? "").trim();
+  for (const s of [...KEYTERMS.slice(0, PRIORITY), ...tuned, ...KEYTERMS.slice(PRIORITY)]) {
     if (s && s.length <= 100 && !/[,;]/.test(s) && !out.some((x) => x.toLowerCase() === s.toLowerCase())) out.push(s);
   }
   return out.slice(0, 50);
@@ -3314,8 +3316,8 @@ function agentConfig(src, toolIds) {
     tools: { enabled: true, tool_ids: toolIds, system_tools: { hang_up_call: true, hang_up_call_farewell_mode: "off" } }
   });
 }
-var AGENT_REVISION = 5;
-var AGENT_REVISION_NOTE = "3 dic: nombres de Bariloche, Mendoza y C\xF3rdoba";
+var AGENT_REVISION = 6;
+var AGENT_REVISION_NOTE = "3 dic: nombres de Bariloche, Mendoza y C\xF3rdoba (lista llena)";
 async function setupFishAgent(opts) {
   const f = opts.fetchImpl ?? fetch;
   async function api(method, path, body) {

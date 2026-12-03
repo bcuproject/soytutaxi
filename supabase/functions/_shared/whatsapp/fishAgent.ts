@@ -127,11 +127,19 @@ export const KEYTERMS = ["Ezeiza", "Aeroparque", "Jorge Newbery", "Bariloche", "
   "Flores", "Barracas", "La Boca", "Monserrat", "San Nicolás", "Vicente López", "Olivos", "San Isidro", "Martínez",
   "valijas", "equipaje de mano"];
 
-/** The words already tuned on the agent first (street names added in the console), then ours; 50 at most. */
+/** Our words that must always fit (airports, cities and their zones), ahead of anything else. */
+const PRIORITY = 16;
+
+/**
+ * Words for Fish's speech recognition (50 at most): our airports and cities first, then the words tuned in the Fish
+ * console (street names), then the rest of ours. 3 Dec: the agent's saved list already held our own previous words,
+ * so "tuned first" filled all 50 places and the new airports were cut (Fish's version didn't change).
+ */
 export function mergeKeyterms(current: unknown): string[] {
+  const ours = new Set(KEYTERMS.map((k) => k.toLowerCase()));
+  const tuned = (Array.isArray(current) ? current : []).map((t) => String(t ?? "").trim()).filter((t) => t && !ours.has(t.toLowerCase()));
   const out: string[] = [];
-  for (const t of [...(Array.isArray(current) ? current : []), ...KEYTERMS]) {
-    const s = String(t ?? "").trim();
+  for (const s of [...KEYTERMS.slice(0, PRIORITY), ...tuned, ...KEYTERMS.slice(PRIORITY)]) {
     if (s && s.length <= 100 && !/[,;]/.test(s) && !out.some((x) => x.toLowerCase() === s.toLowerCase())) out.push(s);
   }
   return out.slice(0, 50);
@@ -171,8 +179,8 @@ export function agentConfig(src: Any, toolIds: string[]) {
  * agent config: the Central shows it after "Actualizar agente", so the team can see the agent has the latest code
  * (Fish's own version number doesn't always change when only the tools change).
  */
-export const AGENT_REVISION = 5;
-export const AGENT_REVISION_NOTE = "3 dic: nombres de Bariloche, Mendoza y Córdoba";
+export const AGENT_REVISION = 6;
+export const AGENT_REVISION_NOTE = "3 dic: nombres de Bariloche, Mendoza y Córdoba (lista llena)";
 
 export interface FishSetupResult {
   agentId: string; toolIds: string[]; version: number | null; voice: Any; created: boolean;

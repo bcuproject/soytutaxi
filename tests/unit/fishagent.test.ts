@@ -120,3 +120,16 @@ it("Sofía's word list has the other cities' airports and zones, ahead of the re
   const tuned = Array.from({ length: 20 }, (_, i) => `Calle ${i}`);
   expect(merge(tuned)).toEqual(expect.arrayContaining(["Bariloche", "El Plumerillo", "Godoy Cruz"]));
 });
+
+it("a word list already full of our old words still gets the new airports; console street names are kept (3 Dec)", async () => {
+  const { KEYTERMS: k, mergeKeyterms: merge } = await import("@shared/whatsapp/fishAgent.ts");
+  const streets = Array.from({ length: 13 }, (_, i) => `Calle ${i}`);
+  // What the agent held after revision 4: console streets first, then our old Buenos Aires list, cut at 50.
+  const saved = [...streets, ...k.filter((w) => !["Bariloche", "Mendoza", "Córdoba", "El Plumerillo", "Pajas Blancas", "Taravella", "Godoy Cruz",
+    "Chacras de Coria", "Cerro Catedral", "Bustillo", "Nueva Córdoba", "Villa Carlos Paz", "Cerro de las Rosas"].includes(w))].slice(0, 50);
+  const got = merge(saved);
+  expect(got).toHaveLength(50);
+  expect(got.slice(0, 16)).toEqual(k.slice(0, 16));                       // airports first
+  for (const s of streets) expect(got).toContain(s);                       // street names tuned in the console kept
+  expect(merge(got)).toEqual(got);                                          // stable when pressed again
+});
