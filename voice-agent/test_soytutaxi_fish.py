@@ -44,5 +44,24 @@ class FishSofia(unittest.TestCase):
         self.assertIs(v.fish_engine, f)
 
 
+class Timing(unittest.TestCase):
+    def test_turn_timing_summarises_fishs_per_turn_delays(self):
+        session = {"turns": [
+            {"turn_id": 1, "latency_summary": {"eou_ms": 300, "llm_ms": 600, "tts_ms": 200, "voice_to_voice_ms": 1100}},
+            {"turn_id": 2, "latency_summary": {"eou_ms": 500, "llm_ms": 1400, "tts_ms": 260, "voice_to_voice_ms": 2200}},
+            {"turn_id": 3, "latency_summary": {"eou_ms": None, "llm_ms": 700, "tts_ms": None, "voice_to_voice_ms": 1300}}],
+            "items": [{"type": "tool_result", "latency_ms": 900}, {"type": "message"}]}
+        line = f.turn_timing(session)
+        self.assertTrue(line.startswith("turns=3 "))
+        self.assertIn("v2v median=1300ms max=2200ms", line)
+        self.assertIn("eou median=400ms max=500ms", line)
+        self.assertIn("llm median=700ms max=1400ms", line)
+        self.assertIn("tools median=900ms max=900ms n=1", line)
+
+    def test_no_turns_no_line(self):
+        self.assertEqual(f.turn_timing({}), "")
+        self.assertEqual(f.turn_timing({"turns": None, "items": []}), "")
+
+
 if __name__ == "__main__":
     unittest.main()

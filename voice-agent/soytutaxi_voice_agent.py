@@ -14,6 +14,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 
 import aiohttp
 
@@ -137,6 +138,59 @@ def spoken_route(route: str) -> str:
     return f"de {a} a {b}" if a and b else str(route)
 
 
+# The caller's memory goes into the system prompt, which the LLM reads again on EVERY turn: a long prompt means a
+# slower first word. 3 Dec: a frequent caller's memory was 9.7k characters (8 bookings with every empty field, 5
+# call transcripts), about 40% of Sofía's whole prompt. Keep what helps on this call: active bookings, the last few
+# finished ones, the latest WhatsApp lines and the end of the last calls.
+MEMORY_MAX_CHARS = int(os.environ.get("SOYTUTAXI_MEMORY_MAX_CHARS", "3500"))
+ACTIVE_STATES = ("recibida", "buscando chofer", "chofer reservado", "confirmada", "received", "looking for a driver",
+                 "driver reserved", "confirmed")
+
+
+def _no_empty(v):
+    """Drop None / empty values (an LLM reads "proposedNewPickup": null as noise)."""
+    if isinstance(v, dict):
+        return {k: _no_empty(x) for k, x in v.items() if x not in (None, "", [], {})}
+    if isinstance(v, list):
+        return [_no_empty(x) for x in v]
+    return v
+
+
+def compact_memory(customer, max_chars=MEMORY_MAX_CHARS):
+    """The caller's memory, trimmed for the voice prompt (the full memory stays in SoyTuTaxi)."""
+    if not customer:
+        return {}
+    c = dict(customer)
+    bookings = list(c.get("bookings") or [])
+    active = [b for b in bookings if str(b.get("status", "")).startswith(ACTIVE_STATES)]
+    others = [b for b in bookings if b not in active]
+    c["bookings"] = active + others[:2]
+    c["recentWhatsApp"] = [str(m)[:220] for m in (c.get("recentWhatsApp") or [])[-8:]]
+    calls = []
+    for k in (c.get("previousCalls") or [])[-3:]:      # oldest first: the last ones are the most recent
+        k = dict(k)
+        if k.get("transcriptEnd"):
+            k["transcriptEnd"] = "…" + str(k["transcriptEnd"])[-500:] if len(str(k["transcriptEnd"])) > 500 else k["transcriptEnd"]
+        calls.append(k)
+    c["previousCalls"] = calls
+    c = _no_empty(c)
+
+    def size(x):
+        return len(json.dumps(x, ensure_ascii=False, separators=(",", ":")))
+    # Still too long: the oldest WhatsApp lines go first, then the oldest calls, then finished bookings.
+    for key in ("recentWhatsApp", "previousCalls", "bookings"):
+        while size(c) > max_chars and c.get(key):
+            items = c[key]
+            if key == "bookings":
+                done = [b for b in items if not str(b.get("status", "")).startswith(ACTIVE_STATES)]
+                if not done:
+                    break
+                items.remove(done[-1])
+            else:
+                items.pop(0)
+    return c
+
+
 def build_prompt(facts) -> str:
     """System prompt: persona, call rules, and the operator's real facts (no invented prices or policies)."""
     rules = facts.get("rules") or {}
@@ -234,11 +288,11 @@ Free waiting time: {rules.get('freeWaitAirportMinutes')} min at the airport, {ru
 Arrivals: we track the flight; the driver meets them this many minutes after scheduled landing: {json.dumps(rules.get('arrivalPickupBufferMinutes', {}))}.
 Payment options: {', '.join(rules.get('paymentModes', []))}.
 Airport fares are fixed per zone and vehicle; city trips are priced by distance; get_quote gives the exact price.
-Caller's upcoming bookings: {json.dumps(facts.get('upcomingBookings', []), ensure_ascii=False)}
+Caller's upcoming bookings: {json.dumps(facts.get('upcomingBookings', []), ensure_ascii=False, separators=(",", ":"))}
 
 WHAT WE ALREADY KNOW ABOUT THIS CALLER (this phone number only: bookings with live ride details, recent WhatsApp
 messages, previous calls with notes and the end of the transcript):
-{json.dumps(facts.get('customer') or {}, ensure_ascii=False)}
+{json.dumps(compact_memory(facts.get('customer')), ensure_ascii=False, separators=(",", ":"))}
 Use it so they never have to repeat themselves: if they call back about something from a previous call or chat,
 pick it up from there ("veo que ayer hablamos de…"). You may tell them their driver's first name, car, plate and
 whether he is on the way, and their flight status, only from this data. If a callback is pending, say the team has it.
@@ -342,6 +396,7 @@ async def run_call(ctx, caller):
         # before it exists (404, call not found) and the caller heard nothing (2/12 11:41 and 15:18). Ask again for
         # a few seconds before giving up.
         facts = None
+        t0 = time.monotonic()
         for attempt in range(10):
             facts = await tools.post("config")
             if facts and "zones" in facts:
@@ -351,6 +406,7 @@ async def run_call(ctx, caller):
             raise RuntimeError("soytutaxi_config_unavailable")
         if attempt:
             log.info("soytutaxi config ready after %s retries", attempt)
+        log.info("soytutaxi timing start config=%dms", (time.monotonic() - t0) * 1000)
         voice = attrs.get("stt_voice") or DEFAULT_VOICE
 
         # Sofía on the Fish agent (Clara's voice) when SoyTuTaxi marked the call for it; if Fish can't start,

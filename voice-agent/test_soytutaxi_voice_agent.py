@@ -164,6 +164,29 @@ class Session(unittest.IsolatedAsyncioTestCase):
         self.assertIn("AB123CD", p)
         self.assertFalse(stt.greeting(FACTS).startswith("¡Hola de nuevo"))
 
+    def test_memory_is_trimmed_for_the_voice_prompt(self):
+        booking = lambda i, status: {"reference": f"STT-{i:06d}", "status": status, "route": "EZE → Palermo",
+                                     "pickup": "lunes 1 de diciembre, 10:00", "proposedNewPickup": None, "flight": None,
+                                     "party": "2 pax, 2 large bags, 0 carry-on", "cancelledReason": None, "rating": None}
+        customer = {"name": "Nico",
+                    "bookings": [booking(1, "confirmada")] + [booking(i, "cancelada") for i in range(2, 9)],
+                    "recentWhatsApp": [f"msg {i} " + "x" * 400 for i in range(24)],
+                    "previousCalls": [{"when": f"call {i}", "note": f"nota {i}", "transcriptEnd": f"T{i} " + "y" * 1500}
+                                      for i in range(5)]}
+        full = len(json.dumps(customer, ensure_ascii=False))
+        c = stt.compact_memory(customer)
+        size = len(json.dumps(c, ensure_ascii=False, separators=(",", ":")))
+        self.assertLessEqual(size, stt.MEMORY_MAX_CHARS)
+        self.assertLess(size, full / 4)
+        self.assertEqual(c["bookings"][0]["reference"], "STT-000001")          # the active booking always stays
+        self.assertNotIn("proposedNewPickup", c["bookings"][0])                # empty fields dropped
+        self.assertEqual(c["previousCalls"][-1]["note"], "nota 4")             # the latest call stays
+        self.assertTrue(all(len(k.get("transcriptEnd", "")) <= 501 for k in c["previousCalls"]))
+        self.assertEqual(stt.compact_memory(None), {})
+        # A small memory passes through untouched (apart from empty fields).
+        small = {"previousCalls": [{"when": "ayer", "note": "silla de bebé", "booking": None}]}
+        self.assertEqual(stt.compact_memory(small), {"previousCalls": [{"when": "ayer", "note": "silla de bebé"}]})
+
     async def test_transcript_is_saved_at_the_end(self):
         item = lambda role, text: SimpleNamespace(type="message", role=role, text_content=text)
         session = SimpleNamespace(history=SimpleNamespace(items=[

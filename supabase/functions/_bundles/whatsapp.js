@@ -3296,12 +3296,21 @@ function clean(v) {
   if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).filter(([, x]) => x !== null && x !== void 0).map(([k, x]) => [k, clean(x)]));
   return v;
 }
+var RESPONSE_WAIT_MS = 500;
+var RESPONSE_MAX_WAIT_MS = 1200;
+function fasterTurns(conv) {
+  const num = (v) => typeof v === "number" && Number.isFinite(v) ? v : null;
+  const wait = Math.min(num(conv?.response_wait_ms) ?? 550, RESPONSE_WAIT_MS);
+  const maxWait = Math.max(wait, Math.min(num(conv?.response_max_wait_ms) ?? wait + 500, RESPONSE_MAX_WAIT_MS));
+  return { response_wait_ms: wait, response_max_wait_ms: maxWait, speculative_response: true };
+}
 function agentConfig(src, toolIds) {
   const conv = { ...src?.conversation ?? {} };
   delete conv.transfer_destinations;
   delete conv.outbound;
   delete conv.keypad_menu;
   delete conv.keypad_input;
+  delete conv.eagerness;
   return clean({
     prompt: {
       system_prompt: "You are Sof\xEDa, the phone assistant of an airport transfer service in Buenos Aires. (Replaced on every call.)",
@@ -3312,7 +3321,7 @@ function agentConfig(src, toolIds) {
     },
     voice: src?.voice ?? { voice_id: "clara", speaking_language: "es" },
     asr: src?.asr,
-    conversation: { ...conv, max_duration_seconds: 900, hangup_farewell_mode: "off" },
+    conversation: { ...conv, ...fasterTurns(conv), max_duration_seconds: 900, hangup_farewell_mode: "off" },
     llm: src?.llm,
     guardrails: src?.guardrails,
     context: { current_time: true },
@@ -3320,8 +3329,8 @@ function agentConfig(src, toolIds) {
     tools: { enabled: true, tool_ids: toolIds, system_tools: { hang_up_call: true, hang_up_call_farewell_mode: "off" } }
   });
 }
-var AGENT_REVISION = 6;
-var AGENT_REVISION_NOTE = "3 dic: nombres de Bariloche, Mendoza y C\xF3rdoba (lista llena)";
+var AGENT_REVISION = 7;
+var AGENT_REVISION_NOTE = "3 dic: responde m\xE1s r\xE1pido (espera 0,5 s, respuesta anticipada)";
 async function setupFishAgent(opts) {
   const f = opts.fetchImpl ?? fetch;
   async function api(method, path, body) {
@@ -3400,6 +3409,20 @@ async function setupFishAgent(opts) {
     `/v1/agent/agents/${agentId}/publish`,
     { version_title: `SoyTuTaxi r${AGENT_REVISION} ${(/* @__PURE__ */ new Date()).toISOString().slice(0, 16)}` }
   );
+  const models = await api("GET", "/v1/agent/llm-models").then((d) => d?.llm_models ?? [], () => []);
+  const ms = (m) => typeof m?.reference_latency_ms === "number" ? m.reference_latency_ms : null;
+  const llmModel = config.llm?.custom?.model ?? config.llm?.model ?? null;
+  const fastest = models.filter((m) => ms(m) != null).sort((a, b) => ms(a) - ms(b))[0];
+  const latency = {
+    responseWaitMs: config.conversation?.response_wait_ms ?? null,
+    responseMaxWaitMs: config.conversation?.response_max_wait_ms ?? null,
+    speculative: config.conversation?.speculative_response ?? null,
+    asrModel: config.asr?.model ?? null,
+    llmModel,
+    llmReferenceMs: ms(models.find((m) => m?.id === llmModel)),
+    fastestLlm: fastest ? { id: String(fastest.id), ms: ms(fastest) } : null,
+    ttsModel: config.voice?.tts_model ?? config.voice?.engine ?? null
+  };
   return {
     agentId,
     toolIds,
@@ -3410,7 +3433,8 @@ async function setupFishAgent(opts) {
     revisionNote: AGENT_REVISION_NOTE,
     toolsUpdated,
     toolsFailed,
-    toolErrors
+    toolErrors,
+    latency
   };
 }
 
@@ -8498,6 +8522,7 @@ Deno.serve(async (req) => {
           agentId = r2.agentId;
           on = true;
           if (r2.toolErrors.length) log({ level: "warn", setup: "fish_agent", toolErrors: r2.toolErrors.join(" | ").slice(0, 2e3) });
+          log({ level: "info", setup: "fish_agent", latency: r2.latency });
           result = {
             agentId: r2.agentId,
             tools: r2.toolIds.length,
@@ -8508,6 +8533,7 @@ Deno.serve(async (req) => {
             toolsUpdated: r2.toolsUpdated,
             toolsFailed: r2.toolsFailed,
             toolError: r2.toolErrors[0] ?? null,
+            latency: r2.latency,
             updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
             voice: { voice_id: r2.voice?.voice_id ?? null, engine: r2.voice?.engine ?? null, speaking_language: r2.voice?.speaking_language ?? null }
           };

@@ -335,6 +335,14 @@ function SofiaEngine() {
       .catch(() => setSt(null));
   }, []);
   if (!st) return null;
+  // What decides how fast Sofía answers (from "Actualizar agente"): wait after the caller stops, and the LLM's speed.
+  function latencyNote(l?: { responseWaitMs?: number | null; llmModel?: string | null; llmReferenceMs?: number | null;
+    fastestLlm?: { id: string; ms: number } | null }) {
+    if (!l) return "";
+    const llm = l.llmModel ? ` · IA ${l.llmModel}${l.llmReferenceMs ? ` (~${l.llmReferenceMs} ms)` : ""}` : "";
+    const faster = l.fastestLlm && l.llmReferenceMs && l.fastestLlm.ms < l.llmReferenceMs - 100 ? ` · la más rápida: ${l.fastestLlm.id} (~${l.fastestLlm.ms} ms)` : "";
+    return ` Responde tras ${l.responseWaitMs ?? "—"} ms de silencio${llm}${faster}.`;
+  }
   async function run(action: "fish_agent" | "fish_engine", args: Record<string, unknown> = {}) {
     setBusy(true); setMsg(null);
     try {
@@ -346,7 +354,7 @@ function SofiaEngine() {
           ? { ok: false, text: `Ojo: no se actualizaron ${failed.length} herramienta(s) (${failed.join(", ")}).`
               + (r.toolError ? ` Fish respondió: ${r.toolError}` : " Tocá Actualizar agente de nuevo.") }
           : { ok: true, text: `Listo: agente actualizado a la revisión ${r.revision ?? "—"} (${r.revisionNote ?? ""}) · `
-              + `${r.toolsUpdated ?? r.tools}/${r.tools} herramientas · versión Fish ${r.version ?? "—"}.` }
+              + `${r.toolsUpdated ?? r.tools}/${r.tools} herramientas · versión Fish ${r.version ?? "—"}.` + latencyNote(r.latency) }
         : { ok: true, text: r.fish?.on ? "Sofía atiende con la voz Clara." : "Sofía volvió a la voz anterior." });
     } catch (e) {
       setMsg({ ok: false, text: FISH_ERR[(e as CommandError).code ?? ""] ?? (e as Error).message });

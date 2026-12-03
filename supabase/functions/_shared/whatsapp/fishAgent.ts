@@ -152,11 +152,31 @@ function clean(v: Any): Any {
   return v;
 }
 
+/**
+ * Turn-taking: how long Sofía waits after the caller stops before answering (Fish "response wait"; Fish's own
+ * default 550 ms, "Fast" 450, "Patient" 900) and the longer wait when the caller seems mid-sentence. 3 Dec: callers
+ * found the pause before each answer too long; the settings copied from the BA agent may be the patient ones. These
+ * are upper limits: a faster value tuned in the source agent is kept. 500 ms still leaves room for "tres... nueve"
+ * when a caller dictates a number (the longer wait covers a pause mid-sentence).
+ */
+export const RESPONSE_WAIT_MS = 500;
+export const RESPONSE_MAX_WAIT_MS = 1200;
+
+// deno-lint-ignore no-explicit-any
+export function fasterTurns(conv: any) {
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  const wait = Math.min(num(conv?.response_wait_ms) ?? 550, RESPONSE_WAIT_MS);
+  const maxWait = Math.max(wait, Math.min(num(conv?.response_max_wait_ms) ?? wait + 500, RESPONSE_MAX_WAIT_MS));
+  // speculative_response: Fish starts drafting the reply while the caller finishes (tools still wait for the turn).
+  return { response_wait_ms: wait, response_max_wait_ms: maxWait, speculative_response: true };
+}
+
 /** The agent's draft config, built from the source agent's voice/ASR/conversation/LLM. */
 export function agentConfig(src: Any, toolIds: string[]) {
   const conv = { ...(src?.conversation ?? {}) };
   delete conv.transfer_destinations;          // the Central takes transfers through LiveKit, not a phone number
   delete conv.outbound; delete conv.keypad_menu; delete conv.keypad_input;
+  delete conv.eagerness;                      // a preset that sets response_wait_ms: our value below decides
   return clean({
     prompt: {
       system_prompt: "You are Sofía, the phone assistant of an airport transfer service in Buenos Aires. (Replaced on every call.)",
@@ -165,7 +185,7 @@ export function agentConfig(src: Any, toolIds: string[]) {
     },
     voice: src?.voice ?? { voice_id: "clara", speaking_language: "es" },
     asr: src?.asr,
-    conversation: { ...conv, max_duration_seconds: 900, hangup_farewell_mode: "off" },
+    conversation: { ...conv, ...fasterTurns(conv), max_duration_seconds: 900, hangup_farewell_mode: "off" },
     llm: src?.llm,
     guardrails: src?.guardrails,
     context: { current_time: true },
@@ -179,12 +199,15 @@ export function agentConfig(src: Any, toolIds: string[]) {
  * agent config: the Central shows it after "Actualizar agente", so the team can see the agent has the latest code
  * (Fish's own version number doesn't always change when only the tools change).
  */
-export const AGENT_REVISION = 6;
-export const AGENT_REVISION_NOTE = "3 dic: nombres de Bariloche, Mendoza y Córdoba (lista llena)";
+export const AGENT_REVISION = 7;
+export const AGENT_REVISION_NOTE = "3 dic: responde más rápido (espera 0,5 s, respuesta anticipada)";
 
 export interface FishSetupResult {
   agentId: string; toolIds: string[]; version: number | null; voice: Any; created: boolean;
   revision: number; revisionNote: string; toolsUpdated: number; toolsFailed: string[]; toolErrors: string[];
+  /** What decides how fast Sofía answers, as published (so the Central can show it). */
+  latency: { responseWaitMs: number | null; responseMaxWaitMs: number | null; speculative: boolean | null; asrModel: string | null;
+    llmModel: string | null; llmReferenceMs: number | null; fastestLlm: { id: string; ms: number } | null; ttsModel: string | null };
 }
 
 /** Creates or updates Sofía's agent and tools, then publishes. Idempotent: run it again to refresh. */
@@ -268,6 +291,18 @@ export async function setupFishAgent(opts: { key: string; toolUrl: string; exist
   // 4. Publish: phone sessions run the published version.
   const pub = await api("POST", `/v1/agent/agents/${agentId}/publish`,
     { version_title: `SoyTuTaxi r${AGENT_REVISION} ${new Date().toISOString().slice(0, 16)}` });
+
+  // 5. Latency report: the LLM's measured median from Fish's model list (best effort; never fails the setup).
+  const models: Any[] = await api("GET", "/v1/agent/llm-models").then((d: Any) => d?.llm_models ?? [], () => []);
+  const ms = (m: Any) => (typeof m?.reference_latency_ms === "number" ? m.reference_latency_ms : null);
+  const llmModel: string | null = config.llm?.custom?.model ?? config.llm?.model ?? null;
+  const fastest = models.filter((m) => ms(m) != null).sort((a, b) => ms(a) - ms(b))[0];
+  const latency = {
+    responseWaitMs: config.conversation?.response_wait_ms ?? null, responseMaxWaitMs: config.conversation?.response_max_wait_ms ?? null,
+    speculative: config.conversation?.speculative_response ?? null, asrModel: config.asr?.model ?? null, llmModel,
+    llmReferenceMs: ms(models.find((m) => m?.id === llmModel)), fastestLlm: fastest ? { id: String(fastest.id), ms: ms(fastest) } : null,
+    ttsModel: config.voice?.tts_model ?? config.voice?.engine ?? null,
+  };
   return { agentId, toolIds, version: pub?.version_number ?? null, voice: config.voice, created,
-    revision: AGENT_REVISION, revisionNote: AGENT_REVISION_NOTE, toolsUpdated, toolsFailed, toolErrors };
+    revision: AGENT_REVISION, revisionNote: AGENT_REVISION_NOTE, toolsUpdated, toolsFailed, toolErrors, latency };
 }

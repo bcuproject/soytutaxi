@@ -117,6 +117,28 @@ def transcript_lines(session: dict) -> str:
     return "\n".join(lines)[-8000:]
 
 
+def _median(xs):
+    xs = sorted(xs)
+    n = len(xs)
+    return (xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2) if n else None
+
+
+def turn_timing(session: dict) -> str:
+    """Fish's own per-turn delays (GET session ?include=turns): where Sofía's response time goes. One log line:
+    v2v = caller stops talking -> Sofía's first audio; eou = end-of-turn wait; llm = first token; tts = first audio."""
+    turns = [t.get("latency_summary") or {} for t in (session or {}).get("turns") or []]
+    parts = []
+    for key, name in (("voice_to_voice_ms", "v2v"), ("eou_ms", "eou"), ("llm_ms", "llm"), ("tts_ms", "tts")):
+        xs = [t[key] for t in turns if isinstance(t.get(key), (int, float))]
+        if xs:
+            parts.append(f"{name} median={_median(xs):.0f}ms max={max(xs):.0f}ms")
+    tools = [it.get("latency_ms") for it in (session or {}).get("items") or []
+             if isinstance(it, dict) and isinstance(it.get("latency_ms"), (int, float))]
+    if tools:
+        parts.append(f"tools median={_median(tools):.0f}ms max={max(tools):.0f}ms n={len(tools)}")
+    return f"turns={len(turns)} " + " · ".join(parts) if parts else ""
+
+
 def rms(pcm: bytes) -> float:
     import array
     a = array.array("h", pcm[: len(pcm) // 2 * 2])
@@ -153,8 +175,10 @@ async def run_call(ctx, caller, http: aiohttp.ClientSession, tools, prompt: str,
     auth = {"Authorization": f"Bearer {key}"}
 
     # 1. Session for this call (prompt with the operator's facts and this caller's memory).
+    t0 = time.monotonic()
+    body = session_body(attrs, prompt, greeting)
     try:
-        async with http.post(f"{FISH_API}/v1/agent/sessions", headers=auth, json=session_body(attrs, prompt, greeting),
+        async with http.post(f"{FISH_API}/v1/agent/sessions", headers=auth, json=body,
                              timeout=aiohttp.ClientTimeout(total=10)) as r:
             data = await r.json(content_type=None)
             if r.status >= 300 or not data.get("token") or not data.get("livekit_url"):
@@ -164,6 +188,7 @@ async def run_call(ctx, caller, http: aiohttp.ClientSession, tools, prompt: str,
     except Exception as exc:  # noqa: BLE001
         raise FishUnavailable(f"fish_session_{type(exc).__name__}") from exc
     session_id = data.get("session_id")
+    t_session = time.monotonic()
 
     async def end_session():
         if session_id:
@@ -178,6 +203,10 @@ async def run_call(ctx, caller, http: aiohttp.ClientSession, tools, prompt: str,
         await settle(end_session(), STEP_LIMIT_S, "Fish session end")
         raise FishUnavailable(f"fish_connect_{type(exc).__name__}") from exc
     log.info("soytutaxi fish call started agent=%s session=%s", attrs["stt_fish_agent"][:6], session_id)
+    # Start-up delay before Sofía's greeting, and the prompt the LLM reads on every turn (≈3.5 characters a token).
+    sp = body["overrides"]["system_prompt"]
+    log.info("soytutaxi timing start session=%dms connect=%dms prompt=%d chars (~%d tokens)",
+             (t_session - t0) * 1000, (time.monotonic() - t_session) * 1000, len(sp), len(sp) / 3.5)
 
     # 2. From here on this module owns the call.
     room = ctx.room
@@ -410,9 +439,14 @@ async def run_call(ctx, caller, http: aiohttp.ClientSession, tools, prompt: str,
     # The transcript goes to SoyTuTaxi as the caller's memory for the next contact.
     text = ""
     try:
-        async with http.get(f"{FISH_API}/v1/agent/sessions/{session_id}", headers=auth,
+        # include=turns: the same read also brings Fish's per-turn delays, logged as "timing turns=…".
+        async with http.get(f"{FISH_API}/v1/agent/sessions/{session_id}?include=turns", headers=auth,
                             timeout=aiohttp.ClientTimeout(total=4 if handed.is_set() else 8)) as r:
-            text = transcript_lines(await r.json(content_type=None)) if r.status < 300 else ""
+            got = await r.json(content_type=None) if r.status < 300 else {}
+        text = transcript_lines(got)
+        timing = turn_timing(got)
+        if timing:
+            log.info("soytutaxi fish timing %s", timing)
     except Exception as exc:  # noqa: BLE001
         log.warning("soytutaxi fish transcript not read (%s)", type(exc).__name__)
 
