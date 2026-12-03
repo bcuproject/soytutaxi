@@ -90,7 +90,7 @@ class OwnPipeline(unittest.TestCase):
         class Resp:
             status = 200
             async def json(self, content_type=None):
-                return {"config": {"voice": {"voice_id": "clara123voice", "speaking_language": "es"}}}
+                return {"config": {"voice": {"voice_id": "clara", "live3_voice": "0123456789abcdef0123456789abcdef"}}}
             async def __aenter__(self):
                 return self
             async def __aexit__(self, *a):
@@ -100,8 +100,8 @@ class OwnPipeline(unittest.TestCase):
         stt._AGENT_VOICE.clear()
         with patch.dict(os.environ, {"FISH_AUDIO_API_KEY": "k"}):
             attrs = {"stt_fish_agent": "36a5c6aaaaaaaaaaaaaaaaaaaaaaaaaa"}
-            self.assertEqual(asyncio.run(stt.fish_agent_voice(http, attrs)), "clara123voice")
-            self.assertEqual(asyncio.run(stt.fish_agent_voice(http, attrs)), "clara123voice")
+            self.assertEqual(asyncio.run(stt.fish_agent_voice(http, attrs)), "0123456789abcdef0123456789abcdef")
+            self.assertEqual(asyncio.run(stt.fish_agent_voice(http, attrs)), "0123456789abcdef0123456789abcdef")
             self.assertEqual(len(calls), 1)   # looked up once
             self.assertEqual(asyncio.run(stt.fish_agent_voice(http, {})), "")
 

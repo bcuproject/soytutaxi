@@ -14,6 +14,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 
 import aiohttp
@@ -160,9 +161,12 @@ async def fish_agent_voice(http, attributes) -> str:
                 data = await r.json(content_type=None) if r.status == 200 else {}
             cfg = data.get("config", data) if isinstance(data, dict) else {}
             v = (cfg.get("voice") or {}) if isinstance(cfg, dict) else {}
-            _AGENT_VOICE[agent] = str(v.get("voice_id") or v.get("reference_id") or "")
-            log.info("soytutaxi own voice from fish agent: %s (%s)", _AGENT_VOICE[agent][:8] or "none",
-                     ",".join(sorted(v)) if isinstance(v, dict) else "")
+            # 3 Dec: the agent's voice_id was "clara", a name only the agent understands; the TTS API needs a
+            # 32-hex model id and stayed silent with "clara". Use only a real model id, else the default voice.
+            ids = [str(v.get(k) or "") for k in ("reference_id", "voice_id", "live3_voice")] if isinstance(v, dict) else []
+            _AGENT_VOICE[agent] = next((i for i in ids if re.fullmatch(r"[0-9a-f]{32}", i)), "")
+            log.info("soytutaxi own voice from fish agent: %s (voice_id=%s live3_voice=%s engine=%s tts_model=%s)",
+                     _AGENT_VOICE[agent][:8] or "none", *(str(v.get(k))[:40] for k in ("voice_id", "live3_voice", "engine", "tts_model")))
         except Exception as exc:  # noqa: BLE001 - keep the default voice
             log.warning("soytutaxi fish agent voice lookup failed (%s)", type(exc).__name__)
             return ""
