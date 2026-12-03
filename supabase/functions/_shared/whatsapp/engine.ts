@@ -505,6 +505,17 @@ class Turn {
     this.draft = { name: this.draft.name, lastRef: this.draft.lastRef, lastUrl: this.draft.lastUrl };
   }
 
+  /** A "city" trip that turns out to start or end at one of our airports becomes an airport trip. */
+  private cityToAirport(direction: "to_airport" | "from_airport", airport: string): boolean {
+    const d = this.draft;
+    d.direction = direction; d.airport = airport;
+    delete d.dropoffText; delete d.dropGeoLabel; delete d.dropLat; delete d.dropLng; delete d.dropArea; delete d.dropTyped;
+    if (direction === "from_airport") { delete d.placeText; delete d.geoLabel; delete d.lat; delete d.lng; delete d.zoneCode; delete d.placeArea; }
+    delete d.zoneLooked;
+    this.clearQuote();
+    return true;
+  }
+
   private clearQuote() {
     delete this.draft.quoteId; delete this.draft.quoteExpiresAt; delete this.draft.options;
   }
@@ -716,6 +727,10 @@ class Turn {
     const t = this.text;
     switch (this.step) {
       case "address":
+        // City trip picked up at one of our airports ("en Aeroparque"): a trip FROM the airport; then where to.
+        if (this.draft.direction === "city" && e.airport && !e.placeText && offeredAirports(this.deps.cfg).some((a) => a.iata === e.airport)) {
+          return this.cityToAirport("from_airport", e.airport);
+        }
         if (this.draft.placeArea && t.length >= 3 && !hasTripDetails({ ...e, placeText: undefined, zoneCode: undefined })) {
           const area = this.draft.placeArea; delete this.draft.placeArea;
           this.draft.placeText = (strip(t).includes(strip(area)) ? t : `${t}, ${area}`).slice(0, 200);
@@ -725,6 +740,10 @@ class Turn {
         // The address alone ("Honduras 5600, depto 3B") is taken as written; a sentence with other trip details
         // ("…desde el hotel familiar Gorriti hasta Ezeiza, somos tres…") gives only the place it names.
         if (e.placeText && hasTripDetails({ ...e, placeText: undefined })) { this.draft.placeText = e.placeText; this.clearQuote(); return true; }
+        // "Honduras 5600, Palermo": a street and number with the neighbourhood is the address, not "just a zone"
+        // (found in the 2 Dec tests: a city trip asked "¿Dónde te buscamos?" again).
+        const onlyArea = !!e.zoneCode && !hasTripDetails({ ...e, zoneCode: undefined, placeText: undefined });
+        if (!e.placeText && onlyArea && /\d/.test(t) && t.length >= 5) { this.draft.placeText = t.slice(0, 200); this.clearQuote(); return true; }
         if (hasTripDetails(e) && !e.placeText) return false;
         if (t.length >= 3) { this.draft.placeText = t.slice(0, 200); this.clearQuote(); return true; }
         return false;
@@ -738,6 +757,11 @@ class Turn {
         return true;
       }
       case "dropoff":
+        // A city trip whose destination is one of our airports ("aeropuerto ezeiza", 2 Dec log: asked again) is a
+        // trip TO the airport: the pickup stays, the zone comes from it.
+        if (this.draft.direction === "city" && e.airport && !e.dropoffText && offeredAirports(this.deps.cfg).some((a) => a.iata === e.airport)) {
+          return this.cityToAirport("to_airport", e.airport);
+        }
         // Where to on a city trip: a sentence gives the place it names, a short answer is taken as written.
         if (this.draft.dropArea && t.length >= 3 && !hasTripDetails({ ...e, placeText: undefined, zoneCode: undefined })) {
           const area = this.draft.dropArea; delete this.draft.dropArea;
