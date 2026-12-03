@@ -171,6 +171,19 @@ export function fasterTurns(conv: any) {
   return { response_wait_ms: wait, response_max_wait_ms: maxWait, speculative_response: true };
 }
 
+/**
+ * Sofía's LLM on the Fish agent. 3 Dec (max): Gemini 3.5 Flash Lite, one of the "basic" models included in Fish's
+ * per-minute rate (no token charges), fast and good in Spanish. Before, the BA agent's model was copied, whatever it
+ * cost. A custom endpoint copied from BA is dropped; BA's fallback settings are kept.
+ */
+export const SOFIA_LLM = "google/gemini-3.5-flash-lite";
+
+// deno-lint-ignore no-explicit-any
+export function sofiaLlm(src: any) {
+  const { custom: _custom, model: _model, ...rest } = src ?? {};
+  return { ...rest, model: SOFIA_LLM };
+}
+
 /** The agent's draft config, built from the source agent's voice/ASR/conversation/LLM. */
 export function agentConfig(src: Any, toolIds: string[]) {
   const conv = { ...(src?.conversation ?? {}) };
@@ -186,7 +199,7 @@ export function agentConfig(src: Any, toolIds: string[]) {
     voice: src?.voice ?? { voice_id: "clara", speaking_language: "es" },
     asr: src?.asr,
     conversation: { ...conv, ...fasterTurns(conv), max_duration_seconds: 900, hangup_farewell_mode: "off" },
-    llm: src?.llm,
+    llm: sofiaLlm(src?.llm),
     guardrails: src?.guardrails,
     context: { current_time: true },
     variables: { on_missing: "empty" },
@@ -200,7 +213,7 @@ export function agentConfig(src: Any, toolIds: string[]) {
  * (Fish's own version number doesn't always change when only the tools change).
  */
 export const AGENT_REVISION = 7;
-export const AGENT_REVISION_NOTE = "3 dic: responde más rápido (espera 0,5 s, respuesta anticipada)";
+export const AGENT_REVISION_NOTE = "3 dic: responde más rápido (espera 0,5 s, respuesta anticipada) · IA Gemini 3.5 Flash Lite (incluida en la tarifa)";
 
 export interface FishSetupResult {
   agentId: string; toolIds: string[]; version: number | null; voice: Any; created: boolean;
