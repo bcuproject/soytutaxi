@@ -82,6 +82,18 @@ class OwnPipeline(unittest.TestCase):
             os.unlink(fh.name)
         self.assertFalse(stt.own_pipeline_test({"caller_phone": "+5491100003544"}, "/nonexistent/x.json"))
 
+    def test_all_flag_puts_every_caller_on_the_own_pipeline(self):
+        import os
+        import tempfile
+        for cfg, want in (({"all": True}, True), ({"all": False}, False)):
+            with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
+                json.dump(cfg, fh)
+            try:
+                self.assertEqual(stt.own_pipeline_test({"caller_phone": "+5491100009999"}, fh.name), want)
+                self.assertEqual(stt.own_pipeline_test({"call_channel": "web"}, fh.name), want)
+            finally:
+                os.unlink(fh.name)
+
     def test_timing_summary_matches_the_fish_line(self):
         seen = {"eou": [500, 700], "llm": [400, 600, 800], "tts": [200, 300], "llm_in": [5000, 5200, 5400], "llm_cached": [0, 4800, 5100]}
         line = stt.timing_summary(seen)

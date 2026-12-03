@@ -113,6 +113,8 @@ def own_pipeline_test(attributes, path=None) -> bool:
             cfg = json.load(fh)
     except Exception:  # noqa: BLE001 - no file: no test
         return False
+    if cfg.get("all"):  # every caller on the own pipeline; set "all": false to go back to Fish
+        return True
     a = attributes or {}
     if a.get("call_channel") == "web":
         return bool(cfg.get("web"))
