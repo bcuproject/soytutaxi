@@ -33,9 +33,11 @@ ASSISTANT = "soytutaxi"
 # Fish voice: per-operator choice from the Central (stt_voice), else server env, else Fish's default voice.
 DEFAULT_VOICE = os.environ.get("SOYTUTAXI_FISH_VOICE", "")
 FISH_MODEL = os.environ.get("SOYTUTAXI_FISH_MODEL", "s2.1-pro")
-# 3 Dec (max): GPT-6 Luna, OpenAI's current cheap tier ($0.10 in / $0.01 cached / $0.50 out per million tokens);
-# gpt-4.1-mini is deprecated. Tools need the Responses API (or reasoning off on Chat Completions): see make_llm().
-LLM_MODEL = os.environ.get("SOYTUTAXI_LLM_MODEL", "gpt-6-luna")
+LLM_MODEL = os.environ.get("SOYTUTAXI_LLM_MODEL", "gpt-4.1-mini")
+# 3 Dec (max): GPT-6 Luna, OpenAI's current cheap tier ($0.10 in / $0.01 cached / $0.50 out per million tokens), to
+# replace the deprecated gpt-4.1-mini. Tried first on the side-by-side test list only (see own_pipeline_test); the
+# fallback for everyone else when Fish is down keeps LLM_MODEL until the comparison is in.
+TEST_LLM_MODEL = os.environ.get("SOYTUTAXI_TEST_LLM_MODEL", "gpt-6-luna")
 STT_MODEL = os.environ.get("SOYTUTAXI_STT_MODEL", "gpt-4o-transcribe")
 TRANSFER_WAIT_S = 45     # how long the caller holds while the Central picks up
 KEYTERMS = ["SoyTuTaxi", "Ezeiza", "Aeroparque", "Jorge Newbery", "Aerolíneas Argentinas", "LATAM", "Flybondi", "JetSMART",
@@ -118,8 +120,8 @@ def own_pipeline_test(attributes, path=None) -> bool:
     return bool(last4) and last4 in [str(x)[-4:] for x in cfg.get("phones_last4") or []]
 
 
-def make_session(AgentSession, silero, openai, fishaudio, tts_args):
-    parts = dict(vad=silero.VAD.load(), stt=make_stt(openai), llm=make_llm(openai),
+def make_session(AgentSession, silero, openai, fishaudio, tts_args, llm_model=None):
+    parts = dict(vad=silero.VAD.load(), stt=make_stt(openai), llm=make_llm(openai, llm_model),
                  tts=fishaudio.TTS(**tts_args))
     # preemptive_generation: start thinking on the live transcript while the caller finishes the sentence.
     turns = dict(min_endpointing_delay=MIN_ENDPOINTING_S, max_endpointing_delay=MAX_ENDPOINTING_S)
@@ -488,7 +490,7 @@ async def run_call(ctx, caller):
         # the caller gets the LiveKit Sofía below without noticing.
         test_own = own_pipeline_test(attrs)
         if test_own:
-            log.info("soytutaxi engine=own (side-by-side test list) llm=%s", LLM_MODEL)
+            log.info("soytutaxi engine=own (side-by-side test list) llm=%s", TEST_LLM_MODEL)
         if fish_engine is not None and fish_engine.selected(attrs) and not test_own:
             try:
                 await fish_engine.run_call(ctx, caller, http, tools, build_prompt(facts), greeting(facts))
@@ -631,7 +633,8 @@ async def run_call(ctx, caller):
                         sample_rate=24000, latency_mode="balanced", http_session=http)
         if voice:
             tts_args["voice_id"] = voice
-        session = make_session(AgentSession, silero, openai, fishaudio, tts_args)
+        llm_model = TEST_LLM_MODEL if test_own else LLM_MODEL
+        session = make_session(AgentSession, silero, openai, fishaudio, tts_args, llm_model)
         seen = log_turn_metrics(session)
         room = ctx.room
 
@@ -677,5 +680,5 @@ async def run_call(ctx, caller):
                 pass
             summary = timing_summary(seen)
             if summary:
-                log.info("soytutaxi own timing llm=%s %s", LLM_MODEL, summary)
+                log.info("soytutaxi own timing llm=%s %s", llm_model, summary)
             log.info("soytutaxi call ended")

@@ -66,7 +66,7 @@ class OwnPipeline(unittest.TestCase):
         # An older model keeps the plain client.
         stt.make_llm(SimpleNamespace(LLM=lambda **kw: made.append(("chat", kw)) or "C"), "gpt-4.1-mini")
         self.assertEqual(made[-1], ("chat", {"model": "gpt-4.1-mini", "temperature": 0.3}))
-        self.assertEqual(stt.LLM_MODEL, "gpt-6-luna")
+        self.assertEqual(stt.TEST_LLM_MODEL, "gpt-6-luna")   # the test list tries it; the Fish fallback keeps LLM_MODEL
 
     def test_side_by_side_list_diverts_only_listed_callers(self):
         import os
