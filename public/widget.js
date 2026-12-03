@@ -72,7 +72,7 @@
     "</section>";
   var $ = function (s) { return root.querySelector(s); };
   var fab = $(".fab"), panel = $(".panel"), input = $("input"), stateEl = $(".state"), timeEl = $(".time"), muteBtn = $(".mute");
-  var room = null, timer = null, started = 0, waitTimer = null, muted = false, audioEls = [], micTrack = null;
+  var room = null, timer = null, started = 0, waitTimer = null, muted = false, audioEls = [], micTrack = null, attempt = 0;
   input.value = store.get("phone");
 
   if (fab) fab.addEventListener("click", function () { panel.hidden ? open() : close(); });
@@ -115,6 +115,7 @@
     input.setCustomValidity("");
     store.set("phone", phone);
     show("live"); status(T.connecting); timeEl.textContent = "";
+    var mine = ++attempt;   // a hang-up while connecting cancels this attempt
     // The microphone first, and this same track is the one the call sends. Before (3 Dec), the widget opened the
     // microphone, closed it, started the ringtone's AudioContext and then let LiveKit open the microphone a second
     // time: every website call from 2 Dec reached Sofía with no voice in it (WhatsApp calls were fine, and a test
@@ -122,6 +123,7 @@
     var mic = navigator.mediaDevices && navigator.mediaDevices.getUserMedia
       ? navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
           .then(function (stream) {
+            if (mine !== attempt) { stream.getTracks().forEach(function (t) { t.stop(); }); return; }
             micTrack = stream.getAudioTracks()[0] || null;
             if (!micTrack) throw new Error("nomic");
             ring.start();   // only once the microphone is open, so the ringtone never holds the audio device first
@@ -133,7 +135,7 @@
     Promise.all([loadLiveKit(), token, mic])
       .then(function (res) {
         var LK = res[0], r = res[1];
-        if (!micTrack) return;   // hung up while connecting
+        if (mine !== attempt || !micTrack) return;   // hung up while connecting
         if (r.s === 400) { cleanup(); show("intro"); input.setCustomValidity(T.badPhone); input.reportValidity(); return; }
         if (r.s === 429) return finish(T.busy, true);
         if (r.s !== 200 || !r.j.token) return finish(T.fail, true);
@@ -185,6 +187,7 @@
 
   function hangUp() { if (room) { var r = room; room = null; r.disconnect(); } finish(T.ended, false); }
   function cleanup() {
+    attempt++;
     ring.stop();
     clearInterval(timer); clearTimeout(waitTimer); timer = null; started = 0; muted = false;
     muteBtn.classList.remove("off"); muteBtn.setAttribute("aria-label", T.mute);
