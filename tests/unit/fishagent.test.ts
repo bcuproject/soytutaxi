@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AGENT_REVISION, TOOLS, agentConfig, bodyTemplate, fishArgs, setupFishAgent, toolPayload } from "@shared/whatsapp/fishAgent.ts";
+import { AGENT_REVISION, RESPONSE_MAX_WAIT_MS, RESPONSE_WAIT_MS, TOOLS, agentConfig, bodyTemplate, fasterTurns, fishArgs, setupFishAgent, toolPayload } from "@shared/whatsapp/fishAgent.ts";
 
 /** What Fish does: replace {{name}} with the value (escaped inside JSON strings), empty when missing. */
 const render = (tpl: string, vars: Record<string, string>) =>
@@ -32,8 +32,21 @@ describe("Sofía on a Fish agent", () => {
     expect(c.conversation.transfer_destinations).toBeUndefined();
     expect(c.conversation.interruption_sensitivity).toBe("low");
     expect(c.prompt.system_prompt).toContain("Sofía");           // never BCU's Camila prompt
+    expect(c.llm).toEqual({ model: "gpt-x" });   // BA's model again (Gemini Flash Lite skipped questions, 3 Dec)
     expect(c.tools).toEqual({ enabled: true, tool_ids: ["t1", "t2"], system_tools: { hang_up_call: true, hang_up_call_farewell_mode: "off" } });
     expect(toolPayload(TOOLS[0], "https://x/fish-tool")).toMatchObject({ tool_type: "webhook", method: "POST", url: "https://x/fish-tool", error_handling: "passthrough" });
+  });
+
+  it("turn-taking: Sofía answers sooner after the caller stops, but never slower than a faster value already set", () => {
+    // BA's patient settings (900 ms, "relaxed") come down to ours; Fish's default max wait (wait + 0.5 s) too.
+    const c = agentConfig({ conversation: { response_wait_ms: 900, response_max_wait_ms: 2500, eagerness: "relaxed", interruption_sensitivity: "low" } }, []);
+    expect(c.conversation).toMatchObject({ response_wait_ms: RESPONSE_WAIT_MS, response_max_wait_ms: RESPONSE_MAX_WAIT_MS, speculative_response: true,
+      interruption_sensitivity: "low" });
+    expect(c.conversation.eagerness).toBeUndefined();
+    expect(fasterTurns({})).toEqual({ response_wait_ms: 500, response_max_wait_ms: 1000, speculative_response: true });
+    expect(fasterTurns({ response_wait_ms: 450, response_max_wait_ms: 800 })).toEqual({ response_wait_ms: 450, response_max_wait_ms: 800, speculative_response: true });
+    // Fish refuses a max wait below the wait (422).
+    expect(fasterTurns({ response_wait_ms: 400, response_max_wait_ms: 0 }).response_max_wait_ms).toBe(400);
   });
 
   it("setup: reads the BA agent, creates tools and the agent, publishes; second run updates instead of duplicating", async () => {
@@ -56,6 +69,7 @@ describe("Sofía on a Fish agent", () => {
     const r1 = await setupFishAgent({ key: "K", toolUrl: "https://x/fish-tool", fetchImpl });
     expect(r1).toMatchObject({ agentId: "agentsoytutaxi0001", created: true, version: 1, voice: { voice_id: "clara", engine: "live3" } });
     expect(r1.toolIds).toHaveLength(TOOLS.length);
+    expect(r1.latency).toMatchObject({ responseWaitMs: 500, responseMaxWaitMs: 1000, speculative: true, llmReferenceMs: null });
     calls.length = 0;
     const r2 = await setupFishAgent({ key: "K", toolUrl: "https://x/fish-tool", fetchImpl });
     expect(r2.created).toBe(false);
