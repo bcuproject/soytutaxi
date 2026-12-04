@@ -32,9 +32,7 @@ describe("Sofía on a Fish agent", () => {
     expect(c.conversation.transfer_destinations).toBeUndefined();
     expect(c.conversation.interruption_sensitivity).toBe("low");
     expect(c.prompt.system_prompt).toContain("Sofía");           // never BCU's Camila prompt
-    expect(c.llm).toEqual({ model: "google/gemini-3.5-flash-lite" });   // included in Fish's rate, not BA's model
-    expect(agentConfig({ llm: { model: "x", custom: { base_url: "https://x" }, fallback: { mode: "platform" } } }, []).llm)
-      .toEqual({ model: "google/gemini-3.5-flash-lite", fallback: { mode: "platform" } });
+    expect(c.llm).toEqual({ model: "gpt-x" });   // BA's model again (Gemini Flash Lite skipped questions, 3 Dec)
     expect(c.tools).toEqual({ enabled: true, tool_ids: ["t1", "t2"], system_tools: { hang_up_call: true, hang_up_call_farewell_mode: "off" } });
     expect(toolPayload(TOOLS[0], "https://x/fish-tool")).toMatchObject({ tool_type: "webhook", method: "POST", url: "https://x/fish-tool", error_handling: "passthrough" });
   });
