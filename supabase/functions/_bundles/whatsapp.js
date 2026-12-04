@@ -3400,10 +3400,8 @@ function fasterTurns(conv) {
   const maxWait = Math.max(wait, Math.min(num(conv?.response_max_wait_ms) ?? wait + 500, RESPONSE_MAX_WAIT_MS));
   return { response_wait_ms: wait, response_max_wait_ms: maxWait, speculative_response: true };
 }
-var SOFIA_LLM = "google/gemini-3.5-flash-lite";
 function sofiaLlm(src) {
-  const { custom: _custom, model: _model, ...rest } = src ?? {};
-  return { ...rest, model: SOFIA_LLM };
+  return src;
 }
 function agentConfig(src, toolIds) {
   const conv = { ...src?.conversation ?? {} };
@@ -3430,8 +3428,8 @@ function agentConfig(src, toolIds) {
     tools: { enabled: true, tool_ids: toolIds, system_tools: { hang_up_call: true, hang_up_call_farewell_mode: "off" } }
   });
 }
-var AGENT_REVISION = 7;
-var AGENT_REVISION_NOTE = "3 dic: responde m\xE1s r\xE1pido (espera 0,5 s, respuesta anticipada) \xB7 IA Gemini 3.5 Flash Lite (incluida en la tarifa)";
+var AGENT_REVISION = 8;
+var AGENT_REVISION_NOTE = "4 dic: vuelve la IA anterior (la de BA): Gemini se salteaba preguntas \xB7 responde m\xE1s r\xE1pido (espera 0,5 s)";
 async function setupFishAgent(opts) {
   const f = opts.fetchImpl ?? fetch;
   async function api(method, path, body) {
