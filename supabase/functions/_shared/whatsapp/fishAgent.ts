@@ -172,16 +172,13 @@ export function fasterTurns(conv: any) {
 }
 
 /**
- * Sofía's LLM on the Fish agent. 3 Dec (max): Gemini 3.5 Flash Lite, one of the "basic" models included in Fish's
- * per-minute rate (no token charges), fast and good in Spanish. Before, the BA agent's model was copied, whatever it
- * cost. A custom endpoint copied from BA is dropped; BA's fallback settings are kept.
+ * Sofía's LLM on the Fish agent: the BA agent's model, copied as is. 3 Dec (max): Gemini 3.5 Flash Lite was tried
+ * (revision 7, included in Fish's rate) but skipped the bags and flight questions and misread quotes, so revision 8
+ * goes back to BA's model (it costs ~$0.03/min more in tokens, worth it).
  */
-export const SOFIA_LLM = "google/gemini-3.5-flash-lite";
-
 // deno-lint-ignore no-explicit-any
 export function sofiaLlm(src: any) {
-  const { custom: _custom, model: _model, ...rest } = src ?? {};
-  return { ...rest, model: SOFIA_LLM };
+  return src;
 }
 
 /** The agent's draft config, built from the source agent's voice/ASR/conversation/LLM. */
@@ -212,8 +209,8 @@ export function agentConfig(src: Any, toolIds: string[]) {
  * agent config: the Central shows it after "Actualizar agente", so the team can see the agent has the latest code
  * (Fish's own version number doesn't always change when only the tools change).
  */
-export const AGENT_REVISION = 7;
-export const AGENT_REVISION_NOTE = "3 dic: responde más rápido (espera 0,5 s, respuesta anticipada) · IA Gemini 3.5 Flash Lite (incluida en la tarifa)";
+export const AGENT_REVISION = 8;
+export const AGENT_REVISION_NOTE = "4 dic: vuelve la IA anterior (la de BA): Gemini se salteaba preguntas · responde más rápido (espera 0,5 s)";
 
 export interface FishSetupResult {
   agentId: string; toolIds: string[]; version: number | null; voice: Any; created: boolean;
