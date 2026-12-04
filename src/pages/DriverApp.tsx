@@ -122,7 +122,7 @@ function Driver({ onSignOut }: { onSignOut: () => void }) {
   const [offers, setOffers] = useState<DriverOffer[]>([]);
   const [jobs, setJobs] = useState<DriverJob[]>([]);
   const [arrivals, setArrivals] = useState<Record<string, DriverArrival>>({});
-  const [tab, setTab] = useState<"jobs" | "board" | "offers" | "flights" | "radio" | "earnings">("jobs");
+  const [tab, setTab] = useState<"jobs" | "board" | "offers" | "flights" | "radio" | "hours" | "earnings">("jobs");
   const [picked, setPicked] = useState<string | null>(null);
   const [jobBoard, setJobBoard] = useState<JobBoard | null>(null);
   const [fatal, setFatal] = useState<string | null>(null);
@@ -328,6 +328,14 @@ function Driver({ onSignOut }: { onSignOut: () => void }) {
           </div>
         )}
 
+        {/* 📅 Horario (3 Dec): own tab; the team gets a WhatsApp when it changes and dispatch only offers trips in these hours. */}
+        {tab === "hours" && (
+          <div className="space-y-3" data-testid="my-timetable">
+            <h2 className="text-lg font-bold">📅 Mi horario y ausencias</h2>
+            <p className="text-sm text-ink-300">Cargá los días y horas en que trabajás, y tus ausencias (vacaciones, médico…). Solo te ofrecemos viajes dentro de tu horario, y la central se entera cuando lo cambiás.</p>
+            <TimetableEditor load={loadTimetable} save={saveTimetable} />
+          </div>
+        )}
         {tab === "earnings" && (
           <div className="grid gap-3">
             {([["Hoy", me.earnings.todayMinor], ["A cobrar (pendiente de liquidar)", me.earnings.accruedMinor], ["Liquidado", me.earnings.settledMinor]] as const).map(([l, v]) => (
@@ -342,10 +350,6 @@ function Driver({ onSignOut }: { onSignOut: () => void }) {
             </div>
             <p className="text-xs text-ink-400">{me.earnings.trips} viaje(s). La empresa realiza los pagos a choferes.</p>
             <MyPay />
-            <details className="rounded-2xl border border-ink-800 px-4 py-3" data-testid="my-timetable">
-              <summary className="cursor-pointer text-sm font-semibold">📅 Mi horario y ausencias</summary>
-              <div className="mt-3"><TimetableEditor load={loadTimetable} save={saveTimetable} /></div>
-            </details>
             <details className="rounded-2xl border border-ink-800 px-4 py-3" data-testid="my-details">
               <summary className="cursor-pointer text-sm font-semibold">🏠 Mis datos y contacto de emergencia</summary>
               <div className="mt-3"><DriverPrivateForm load={loadPrivate} save={savePrivate} /></div>
@@ -356,8 +360,8 @@ function Driver({ onSignOut }: { onSignOut: () => void }) {
       </main>
 
       <nav className="fixed inset-x-0 bottom-0 z-20 border-t border-ink-800 bg-ink-950/95 backdrop-blur">
-        <div className="mx-auto grid max-w-md grid-cols-6">
-          {([["jobs", "🚕", "Viajes", jobs.filter(active).length], ["board", "📋", "Bolsa", jobBoard?.jobs.length ?? 0], ["offers", "🔔", "Ofertas", offers.length], ["flights", "✈️", "Vuelos", 0], ["radio", "📻", "Radio", 0], ["earnings", "💰", "Plata", 0]] as const).map(([k, icon, l, n]) => (
+        <div className="mx-auto grid max-w-md grid-cols-7">
+          {([["jobs", "🚕", "Viajes", jobs.filter(active).length], ["board", "📋", "Bolsa", jobBoard?.jobs.length ?? 0], ["offers", "🔔", "Ofertas", offers.length], ["flights", "✈️", "Vuelos", 0], ["radio", "📻", "Radio", 0], ["hours", "📅", "Horario", 0], ["earnings", "💰", "Plata", 0]] as const).map(([k, icon, l, n]) => (
             <button key={k} onClick={() => setTab(k)} aria-current={tab === k ? "page" : undefined}
               className={cx("relative flex flex-col items-center gap-0.5 pb-2.5 pt-2 text-[0.72rem] font-bold leading-none", tab === k ? "text-cab-400" : "text-ink-200")}>
               <span className={cx("text-[1.35rem] leading-none", tab === k ? "" : "opacity-80 grayscale-[40%]")} aria-hidden>{icon}</span>{l}

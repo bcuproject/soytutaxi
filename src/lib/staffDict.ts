@@ -225,7 +225,7 @@ export const EN: Record<string, string> = {
   "Habilitación remis": "Remis licence", "Otro": "Other",
   "No tenés permiso para esto (requiere rol admin/finanzas).": "You're not allowed to do this (needs admin/finance role).",
   "No hay movimientos pendientes para liquidar.": "No pending items to settle.", "Escribí el motivo.": "Enter the reason.", "Monto inválido.": "Invalid amount.",
-  "Plantel": "Roster", "Documentación": "Documents", "Pagos y liquidaciones": "Payouts and settlements", "Bloqueo activo": "Blocking on",
+  "Plantel": "Roster", "Turnos": "Rota", "Documentación": "Documents", "Pagos y liquidaciones": "Payouts and settlements", "Bloqueo activo": "Blocking on",
   "Solo avisos": "Warnings only",
   "Un chofer con documentación faltante o vencida (a la fecha del viaje) no puede recibir ni aceptar viajes.": "A driver with missing or expired documents (on the trip date) can't receive or accept trips.",
   "Se avisa cuando falta o vence un documento, pero no se bloquea la asignación. Activá el bloqueo cuando hayas cargado los documentos.": "You're warned when a document is missing or expires, but assignment isn't blocked. Turn blocking on once the documents are loaded.",
